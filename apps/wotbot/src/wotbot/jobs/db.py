@@ -19,9 +19,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
 from wotbot.jobs.enums import JobActionKind, JobInteractionMode, JobOutputKind
+from wotbot.tenants.orm import TenantScoped
 
 
-class JobRecord(Base):
+class JobRecord(TenantScoped, Base):
     """SQLAlchemy mapping for automation job definitions."""
 
     __tablename__ = "jobs"
@@ -110,7 +111,7 @@ class JobRecord(Base):
     waiting_question: Mapped[str | None] = mapped_column(Text)
 
 
-class JobRunRecord(Base):
+class JobRunRecord(TenantScoped, Base):
     """SQLAlchemy mapping for individual job executions."""
 
     __tablename__ = "job_runs"
@@ -145,7 +146,7 @@ class JobRunRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-class JobRunEventRecord(Base):
+class JobRunEventRecord(TenantScoped, Base):
     """Canonical user/debug timeline for a job run."""
 
     __tablename__ = "job_run_events"

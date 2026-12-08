@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
@@ -10,6 +11,7 @@ from wotbot.panels.edit import run_panel_edit
 from wotbot.panels.render import wrap_panel_document
 from wotbot.panels.reports import get_report
 from wotbot.panels.service import PanelService
+from wotbot.tenants.context import all_tenants_scope
 
 router = APIRouter(prefix="/api", tags=["panels"])
 
@@ -127,9 +129,14 @@ def restore_panel_version(
 def render_panel(
     panel_id: str,
     session: SessionDep,
-    _user: User = Depends(require_scopes(["things:read"])),
+    user: User = Depends(require_scopes(["things:read"])),
 ) -> HTMLResponse:
-    html, title, contents = PanelService(session).get_render_payload(panel_id)
+    # Panel hosts render a panel by its ID alone (a random, unguessable value)
+    # and never carry the app's tenant cookie. The UI server renders them with
+    # its platform credential, so for platform keys the panel may be in any tenant.
+    everywhere = "platform:manage" in (user.scopes or [])
+    with all_tenants_scope() if everywhere else nullcontext():
+        html, title, contents = PanelService(session).get_render_payload(panel_id)
     return HTMLResponse(content=wrap_panel_document(html, title, data=contents))
 
 

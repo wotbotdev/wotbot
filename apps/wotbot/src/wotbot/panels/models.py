@@ -15,11 +15,12 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
+from wotbot.tenants.orm import TenantScoped
 
 PanelCapabilities = list[dict[str, Any]]
 
 
-class Panel(Base):
+class Panel(TenantScoped, Base):
     """A pinned generative WoT mini-interface.
 
     Stores the agent's raw body markup (re-wrapped at render time so the latest
@@ -52,7 +53,7 @@ class Panel(Base):
     )
 
 
-class PanelVersion(Base):
+class PanelVersion(TenantScoped, Base):
     """Immutable saved state for a panel."""
 
     __tablename__ = "panel_versions"
@@ -85,7 +86,7 @@ class PanelVersion(Base):
     )
 
 
-class PanelData(Base):
+class PanelData(TenantScoped, Base):
     """Immutable JSON bytes; only references and metadata enter agent messages.
 
     Unpinned snapshots expire with their source export. Pinning retains them
@@ -107,7 +108,7 @@ class PanelData(Base):
     )
 
 
-class PanelValidationReport(Base):
+class PanelValidationReport(TenantScoped, Base):
     """Bounded evidence; image bytes are stored separately from report/tool JSON."""
 
     __tablename__ = "panel_validation_reports"

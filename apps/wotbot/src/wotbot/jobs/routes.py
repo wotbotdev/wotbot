@@ -20,11 +20,12 @@ from wotbot.jobs.schemas import (
 from wotbot.jobs.stores import JobNotWaitingForInput, JobRunNotCancellable
 from wotbot.threads.messages import checkpoint_thread_state
 from wotbot.threads.store import get_thread
+from wotbot.tenants.context import all_tenants_active, current_tenant_id
 
 router = APIRouter()
 
-# Jobs are not tenant-scoped yet, so signed-in users need platform rights.
-_authorize = ui_caller("platform:manage")
+# Jobs belong to the tenant; anyone who may use the agent may use them.
+_authorize = ui_caller("agent:invoke")
 
 
 @router.post("/jobs")
@@ -56,12 +57,15 @@ async def stream_job_events(request: Request):
     await _authorize(request)
     service = request.app.state.service
     last_event_id = request.headers.get("last-event-id")
+    tenant_id, every_tenant = current_tenant_id(), all_tenants_active()
 
     async def event_stream():
         yield ": connected\n\n"
         async for event_id, event in service.subscribe_run_events(last_event_id=last_event_id):
             if await request.is_disconnected():
                 break
+            if not every_tenant and event.get("tenant_id") != tenant_id:
+                continue
             payload = json.dumps(event, ensure_ascii=True)
             yield f"id: {event_id}\ndata: {payload}\n\n"
 

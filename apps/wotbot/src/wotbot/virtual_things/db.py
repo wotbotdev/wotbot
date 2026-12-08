@@ -8,9 +8,10 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
+from wotbot.tenants.orm import TenantScoped
 
 
-class VirtualThing(Base):
+class VirtualThing(TenantScoped, Base):
     """Abstract virtual Thing definition owned by wotbot."""
 
     __tablename__ = "virtual_things"
@@ -36,7 +37,7 @@ class VirtualThing(Base):
     )
 
 
-class VirtualThingBinding(Base):
+class VirtualThingBinding(TenantScoped, Base):
     """Per-affordance dispatch binding for a virtual Thing."""
 
     __tablename__ = "virtual_thing_bindings"

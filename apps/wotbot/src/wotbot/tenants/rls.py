@@ -43,6 +43,17 @@ TENANT_TABLES: tuple[str, ...] = (
     "discovery_source_credentials",
     "search_index_chunks",
     "users",
+    "jobs",
+    "job_runs",
+    "job_run_events",
+    "virtual_record_things",
+    "virtual_records",
+    "panels",
+    "panel_versions",
+    "panel_data",
+    "panel_validation_reports",
+    "virtual_things",
+    "virtual_thing_bindings",
 )
 
 _APPLIED = "wotbot_tenant_settings"

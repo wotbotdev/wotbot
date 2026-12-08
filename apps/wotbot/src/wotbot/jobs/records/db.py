@@ -8,9 +8,10 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
+from wotbot.tenants.orm import TenantScoped
 
 
-class VirtualRecordThing(Base):
+class VirtualRecordThing(TenantScoped, Base):
     """Catalog-backed Thing definition owned by a structured-record job."""
 
     __tablename__ = "virtual_record_things"
@@ -29,7 +30,7 @@ class VirtualRecordThing(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-class VirtualRecord(Base):
+class VirtualRecord(TenantScoped, Base):
     """Stored structured data submitted by one completed job run."""
 
     __tablename__ = "virtual_records"

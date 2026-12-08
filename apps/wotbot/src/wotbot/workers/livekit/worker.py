@@ -26,6 +26,8 @@ from wotbot.threads import touch_thread
 from wotbot.workers.livekit.capture import livekit_camera_capture
 from wotbot.workers.livekit.graph import VoiceSafeGraphStream, compile_graph
 from wotbot.workers.livekit.speech import make_stt, make_tts
+from wotbot.tenants.context import DEFAULT_TENANT_ID, tenant_scope
+from wotbot.threads.store import get_thread_access
 
 logger = logging.getLogger(__name__)
 
@@ -253,13 +255,25 @@ async def _run_livekit_session(ctx: Any, settings: Settings) -> None:
             await asyncio.to_thread(touch_thread, thread_id)
 
 
+def _thread_tenant(thread_id: str) -> str:
+    access = get_thread_access(thread_id)
+    return access.tenant_id if access is not None else DEFAULT_TENANT_ID
+
+
 async def wotbot(ctx: Any) -> None:
     """Top-level LiveKit session handler.
 
     LiveKit's dev watcher uses multiprocessing spawn, so registered session
     callbacks must be importable module-level functions.
+
+    The session runs in the tenant of its chat thread, so the agent only sees
+    that tenant's Things. (Signed-in users can only start voice sessions on
+    their own existing threads.)
     """
-    await _run_livekit_session(ctx, Settings())
+    settings = Settings()
+    tenant_id = await asyncio.to_thread(_thread_tenant, _thread_id_from_context(ctx, settings))
+    with tenant_scope(tenant_id):
+        await _run_livekit_session(ctx, settings)
 
 
 def create_server(settings: Settings | None = None):

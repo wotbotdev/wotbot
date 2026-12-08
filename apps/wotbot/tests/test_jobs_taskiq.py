@@ -648,6 +648,9 @@ class _FakeRepo:
         self.finished_runs = []
         self.disabled = []
 
+    async def get_job_tenant(self, job_id: str) -> str | None:
+        return "default" if job_id == self.job.id else None
+
     async def get_job(self, job_id: str) -> Job:
         if job_id != self.job.id:
             raise KeyError(job_id)
@@ -2718,7 +2721,8 @@ class JobsEventsRouteTestCase(unittest.TestCase):
         class FakeService:
             async def subscribe_run_events(self, *, last_event_id=None):
                 self.last_event_id = last_event_id
-                yield "1-0", {"job": {"id": "job-1"}}
+                yield "1-0", {"job": {"id": "job-1"}, "tenant_id": "default"}
+                yield "2-0", {"job": {"id": "job-2"}, "tenant_id": "alpha"}
 
         fake_service = FakeService()
         app = FastAPI()
@@ -2731,4 +2735,6 @@ class JobsEventsRouteTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("id: 1-0", response.text)
         self.assertIn('"job"', response.text)
+        # Another tenant's events never reach this subscriber.
+        self.assertNotIn("job-2", response.text)
         self.assertEqual(fake_service.last_event_id, "0-0")

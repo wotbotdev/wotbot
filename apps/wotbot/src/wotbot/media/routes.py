@@ -97,9 +97,9 @@ def create_media_router(
         if caller is None:
             return
         thread_id = _body_string(await _read_optional_json(request), "threadId", "thread_id")
-        if thread_id:
-            # A voice session runs the agent on this thread.
-            await ensure_thread_access(caller, thread_id, allow_missing=True)
+        # A voice session runs the agent on this thread, in the thread's tenant,
+        # so a signed-in user needs an existing thread of their own.
+        await ensure_thread_access(caller, thread_id)
 
     @router.post("/livekit/token")
     async def create_livekit_token(request: Request):

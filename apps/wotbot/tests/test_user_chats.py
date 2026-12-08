@@ -143,8 +143,6 @@ class UserChatsTestCase(unittest.TestCase):
             session.commit()
         self.assertEqual(self.client.get("/threads", headers=mia).status_code, 401)
 
-    def test_routes_that_are_not_tenant_scoped_need_platform_rights(self) -> None:
+    def test_the_configuration_report_needs_platform_rights(self) -> None:
         admin = self._signed_in("alpha", "ada@example.org", "admin")
-        for path in ("/jobs", "/api/config"):
-            with self.subTest(path):
-                self.assertEqual(self.client.get(path, headers=admin).status_code, 403)
+        self.assertEqual(self.client.get("/api/config", headers=admin).status_code, 403)

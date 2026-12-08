@@ -38,6 +38,7 @@ from wotbot.jobs.results import JobRunEventPublisher
 from wotbot.jobs.schemas import AnalysisAction, Job, JobRun, StructuredRecordOutput
 from wotbot.jobs.stores import JobStore, utc_now
 from wotbot.search import ThingSearchService, set_active_search_service
+from wotbot.tenants.context import tenant_scope
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +151,14 @@ class JobExecutor:
         return stale_count
 
     async def run_job(self, job_id: str, trigger: dict[str, Any]) -> dict[str, Any]:
+        """Run a job in its own tenant: what the run reads and writes stays there."""
+        tenant_id = await self._repo.get_job_tenant(job_id)
+        if tenant_id is None:
+            return {"ok": False, "error": "Job not found."}
+        with tenant_scope(tenant_id):
+            return await self._run_job(job_id, trigger)
+
+    async def _run_job(self, job_id: str, trigger: dict[str, Any]) -> dict[str, Any]:
         now = utc_now()
         if trigger.get("source") == "user_reply":
             run = await self._repo.start_reply_job_run(

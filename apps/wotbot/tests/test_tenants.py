@@ -531,7 +531,11 @@ def test_row_security_covers_every_tenant_scoped_table() -> None:
     import wotbot.catalog.models
     import wotbot.discovery.source_models
     import wotbot.search.models
-    import wotbot.users.models  # noqa: F401
+    import wotbot.jobs.db
+    import wotbot.jobs.records.db
+    import wotbot.panels.models
+    import wotbot.users.models
+    import wotbot.virtual_things.db  # noqa: F401
     from wotbot.core.orm import Base
     from wotbot.tenants import TenantScoped
     from wotbot.tenants.rls import TENANT_TABLES

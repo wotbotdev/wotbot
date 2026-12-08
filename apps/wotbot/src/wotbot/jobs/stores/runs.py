@@ -7,6 +7,8 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from wotbot.tenants.context import all_tenants_scope
+
 from wotbot.jobs.db import JobRecord, JobRunRecord
 from wotbot.jobs.enums import (
     JobRunEventType,
@@ -328,7 +330,8 @@ class JobRunStore(_JobStoreBase):
 
     def _mark_stale_running_runs_failed_sync(self, cutoff: datetime, now: datetime) -> int:
         stale_error = "Job run exceeded its lease and was marked failed on startup."
-        with self._session_factory() as session:
+        # Worker startup maintenance covers every tenant.
+        with all_tenants_scope(), self._session_factory() as session:
             statement = (
                 select(JobRecord)
                 .where(

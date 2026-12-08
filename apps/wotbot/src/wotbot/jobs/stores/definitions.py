@@ -6,6 +6,8 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from wotbot.tenants.context import all_tenants_scope
+
 from wotbot.jobs.db import JobRecord
 from wotbot.jobs.enums import JobTriggerKind
 from wotbot.jobs.schemas import CreateJobRequest, Job, JobDefinition
@@ -80,6 +82,15 @@ class JobDefinitionStore(_JobStoreBase):
             session.commit()
             return _to_job(row)
 
+    async def get_job_tenant(self, job_id: str) -> str | None:
+        """The tenant a job belongs to, looked up across tenants (for workers)."""
+        return await asyncio.to_thread(self._get_job_tenant_sync, job_id)
+
+    def _get_job_tenant_sync(self, job_id: str) -> str | None:
+        with all_tenants_scope(), self._session_factory() as session:
+            row = session.get(JobRecord, job_id)
+            return row.tenant_id if row is not None else None
+
     async def get_job(self, job_id: str) -> Job:
         return await asyncio.to_thread(self._get_job_sync, job_id)
 
@@ -141,7 +152,8 @@ class JobDefinitionStore(_JobStoreBase):
             )
             .order_by(JobRecord.created_at.asc())
         )
-        with self._session_factory() as session:
+        # The scheduler serves every tenant.
+        with all_tenants_scope(), self._session_factory() as session:
             rows = session.scalars(statement).all()
             return [_to_job(row) for row in rows]
 
@@ -167,7 +179,8 @@ class JobDefinitionStore(_JobStoreBase):
             JobRecord.enabled.is_(True),
             JobRecord.subscription_id == subscription_id,
         )
-        with self._session_factory() as session:
+        # Thing events reach the jobs of every tenant.
+        with all_tenants_scope(), self._session_factory() as session:
             rows = session.scalars(statement).all()
             return [_to_job(row) for row in rows]
 
@@ -179,7 +192,7 @@ class JobDefinitionStore(_JobStoreBase):
             JobRecord.trigger_kind == JobTriggerKind.EVENT.value,
             JobRecord.enabled.is_(True),
         )
-        with self._session_factory() as session:
+        with all_tenants_scope(), self._session_factory() as session:
             rows = session.scalars(statement).all()
             return [_to_job(row) for row in rows]
 
