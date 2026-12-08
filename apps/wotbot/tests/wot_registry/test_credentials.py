@@ -19,6 +19,27 @@ def test_runtime_secrets_endpoint_requires_wot_runtime_service(
     get_settings.cache_clear()
 
     with TestClient(app) as client:
+        unknown_response = client.put(
+            "/api/credentials/urn%3Athing%3Aalpha/basic_sc",
+            headers=authenticated_headers,
+            json={"scheme": "basic", "credentials": {"username": "u", "password": "p"}},
+        )
+        # Credentials belong to the tenant of a registered Thing.
+        assert unknown_response.status_code == 404, unknown_response.text
+
+        thing_response = client.post(
+            "/api/things",
+            headers=authenticated_headers,
+            json={
+                "@context": "https://www.w3.org/2022/wot/td/v1.1",
+                "id": "urn:thing:alpha",
+                "title": "Alpha",
+                "securityDefinitions": {"nosec_sc": {"scheme": "nosec"}},
+                "security": "nosec_sc",
+            },
+        )
+        assert thing_response.status_code == 201, thing_response.text
+
         upsert_response = client.put(
             "/api/credentials/urn%3Athing%3Aalpha/basic_sc",
             headers={

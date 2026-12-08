@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from wotbot.api_keys.models import ApiKey, ApiKeyRecord, ApiKeyRow
 from wotbot.core.scopes import API_KEY_SCOPES, VALID_SCOPES
 from wotbot.core.time import utc_now
-from wotbot.tenants.context import DEFAULT_TENANT_ID
+from wotbot.tenants.context import DEFAULT_TENANT_ID, current_tenant_id
 
 
 def _validate_scopes(scopes: list[str]) -> None:
@@ -89,19 +89,30 @@ def create_api_key(
 
 
 def list_api_keys(session: Session, user_id: str) -> list[ApiKeyRecord]:
+    """Active keys of ``user_id`` in the active tenant.
+
+    User IDs are not tenant-scoped yet (a platform admin's keys for every
+    tenant share its user ID), so the tenant has to be matched explicitly.
+    """
     rows = session.scalars(
         select(ApiKey)
-        .where(ApiKey.user_id == user_id, ApiKey.is_active.is_(True))
+        .where(
+            ApiKey.user_id == user_id,
+            ApiKey.tenant_id == current_tenant_id(),
+            ApiKey.is_active.is_(True),
+        )
         .order_by(ApiKey.created_at.desc())
     ).all()
     return [_to_record(_row_from_model(row)) for row in rows]
 
 
 def revoke_api_key(session: Session, key_id: str, user_id: str) -> bool:
+    """Revoke a key of ``user_id`` in the active tenant (see ``list_api_keys``)."""
     row = session.scalar(
         select(ApiKey).where(
             ApiKey.id == key_id,
             ApiKey.user_id == user_id,
+            ApiKey.tenant_id == current_tenant_id(),
             ApiKey.is_active.is_(True),
         )
     )

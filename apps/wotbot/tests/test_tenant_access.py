@@ -19,6 +19,8 @@ from wotbot.api_keys.store import create_api_key
 from wotbot.auth.models import User
 from wotbot.auth.providers import get_agent_principal, get_api_key_user_from_token
 from wotbot.auth.router import router as me_router
+from wotbot.catalog.credentials.router import router as credentials_router
+from wotbot.catalog.credentials.service import CredentialService
 from wotbot.catalog.models import Thing
 from wotbot.catalog.router import router as things_router
 from wotbot.catalog.store import create_thing
@@ -32,6 +34,7 @@ from wotbot.core.database import (
 from wotbot.tenants import (
     ALL_TENANTS,
     InvalidTenantIdError,
+    all_tenants_scope,
     current_tenant_id,
     tenant_scope,
 )
@@ -88,7 +91,7 @@ class TenantAccessTestCase(unittest.TestCase):
         with get_connection_pool().connection() as connection:
             connection.execute(
                 "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
-                "search_index_chunks CASCADE"
+                "search_index_chunks, thing_credentials CASCADE"
             )
             connection.execute("DELETE FROM tenants WHERE id <> 'default'")
             connection.commit()
@@ -122,7 +125,8 @@ class TenantAccessTestCase(unittest.TestCase):
 
     def _client(self) -> TestClient:
         app = FastAPI()
-        for router in (things_router, me_router, tenants_router, api_keys_router):
+        routers = (things_router, me_router, tenants_router, api_keys_router, credentials_router)
+        for router in routers:
             app.include_router(router)
         return TestClient(app)
 
@@ -379,6 +383,58 @@ class TenantAccessTestCase(unittest.TestCase):
         self.assertEqual(rejected.status_code, 422)
         with self.sessions() as session:
             self.assertEqual(get_tenant(session, "beta").branding, {})
+
+    # -- per-Thing credentials -------------------------------------------------
+
+    def test_credentials_belong_to_the_tenant_of_their_thing(self) -> None:
+        with tenant_scope("alpha"), self.sessions() as session:
+            create_thing(session, _td("urn:test:alpha-lamp"))
+            session.commit()
+        client = self._client()
+        alpha = self._bearer(self._key("alpha", ["credentials:read", "credentials:write"]))
+        beta = self._bearer(self._key("beta", ["credentials:read", "credentials:write"]))
+        path = "/api/credentials/urn%3Atest%3Aalpha-lamp"
+        secret = {"scheme": "basic", "credentials": {"username": "a", "password": "secret"}}
+
+        stored = client.put(f"{path}/basic_sc", headers=alpha, json=secret)
+        self.assertEqual(stored.status_code, 200, stored.text)
+
+        # Another tenant can neither overwrite, list nor delete it, nor plant a
+        # credential of its own that the runtime would use for alpha's Thing.
+        planted = {"scheme": "basic", "credentials": {"username": "b", "password": "evil"}}
+        self.assertEqual(
+            client.put(f"{path}/basic_sc", headers=beta, json=planted).status_code, 404
+        )
+        self.assertEqual(
+            client.put(f"{path}/other_sc", headers=beta, json=planted).status_code, 404
+        )
+        self.assertEqual(client.get(path, headers=beta).json(), {"items": []})
+        self.assertEqual(client.delete(f"{path}/basic_sc", headers=beta).status_code, 404)
+
+        listed = client.get(path, headers=alpha).json()["items"]
+        self.assertEqual([item["security_name"] for item in listed], ["basic_sc"])
+        with all_tenants_scope(), self.sessions() as session:
+            secrets = CredentialService(session).get_runtime_secrets()
+        entries = secrets["urn:test:alpha-lamp"]["entries"]
+        self.assertEqual([entry["credentials"]["username"] for entry in entries], ["a"])
+
+    # -- API key management ------------------------------------------------------
+
+    def test_keys_are_listed_and_revoked_within_the_tenant(self) -> None:
+        # One user ID owns keys in several tenants, like a platform admin does.
+        default_key = self._key("default", ["things:read"])
+        alpha_manager = self._bearer(self._key("alpha", ["keys:manage"]))
+        client = self._client()
+
+        listed = client.get("/api/keys", headers=alpha_manager)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual({item["tenant_id"] for item in listed.json()["items"]}, {"alpha"})
+
+        default_user = get_api_key_user_from_token(default_key, session_factory=self.sessions)
+        revoked = client.delete(f"/api/keys/{default_user.api_key_id}", headers=alpha_manager)
+        self.assertEqual(revoked.status_code, 404)
+        still_active = get_api_key_user_from_token(default_key, session_factory=self.sessions)
+        self.assertIsNotNone(still_active)
 
     # -- WoT runtime proxy ----------------------------------------------------
 

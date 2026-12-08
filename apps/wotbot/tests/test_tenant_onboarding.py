@@ -69,7 +69,7 @@ class TenantOnboardingTestCase(unittest.TestCase):
         with get_connection_pool().connection() as connection:
             connection.execute(
                 "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
-                "search_index_chunks CASCADE"
+                "search_index_chunks, thing_credentials CASCADE"
             )
             connection.execute("DELETE FROM tenants WHERE id <> 'default'")
             connection.commit()

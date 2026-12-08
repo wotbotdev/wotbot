@@ -316,7 +316,8 @@ Several organizations can share one deployment, each in its own tenant. Tenancy 
 - Internal services (WoT runtime, virtual servient) read every tenant's Things.
 - A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
 - A tenant's `branding` holds white-label settings for the UI: `app_name`, `logo_url` (https only) and `primary_color` (`#rrggbb`). They are stored and validated but not rendered yet. Updating `branding` replaces the whole object; `{}` clears it.
-- Isolation is currently enforced in the application (a central ORM filter plus explicit checks), not yet by the database. Jobs, panels, virtual Thing definitions and per-Thing credentials are not tenant-scoped yet; the credential routes accept any Thing ID.
+- Per-Thing credentials belong to the tenant of their Thing and can only be stored for a Thing the caller's tenant can see. API keys are listed and revoked within the active tenant.
+- Isolation is currently enforced in the application (a central ORM filter plus explicit checks), not yet by the database. Jobs, panels and virtual Thing definitions are not tenant-scoped yet.
 
 Two scopes administer tenants:
 
