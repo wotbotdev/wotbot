@@ -257,6 +257,21 @@ class Settings(BaseSettings):
     registry_database_url: str = "postgresql://wotbot:wotbot@localhost:5432/wotbot"
     registry_public_url: str = "http://localhost:8000"
 
+    # Sign-in through an OpenID Connect provider. Off while OIDC_ISSUER is empty:
+    # the UI then acts for everyone with its own credentials, as before.
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_scopes: str = "openid email profile"
+    # Where wotbot reaches the provider when the public issuer URL does not
+    # resolve inside the deployment (for example in Docker). Back-channel
+    # requests to URLs under OIDC_ISSUER go here instead; tokens must still
+    # name OIDC_ISSUER.
+    oidc_internal_issuer_url: str = ""
+    # Comma-separated emails that sign in as platform admins.
+    platform_admin_emails: str = ""
+    session_ttl_hours: int = Field(default=12, ge=1, le=720)
+
     # Inbound agents reach the existing assistant stack over A2A and MCP.
     a2a_enabled: bool = False
     mcp_enabled: bool = False

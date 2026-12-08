@@ -88,6 +88,21 @@ class UserSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class LoginAttempt(Base):
+    """A sign-in in progress: the secrets that bind the provider's answer to it.
+
+    Keyed by the hash of the ``state`` parameter, used once, and short-lived.
+    """
+
+    __tablename__ = "login_attempts"
+
+    state_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    nonce: Mapped[str] = mapped_column(Text, nullable=False)
+    code_verifier: Mapped[str] = mapped_column(Text, nullable=False)
+    return_to: Mapped[str] = mapped_column(Text, nullable=False, default="/")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 @dataclass(frozen=True)
 class UserRecord:
     id: str

@@ -342,6 +342,17 @@ People belong to exactly one tenant and have a role, which is a bundle of the sc
 
 Keys with `users:manage` add, change and remove the users of their tenant through `/api/users` (`email`, `role` of `member` or `admin`, `display_name`, `is_active`). Email addresses are unique across the platform. Nobody can change their own role, deactivate or delete themselves, and only platform admins can change platform admin accounts. Deactivating or deleting a user ends their sessions.
 
+### Sign-in
+
+Sign-in uses an OpenID Connect provider and is on when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set. Register `<PUBLIC_UI_ORIGIN>/api/auth/callback` as the client's redirect URI. The UI server drives the flow through `/api/auth` (`login` and `callback` require `INTERNAL_API_KEY`, so only the UI can start or finish a sign-in):
+
+1. `POST /api/auth/login` returns the provider's authorization URL (authorization code flow with PKCE, a state and a nonce, remembered for ten minutes and usable once).
+2. The provider sends the browser back to the UI, which posts `code` and `state` to `POST /api/auth/callback`. wotbot redeems the code and verifies the ID token's signature against the provider's published keys, its issuer, audience, expiry and nonce.
+3. The login is matched to the account already bound to this identity, else to an account an admin created for the login's verified email (which it then binds), else, for an address in `PLATFORM_ADMIN_EMAILS`, to a new platform admin in the default tenant. Anyone else is refused. `PLATFORM_ADMIN_EMAILS` is authoritative: a platform admin removed from it becomes a `member` at their next sign-in.
+4. wotbot returns a session token, valid for `SESSION_TTL_HOURS`. `POST /api/auth/logout` ends it and returns the provider's logout URL, if it has one.
+
+`GET /api/auth/config` tells the UI whether sign-in is on. Set `OIDC_INTERNAL_ISSUER_URL` when the issuer's public URL does not resolve inside the deployment; wotbot then sends discovery, key and token requests there.
+
 A signed-in user calls the API with a session token (`wbs_…`) instead of an API key. API keys a user creates belong to that user: they stop working when the user is deactivated or deleted, and never have more scopes than the user's current role. Keys from configuration, such as `INIT_ADMIN_TOKEN`, have no owner.
 
 ## Security Boundary
