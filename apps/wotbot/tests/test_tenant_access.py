@@ -357,6 +357,29 @@ class TenantAccessTestCase(unittest.TestCase):
         )
         self.assertEqual(platform.status_code, 403)
 
+    def test_tenant_admins_set_branding_that_every_key_of_the_tenant_reads(self) -> None:
+        client = self._client()
+        admin = self._bearer(self._key("alpha", ["tenant:manage"]))
+        member = self._bearer(self._key("alpha", ["things:read"]))
+        branding = {"app_name": "Alpha Wohnen", "primary_color": "#0a7f5a"}
+
+        changed = client.patch("/api/tenant", headers=admin, json={"branding": branding})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(client.get("/api/tenant", headers=member).json()["branding"], branding)
+
+        # Other fields leave the branding alone; an empty object clears it.
+        client.patch("/api/tenant", headers=admin, json={"title": "Alpha"})
+        self.assertEqual(client.get("/api/tenant", headers=member).json()["branding"], branding)
+        cleared = client.patch("/api/tenant", headers=admin, json={"branding": {}})
+        self.assertEqual(cleared.json()["branding"], {})
+
+        rejected = client.patch(
+            "/api/tenant", headers=admin, json={"branding": {"logo_url": "http://x.test/l.png"}}
+        )
+        self.assertEqual(rejected.status_code, 422)
+        with self.sessions() as session:
+            self.assertEqual(get_tenant(session, "beta").branding, {})
+
     # -- WoT runtime proxy ----------------------------------------------------
 
     def test_the_runtime_only_operates_things_of_the_caller_tenant(self) -> None:

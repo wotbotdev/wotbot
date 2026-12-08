@@ -315,11 +315,12 @@ Several organizations can share one deployment, each in its own tenant. Tenancy 
 - Every API key belongs to exactly one tenant. Requests made with it, including A2A and MCP agent runs, only see that tenant's Things, discovery sources, search results, chat threads and SPARQL results.
 - Internal services (WoT runtime, virtual servient) read every tenant's Things.
 - A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
+- A tenant's `branding` holds white-label settings for the UI: `app_name`, `logo_url` (https only) and `primary_color` (`#rrggbb`). They are stored and validated but not rendered yet. Updating `branding` replaces the whole object; `{}` clears it.
 - Isolation is currently enforced in the application (a central ORM filter plus explicit checks), not yet by the database. Jobs, panels, virtual Thing definitions and per-Thing credentials are not tenant-scoped yet; the credential routes accept any Thing ID.
 
 Two scopes administer tenants:
 
-- `tenant:manage` changes the key's own tenant (title, description, `prompt_extra`) through `PATCH /api/tenant`. Any key can read its tenant with `GET /api/tenant`.
+- `tenant:manage` changes the key's own tenant (title, description, `prompt_extra`, `branding`) through `PATCH /api/tenant`. Any key can read its tenant with `GET /api/tenant`.
 - `platform:manage` works across tenants: it manages the registry at `/api/tenants`, issues keys for any tenant, and may pick the tenant of a single request with the `X-WoTBot-Tenant` header (the web UI does this).
 
 A key can only create keys with scopes it has itself, so a tenant admin cannot mint a platform key.

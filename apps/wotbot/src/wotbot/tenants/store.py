@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -31,6 +33,7 @@ def to_record(row: Tenant) -> TenantRecord:
         created_at=row.created_at,
         updated_at=row.updated_at,
         prompt_extra=row.prompt_extra,
+        branding=dict(row.branding or {}),
     )
 
 
@@ -51,6 +54,7 @@ def create_tenant(
     title: str,
     description: str = "",
     prompt_extra: str = "",
+    branding: dict[str, Any] | None = None,
 ) -> TenantRecord:
     now = utc_now()
     row = Tenant(
@@ -58,6 +62,7 @@ def create_tenant(
         title=title,
         description=description,
         prompt_extra=prompt_extra,
+        branding=branding or {},
         created_at=now,
         updated_at=now,
     )
@@ -76,8 +81,12 @@ def update_tenant(
     title: str | None = None,
     description: str | None = None,
     prompt_extra: str | None = None,
+    branding: dict[str, Any] | None = None,
 ) -> TenantRecord | None:
-    """Change the given fields; returns None when the tenant does not exist."""
+    """Change the given fields; returns None when the tenant does not exist.
+
+    ``branding`` replaces the stored branding as a whole.
+    """
     row = session.get(Tenant, tenant_id)
     if row is None:
         return None
@@ -87,6 +96,8 @@ def update_tenant(
         row.description = description
     if prompt_extra is not None:
         row.prompt_extra = prompt_extra
+    if branding is not None:
+        row.branding = branding
     row.updated_at = utc_now()
     session.flush()
     return to_record(row)

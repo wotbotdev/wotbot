@@ -485,3 +485,41 @@ def test_merging_keeps_prompts_with_a_single_system_message_unchanged() -> None:
 
     messages = [SystemMessage(content="static"), HumanMessage(content="hi")]
     assert _merge_leading_system_messages(messages) is messages
+
+
+# -- branding -------------------------------------------------------------------
+
+
+def test_branding_is_stored_without_unset_fields() -> None:
+    from wotbot.tenants.router import TenantBranding, _branding
+
+    branding = TenantBranding(app_name="Wohnen", logo_url="https://example.org/logo.svg")
+
+    assert _branding(branding) == {
+        "app_name": "Wohnen",
+        "logo_url": "https://example.org/logo.svg",
+    }
+    assert _branding(TenantBranding()) == {}
+    assert _branding(None) is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"logo_url": "http://example.org/logo.svg"},
+        {"logo_url": "javascript:alert(1)"},
+        {"logo_url": "data:image/svg+xml,<svg/>"},
+        {"primary_color": "red"},
+        {"primary_color": "#12345"},
+        {"primary_color": "#123456; background: url(x)"},
+        {"app_name": ""},
+        {"favicon": "https://example.org/favicon.ico"},
+    ],
+)
+def test_branding_rejects_values_the_ui_should_not_render(fields: dict) -> None:
+    from pydantic import ValidationError
+
+    from wotbot.tenants.router import TenantBranding
+
+    with pytest.raises(ValidationError):
+        TenantBranding(**fields)

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 from wotbot.auth import User, require_scopes, require_user
 from wotbot.core.api_dependencies import SessionDep
@@ -33,17 +33,47 @@ _OWN_TENANT = require_scopes(["tenant:manage"])
 _PROMPT_MAX_LENGTH = 8000
 
 
+class TenantBranding(BaseModel):
+    """White-label settings the UI may apply for a tenant (reserved, not rendered yet).
+
+    The values end up in the UI, so they are validated strictly: the logo must be
+    an https URL and the color a plain hex value.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Product name shown instead of "WoTBot".
+    app_name: str | None = Field(default=None, min_length=1, max_length=64)
+    logo_url: HttpUrl | None = None
+    # Main UI color as #rrggbb.
+    primary_color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+    @field_validator("logo_url")
+    @classmethod
+    def _require_https(cls, value: HttpUrl | None) -> HttpUrl | None:
+        if value is not None and value.scheme != "https":
+            raise ValueError("logo_url must be an https URL")
+        return value
+
+
+def _branding(value: TenantBranding | None) -> dict[str, Any] | None:
+    return None if value is None else value.model_dump(mode="json", exclude_none=True)
+
+
 class CreateTenantRequest(BaseModel):
     id: str = Field(..., min_length=1, max_length=63)
     title: str = Field(..., min_length=1, max_length=255)
     description: str = Field(default="", max_length=2000)
     prompt_extra: str = Field(default="", max_length=_PROMPT_MAX_LENGTH)
+    branding: TenantBranding | None = None
 
 
 class UpdateTenantRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     prompt_extra: str | None = Field(default=None, max_length=_PROMPT_MAX_LENGTH)
+    # Replaces the stored branding as a whole; {} clears it.
+    branding: TenantBranding | None = None
 
 
 def _serialize(record: TenantRecord) -> dict[str, Any]:
@@ -52,6 +82,7 @@ def _serialize(record: TenantRecord) -> dict[str, Any]:
         "title": record.title,
         "description": record.description,
         "prompt_extra": record.prompt_extra,
+        "branding": record.branding,
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
     }
@@ -75,6 +106,7 @@ def create_tenant_record(
             title=body.title,
             description=body.description,
             prompt_extra=body.prompt_extra,
+            branding=_branding(body.branding),
         )
         session.commit()
     except InvalidTenantIdError as exc:
@@ -109,6 +141,7 @@ def update_tenant_record(
         title=body.title,
         description=body.description,
         prompt_extra=body.prompt_extra,
+        branding=_branding(body.branding),
     )
     if record is None:
         raise HTTPException(status_code=404, detail="Tenant not found")
@@ -158,6 +191,7 @@ def update_own_tenant(
         title=body.title,
         description=body.description,
         prompt_extra=body.prompt_extra,
+        branding=_branding(body.branding),
     )
     if record is None:
         raise HTTPException(status_code=404, detail="Tenant not found")
