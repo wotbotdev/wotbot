@@ -525,15 +525,13 @@ def test_branding_rejects_values_the_ui_should_not_render(fields: dict) -> None:
 
 
 def test_row_security_covers_every_tenant_scoped_table() -> None:
-    from importlib.resources import files
-
-    from alembic.config import Config
-    from alembic.script import ScriptDirectory
-
+    # init_db (run by every Postgres test) checks that each of these tables has
+    # a policy in the migrated database; this keeps the list itself complete.
     import wotbot.catalog.credentials.models
     import wotbot.catalog.models
     import wotbot.discovery.source_models
-    import wotbot.search.models  # noqa: F401
+    import wotbot.search.models
+    import wotbot.users.models  # noqa: F401
     from wotbot.core.orm import Base
     from wotbot.tenants import TenantScoped
     from wotbot.tenants.rls import TENANT_TABLES
@@ -543,8 +541,4 @@ def test_row_security_covers_every_tenant_scoped_table() -> None:
         for model in TenantScoped.__subclasses__()
         if model.__table__.metadata is Base.metadata  # not this module's test models
     }
-    script = ScriptDirectory.from_config(Config(str(files("wotbot") / "alembic.ini")))
-    migration = script.get_revision("0019_tenant_row_security").module
-
     assert set(TENANT_TABLES) == scoped
-    assert set(migration._TABLES) == scoped

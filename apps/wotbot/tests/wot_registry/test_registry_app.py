@@ -82,10 +82,13 @@ def test_api_me_returns_authenticated_identity(authenticated_headers):
             "credentials:write",
             "sources:manage",
             "keys:manage",
+            "users:manage",
             "tenant:manage",
             "platform:manage",
         ],
         "tenant_id": "default",
+        "auth_type": "api_key",
+        "role": None,
     }
 
 

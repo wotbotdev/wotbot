@@ -14,6 +14,7 @@ from wotbot.core.time import utc_now
 from wotbot.discovery.source_models import DiscoverySource
 from wotbot.tenants.context import DEFAULT_TENANT_ID, all_tenants_scope, validate_tenant_id
 from wotbot.tenants.models import Tenant, TenantRecord
+from wotbot.users.models import UserAccount
 
 
 class TenantConflictError(RuntimeError):
@@ -110,6 +111,7 @@ def _dependents(session: Session, tenant_id: str) -> dict[str, int]:
             ("API keys", ApiKey),
             ("Things", Thing),
             ("discovery sources", DiscoverySource),
+            ("users", UserAccount),
         ):
             count = session.scalar(
                 select(func.count()).select_from(model).where(model.tenant_id == tenant_id)

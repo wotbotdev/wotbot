@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from wotbot.core.orm import Base
 from wotbot.tenants.context import DEFAULT_TENANT_ID
 from wotbot.tenants.models import Tenant  # noqa: F401  (FK target must be mapped)
+from wotbot.users.models import UserAccount  # noqa: F401  (FK target must be mapped)
 
 
 class ApiKey(Base):
@@ -33,6 +34,14 @@ class ApiKey(Base):
         nullable=False,
         default=DEFAULT_TENANT_ID,
         server_default=DEFAULT_TENANT_ID,
+        index=True,
+    )
+    # The user who created the key, directly or through another of their keys.
+    # The key stops working with the account and never exceeds its role.
+    # NULL for keys made from configuration (the init admin key) and older keys.
+    owner_user_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("users.id", ondelete="CASCADE", name="fk_api_keys_owner_user_id"),
         index=True,
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -84,3 +93,4 @@ class ApiKeyRow:
     last_used_at: datetime | None = None
     is_active: bool = True
     tenant_id: str = DEFAULT_TENANT_ID
+    owner_user_id: str | None = None

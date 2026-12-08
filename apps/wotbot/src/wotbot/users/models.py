@@ -1,0 +1,118 @@
+"""People who sign in, and their login sessions."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from wotbot.core.orm import Base
+from wotbot.tenants.context import current_tenant_id
+from wotbot.tenants.models import Tenant  # noqa: F401  (FK target must be mapped)
+from wotbot.tenants.orm import TenantScoped
+
+
+class UserAccount(TenantScoped, Base):
+    """A person in exactly one tenant, with a role that sets their scopes.
+
+    An admin creates the account with an email address; the first login with
+    a verified matching email binds the OIDC identity (issuer and subject).
+    """
+
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("role IN ('member', 'admin', 'platform_admin')", name="ck_users_role"),
+        UniqueConstraint("oidc_issuer", "oidc_subject", name="uq_users_oidc_identity"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    # Overrides the mixin's column to add the foreign key: a tenant with users
+    # cannot be deleted.
+    tenant_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("tenants.id", ondelete="RESTRICT", name="fk_users_tenant_id"),
+        nullable=False,
+        default=current_tenant_id,
+        index=True,
+    )
+    # Stored lowercased; one account per address across the whole platform.
+    email: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    display_name: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    oidc_issuer: Mapped[str | None] = mapped_column(Text)
+    oidc_subject: Mapped[str | None] = mapped_column(Text)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserSession(Base):
+    """A signed-in browser. Only the hash of its bearer token is stored.
+
+    Deliberately not tenant-scoped: sessions are resolved before any tenant is
+    known, like API keys.
+    """
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", ondelete="CASCADE", name="fk_user_sessions_user_id"),
+        nullable=False,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+@dataclass(frozen=True)
+class UserRecord:
+    id: str
+    tenant_id: str
+    email: str
+    display_name: str
+    role: str
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+    last_login_at: datetime | None = None
+    # False until the first login binds an OIDC identity.
+    signed_in: bool = False
+
+
+def to_record(row: UserAccount) -> UserRecord:
+    return UserRecord(
+        id=row.id,
+        tenant_id=row.tenant_id,
+        email=row.email,
+        display_name=row.display_name,
+        role=row.role,
+        is_active=row.is_active,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        last_login_at=row.last_login_at,
+        signed_in=row.oidc_subject is not None,
+    )

@@ -42,6 +42,7 @@ TENANT_TABLES: tuple[str, ...] = (
     "discovery_sources",
     "discovery_source_credentials",
     "search_index_chunks",
+    "users",
 )
 
 _APPLIED = "wotbot_tenant_settings"

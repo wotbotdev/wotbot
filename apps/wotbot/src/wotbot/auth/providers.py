@@ -6,8 +6,10 @@ from wotbot.api_keys import hash_api_key, lookup_api_key_by_hash, touch_last_use
 from wotbot.auth.models import User
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
-from wotbot.core.scopes import SERVICE_SCOPES
+from wotbot.core.scopes import ROLE_SCOPES, SERVICE_SCOPES
 from wotbot.core.time import utc_now
+from wotbot.users.models import UserAccount
+from wotbot.users.store import SESSION_TOKEN_PREFIX, get_account, resolve_session
 
 SERVICE_NAME_HEADER = "X-Registry-Service"
 SERVICE_TOKEN_HEADER = "X-Registry-Service-Token"
@@ -45,12 +47,46 @@ def _get_service_user(request: Request) -> User | None:
 
 
 def get_api_key_user(request: Request) -> User | None:
+    """The principal behind the bearer token: a login session or an API key."""
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
         return None
 
+    token = auth_header[7:]
     session_factory = getattr(request.app.state, "orm_session_factory", None)
-    return get_api_key_user_from_token(auth_header[7:], session_factory=session_factory)
+    if token.startswith(SESSION_TOKEN_PREFIX):
+        return get_session_user_from_token(token, session_factory=session_factory)
+    return get_api_key_user_from_token(token, session_factory=session_factory)
+
+
+def principal_for_account(account: UserAccount) -> User:
+    return User(
+        user_id=account.id,
+        email=account.email,
+        preferred_username=account.display_name or account.email,
+        scopes=list(ROLE_SCOPES[account.role]),
+        auth_type="session",
+        tenant_id=account.tenant_id,
+        account_id=account.id,
+        role=account.role,
+    )
+
+
+def get_session_user_from_token(token: str, *, session_factory=None) -> User | None:
+    with (session_factory or get_session_factory())() as session:
+        account = resolve_session(session, token)
+        return principal_for_account(account) if account is not None else None
+
+
+def _owner_scopes(session, owner_user_id: str | None, scopes: list[str]) -> list[str] | None:
+    """Cap a key's scopes by its owner's current role; None if the owner is gone."""
+    if owner_user_id is None:
+        return scopes
+    owner = get_account(session, owner_user_id)
+    if owner is None or not owner.is_active:
+        return None
+    allowed = set(ROLE_SCOPES[owner.role])
+    return [scope for scope in scopes if scope in allowed]
 
 
 def get_api_key_user_from_token(token: str, *, session_factory=None) -> User | None:
@@ -66,13 +102,18 @@ def get_api_key_user_from_token(token: str, *, session_factory=None) -> User | N
         if row.expires_at is not None and row.expires_at < utc_now():
             return None
 
+        scopes = _owner_scopes(session, row.owner_user_id, list(row.scopes or []))
+        if scopes is None:
+            return None
+
         touch_last_used(session, row)
         return User(
             user_id=row.user_id,
-            scopes=list(row.scopes or []),
+            scopes=scopes,
             auth_type="api_key",
             api_key_id=str(row.id),
             tenant_id=row.tenant_id,
+            account_id=row.owner_user_id,
         )
 
 
@@ -82,7 +123,10 @@ def get_agent_principal(owner: str, *, session_factory=None, auth_type="api_key"
 
     with (session_factory or get_session_factory())() as session:
         key = session.get(ApiKey, owner)
-        if not key or not key.is_active or "agent:invoke" not in (key.scopes or []):
+        if not key or not key.is_active:
+            return None
+        scopes = _owner_scopes(session, key.owner_user_id, list(key.scopes or []))
+        if scopes is None or "agent:invoke" not in scopes:
             return None
         if key.expires_at is not None and key.expires_at <= utc_now():
             return None
@@ -92,6 +136,7 @@ def get_agent_principal(owner: str, *, session_factory=None, auth_type="api_key"
             auth_type=auth_type,
             scopes=["agent:invoke"],
             tenant_id=key.tenant_id,
+            account_id=key.owner_user_id,
         )
 
 

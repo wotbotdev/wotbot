@@ -10,6 +10,8 @@ API_KEY_SCOPES: tuple[str, ...] = (
     "credentials:write",
     "sources:manage",
     "keys:manage",
+    # Invite, change and remove the users of the key's own tenant.
+    "users:manage",
     # Change the title, description and agent guidance of the key's own tenant.
     "tenant:manage",
     # Platform administration across tenants: create, change and delete any
@@ -18,6 +20,15 @@ API_KEY_SCOPES: tuple[str, ...] = (
 )
 
 VALID_SCOPES = frozenset(API_KEY_SCOPES)
+
+# Users get the scopes of their role. platform_admin is not assignable through
+# the API: it is granted from PLATFORM_ADMIN_EMAILS at login.
+ROLE_SCOPES: dict[str, tuple[str, ...]] = {
+    "member": ("agent:invoke", "things:read", "search:read"),
+    "admin": tuple(scope for scope in API_KEY_SCOPES if scope != "platform:manage"),
+    "platform_admin": API_KEY_SCOPES,
+}
+ASSIGNABLE_ROLES: tuple[str, ...] = ("member", "admin")
 
 SERVICE_SCOPES: dict[str, tuple[str, ...]] = {
     "wot_runtime": ("things:read",),

@@ -14,4 +14,6 @@ def get_me(user: User = Depends(require_user)) -> dict[str, object]:
         "groups": user.groups,
         "scopes": user.scopes or [],
         "tenant_id": user.tenant_id,
+        "auth_type": user.auth_type,
+        "role": user.role,
     }

@@ -56,6 +56,7 @@ class ApiKeyManagementService:
                 scopes=scopes,
                 expires_at=expires_at,
                 tenant_id=target_tenant,
+                owner_user_id=user.account_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

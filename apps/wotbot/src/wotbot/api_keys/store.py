@@ -40,6 +40,7 @@ def _row_from_model(row: ApiKey) -> ApiKeyRow:
         last_used_at=row.last_used_at,
         is_active=row.is_active,
         tenant_id=row.tenant_id,
+        owner_user_id=row.owner_user_id,
     )
 
 
@@ -66,6 +67,7 @@ def create_api_key(
     scopes: list[str],
     expires_at: datetime | None = None,
     tenant_id: str = DEFAULT_TENANT_ID,
+    owner_user_id: str | None = None,
 ) -> tuple[ApiKeyRecord, str]:
     _validate_scopes(scopes)
 
@@ -79,6 +81,7 @@ def create_api_key(
         scopes=list(scopes),
         user_id=user_id,
         tenant_id=tenant_id,
+        owner_user_id=owner_user_id,
         created_at=now,
         updated_at=now,
         expires_at=expires_at,

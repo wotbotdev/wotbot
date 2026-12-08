@@ -330,6 +330,20 @@ Two scopes administer tenants:
 
 A key can only create keys with scopes it has itself, so a tenant admin cannot mint a platform key.
 
+## Users
+
+People belong to exactly one tenant and have a role, which is a bundle of the scopes above:
+
+| Role | Scopes |
+| --- | --- |
+| `member` | `agent:invoke`, `things:read`, `search:read` |
+| `admin` | every scope except `platform:manage` |
+| `platform_admin` | every scope |
+
+Keys with `users:manage` add, change and remove the users of their tenant through `/api/users` (`email`, `role` of `member` or `admin`, `display_name`, `is_active`). Email addresses are unique across the platform. Nobody can change their own role, deactivate or delete themselves, and only platform admins can change platform admin accounts. Deactivating or deleting a user ends their sessions.
+
+A signed-in user calls the API with a session token (`wbs_…`) instead of an API key. API keys a user creates belong to that user: they stop working when the user is deactivated or deleted, and never have more scopes than the user's current role. Keys from configuration, such as `INIT_ADMIN_TOKEN`, have no owner.
+
 ## Security Boundary
 
 `wotbot` assumes an internal-service deployment model. Public traffic should terminate at `ui`, with `wotbot`, `code-executor`, `wot-runtime`, `virtual-servient`, `rdf-service`, Postgres, and Valkey kept off the public internet.

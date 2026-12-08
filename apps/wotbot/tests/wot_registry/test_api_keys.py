@@ -72,6 +72,7 @@ def test_key_scope_catalog_lists_external_registry_scopes(authenticated_headers)
             "credentials:write",
             "sources:manage",
             "keys:manage",
+            "users:manage",
             "tenant:manage",
             "platform:manage",
         ]
