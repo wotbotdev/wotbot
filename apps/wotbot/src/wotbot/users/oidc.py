@@ -223,6 +223,6 @@ class OidcClient:
         if not endpoint:
             return None
         query = urlencode(
-            {"client_id": self.client_id, "post_logout_redirect_uri": self.ui_origin + "/"}
+            {"client_id": self.client_id, "post_logout_redirect_uri": self.ui_origin + "/login"}
         )
         return endpoint + ("&" if "?" in endpoint else "?") + query

@@ -344,7 +344,7 @@ Keys with `users:manage` add, change and remove the users of their tenant throug
 
 ### Sign-in
 
-Sign-in uses an OpenID Connect provider and is on when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set. Register `<PUBLIC_UI_ORIGIN>/api/auth/callback` as the client's redirect URI. The UI server drives the flow through `/api/auth` (`login` and `callback` require `INTERNAL_API_KEY`, so only the UI can start or finish a sign-in):
+Sign-in uses an OpenID Connect provider and is on when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set. Register `<PUBLIC_UI_ORIGIN>/api/auth/callback` as the client's redirect URI and `<PUBLIC_UI_ORIGIN>/login` as its post-logout redirect URI. How the UI keeps and forwards the session is in the [UI README](../ui/README.md#sign-in). The UI server drives the flow through `/api/auth` (`login` and `callback` require `INTERNAL_API_KEY`, so only the UI can start or finish a sign-in):
 
 1. `POST /api/auth/login` returns the provider's authorization URL (authorization code flow with PKCE, a state and a nonce, remembered for ten minutes and usable once).
 2. The provider sends the browser back to the UI, which posts `code` and `state` to `POST /api/auth/callback`. wotbot redeems the code and verifies the ID token's signature against the provider's published keys, its issuer, audience, expiry and nonce.

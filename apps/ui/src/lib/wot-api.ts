@@ -1,20 +1,28 @@
+import { browserAuthorization } from '@/lib/backend-auth';
 import { backendUnavailableResponse, getWotApiUrl } from '@/lib/backend-env';
 import { tenantHeaders } from '@/lib/tenant';
+import type { BackendCallOptions } from '@/lib/wotbot-backend';
 
 export async function wotFetch(
   path: string,
   init: RequestInit = {},
+  { asServer = false }: BackendCallOptions = {},
 ): Promise<Response> {
   const base = getWotApiUrl();
-  const token =
+  const serverToken =
     process.env.WOT_REGISTRY_TOKEN || process.env.INIT_ADMIN_TOKEN || '';
+  const authorization = asServer
+    ? serverToken
+      ? `Bearer ${serverToken}`
+      : null
+    : await browserAuthorization(serverToken);
   try {
     return await fetch(`${base}${path}`, {
       ...init,
       headers: {
         Accept: 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(await tenantHeaders()),
+        ...(authorization ? { Authorization: authorization } : {}),
+        ...(asServer ? {} : await tenantHeaders()),
         ...(init.headers instanceof Headers
           ? Object.fromEntries(init.headers.entries())
           : (init.headers ?? {})),

@@ -3,6 +3,7 @@
 import { Suspense } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { Toaster } from 'sonner';
+import { SessionProvider } from '@/components/session-provider';
 import { ThemeProvider } from '@/components/theme-provider';
 import { JobDetailProvider } from '@/components/jobs/job-detail-context';
 import { JobNotificationsProvider } from '@/components/jobs/job-notifications-context';
@@ -29,20 +30,22 @@ function JobTriggerToastsGate() {
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <ThemeProvider defaultTheme="system">
-      <JobDetailProvider>
-        <JobNotificationsProvider>
-          <Suspense fallback={null}>
-            <JobTriggerToastsGate />
-          </Suspense>
-          <TooltipProvider>{children}</TooltipProvider>
-          <Toaster
-            closeButton
-            richColors
-            expand
-            toastOptions={{ style: { width: '24rem' } }}
-          />
-        </JobNotificationsProvider>
-      </JobDetailProvider>
+      <SessionProvider>
+        <JobDetailProvider>
+          <JobNotificationsProvider>
+            <Suspense fallback={null}>
+              <JobTriggerToastsGate />
+            </Suspense>
+            <TooltipProvider>{children}</TooltipProvider>
+          </JobNotificationsProvider>
+        </JobDetailProvider>
+      </SessionProvider>
+      <Toaster
+        closeButton
+        richColors
+        expand
+        toastOptions={{ style: { width: '24rem' } }}
+      />
     </ThemeProvider>
   );
 }

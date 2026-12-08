@@ -10,7 +10,8 @@
 - Sidebar thread navigation, search, rename, and delete flows.
 - Thing registry views for listing, creating, uploading, inspecting, and credential management.
 - Automation job list, creation, detail, run history, conversation, and notification views.
-- Settings screens for API key management.
+- Sign-in through the backend's OpenID Connect flow, and settings screens for
+  users and API keys.
 - Server-side proxying to `wotbot`, `code-executor`, and other internal service APIs.
 
 The UI does not persist the active conversation itself. The `chatId` route
@@ -26,7 +27,19 @@ browser
   -> wotbot / code-executor
 ```
 
-The browser talks to the Next.js app. The Next.js app forwards internal requests to backend services using environment-configured service URLs and shared internal credentials.
+The browser talks to the Next.js app. The Next.js app forwards internal requests to backend services using environment-configured service URLs, and either the signed-in user's session or, without sign-in, shared internal credentials.
+
+## Sign-in
+
+When `wotbot` has sign-in configured (`OIDC_ISSUER`; see the [wotbot README](../wotbot/README.md#sign-in)), the UI acts for each person instead of for everyone:
+
+- `/api/auth/login` starts a sign-in at the provider and `/api/auth/callback` finishes it, keeping the session in the HttpOnly cookie `wotbot-session`. The callback only accepts the sign-in this browser started (its `state` is in a short-lived cookie). `/api/auth/logout` ends the session. `/login` explains failed sign-ins and is where the provider's logout returns.
+- The server-side helpers (`fetchWotbot`, `wotFetch`, `jobRunnerFetch`) forward the browser's session as its bearer token, so the backend applies the user's role, tenant and chat ownership. Without a session they send no credential. The UI's own credentials (`INTERNAL_API_KEY`, `INIT_ADMIN_TOKEN`) only start and finish sign-ins, render a panel on its own panel host (which never carries the app's cookie) and reach the code executor. When the UI cannot learn whether sign-in is on, it behaves as if it were.
+- `SessionProvider` asks `/api/me` on load, when a request comes back 401 and when the tab becomes visible again, and sends the browser to sign in. The sidebar and settings hide what the user's scopes do not allow; the backend enforces it either way.
+- `proxy.ts` refuses state-changing `/api` requests that the browser marks as coming from another origin (`Sec-Fetch-Site`), including panel hosts, which share the app's site so `SameSite` cookies do not keep them out.
+- Embedding the chat in another site does not work with sign-in on: browsers do not send the app's cookie to a cross-site frame.
+
+Without sign-in nothing changes: the UI acts for everyone with its own credentials.
 
 ## Development
 

@@ -53,8 +53,40 @@ test('cleanupChatResources reports backend cleanup failures', async () => {
   assert.deepEqual(calls[0]?.headers, {
     Authorization: 'Bearer internal-secret',
   });
-  assert.equal(calls[0]?.url, 'http://executor.test/sessions/chat-123');
-  assert.equal(calls[1]?.url, 'http://wotbot.test/threads/chat-123');
+  assert.equal(calls[0]?.url, 'http://wotbot.test/threads/chat-123');
+  assert.equal(calls[1]?.url, 'http://executor.test/sessions/chat-123');
+});
+
+test("cleanupChatResources only clears the executor for the user's own chats", async () => {
+  for (const [threadStatus, expectedCalls] of [
+    [204, 2],
+    [404, 1],
+  ] as const) {
+    const calls: Array<{ headers: HeadersInit | undefined; url: string }> = [];
+    const failures = await cleanupChatResources({
+      chatId: 'chat-123',
+      wotbotUrl: 'http://wotbot.test',
+      executorUrl: 'http://executor.test',
+      internalApiKey: 'internal-secret',
+      wotbotHeaders: { Authorization: 'Bearer wbs_user' },
+      ownChatsOnly: true,
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), headers: init?.headers });
+        return new Response(null, {
+          status: String(url).includes('/threads/') ? threadStatus : 204,
+        });
+      },
+    });
+
+    assert.deepEqual(failures, []);
+    assert.equal(calls.length, expectedCalls);
+    assert.deepEqual(calls[0]?.headers, { Authorization: 'Bearer wbs_user' });
+    if (expectedCalls === 2) {
+      assert.deepEqual(calls[1]?.headers, {
+        Authorization: 'Bearer internal-secret',
+      });
+    }
+  }
 });
 
 test('selectChatsForBatchDeletion selects all chats', () => {

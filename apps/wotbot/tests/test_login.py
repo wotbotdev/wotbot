@@ -286,5 +286,7 @@ class LoginTestCase(unittest.TestCase):
 
         out = self.client.post("/api/auth/logout", headers=bearer)
         self.assertEqual(out.status_code, 200)
-        self.assertTrue(out.json()["logout_url"].startswith(ISSUER + "/logout?client_id=wotbot-ui"))
+        logout_url = out.json()["logout_url"]
+        self.assertTrue(logout_url.startswith(ISSUER + "/logout?client_id=wotbot-ui"))
+        self.assertIn("post_logout_redirect_uri=https%3A%2F%2Fui.example.org%2Flogin", logout_url)
         self.assertEqual(self.client.get("/api/me", headers=bearer).status_code, 401)

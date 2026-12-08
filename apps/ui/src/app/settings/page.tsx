@@ -7,6 +7,7 @@ import {
   KeyRound,
   MessageSquareWarning,
   Settings,
+  Users,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -14,13 +15,20 @@ import { AppShell } from '@/components/app-shell';
 import { ApiKeysPanel } from '@/components/settings/api-keys-panel';
 import { ChatCleanupPanel } from '@/components/settings/chat-cleanup-panel';
 import { SystemInfoPanel } from '@/components/settings/system-info-panel';
+import { UsersPanel } from '@/components/settings/users-panel';
+import { useSession } from '@/components/session-provider';
 import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
 } from '@/components/ui/sidebar';
 
-const SETTINGS_TABS = ['chat-data', 'api-keys', 'system-info'] as const;
+const SETTINGS_TABS = [
+  'chat-data',
+  'users',
+  'api-keys',
+  'system-info',
+] as const;
 
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
@@ -33,6 +41,8 @@ const settingsNavItems: Array<{
   icon: LucideIcon;
   label: string;
   tab: SettingsTab;
+  /** Hidden from users without this scope. */
+  scope?: string;
 }> = [
   {
     description: 'Batch delete saved chat history',
@@ -41,16 +51,25 @@ const settingsNavItems: Array<{
     tab: 'chat-data',
   },
   {
+    description: 'Invite people and set their roles',
+    icon: Users,
+    label: 'Users',
+    tab: 'users',
+    scope: 'users:manage',
+  },
+  {
     description: 'Manage programmatic access',
     icon: KeyRound,
     label: 'API keys',
     tab: 'api-keys',
+    scope: 'keys:manage',
   },
   {
     description: 'Inspect the resolved runtime configuration',
     icon: Info,
     label: 'System info',
     tab: 'system-info',
+    scope: 'platform:manage',
   },
 ];
 
@@ -85,10 +104,13 @@ export default function SettingsPage() {
 function SettingsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { can } = useSession();
   const requestedTab = searchParams.get('tab');
-  const activeTab: SettingsTab = isSettingsTab(requestedTab)
-    ? requestedTab
-    : 'chat-data';
+  const allowed = settingsNavItems.find((item) => item.tab === requestedTab);
+  const activeTab: SettingsTab =
+    isSettingsTab(requestedTab) && (!allowed?.scope || can(allowed.scope))
+      ? requestedTab
+      : 'chat-data';
 
   const handleTabChange = (tab: SettingsTab) => {
     const nextParams = new URLSearchParams(searchParams);
@@ -110,12 +132,16 @@ function SettingsTabLayout({
   loading?: boolean;
   onTabChange?: (tab: SettingsTab) => void;
 }) {
+  const { can } = useSession();
+  const visibleItems = settingsNavItems.filter(
+    (item) => !item.scope || can(item.scope),
+  );
   return (
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
       <aside className="lg:sticky lg:top-4 lg:w-56 lg:shrink-0">
         <nav aria-label="Settings sections">
           <SidebarMenu>
-            {settingsNavItems.map(({ description, icon: Icon, label, tab }) => (
+            {visibleItems.map(({ description, icon: Icon, label, tab }) => (
               <SidebarMenuItem key={tab}>
                 <SidebarMenuButton
                   disabled={!onTabChange}
@@ -138,6 +164,8 @@ function SettingsTabLayout({
           <p className="text-sm text-muted-foreground">Loading settings...</p>
         ) : activeTab === 'chat-data' ? (
           <ChatCleanupPanel />
+        ) : activeTab === 'users' ? (
+          <UsersPanel />
         ) : activeTab === 'api-keys' ? (
           <ApiKeysPanel />
         ) : (

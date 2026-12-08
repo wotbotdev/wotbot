@@ -52,93 +52,97 @@ export function selectChatsForBatchDeletion(
   });
 }
 
+async function sendDelete(
+  url: string,
+  headers: HeadersInit | undefined,
+  fetchImpl: typeof fetch,
+): Promise<number | null> {
+  try {
+    const response = await fetchImpl(url, { method: 'DELETE', headers });
+    return response.status;
+  } catch {
+    return null;
+  }
+}
+
+function cleanupFailure(status: number | null, label: string) {
+  if (status === null) {
+    return `${label} cleanup failed`;
+  }
+  return (status >= 200 && status < 300) || status === 404
+    ? null
+    : `${label} cleanup failed (${status})`;
+}
+
 export async function deleteRemoteResource(
   url: string,
   headers: HeadersInit | undefined,
   label: string,
   fetchImpl: typeof fetch = fetch,
 ) {
-  try {
-    const response = await fetchImpl(url, {
-      method: 'DELETE',
-      headers,
-    });
+  return cleanupFailure(await sendDelete(url, headers, fetchImpl), label);
+}
 
-    if (response.ok || response.status === 404) {
-      return null;
-    }
-
-    return `${label} cleanup failed (${response.status})`;
-  } catch {
-    return `${label} cleanup failed`;
-  }
+export interface ChatCleanupOptions {
+  wotbotUrl?: string;
+  executorUrl?: string;
+  fetchImpl?: typeof fetch;
+  /** The UI server's key; the code executor always gets it. */
+  internalApiKey?: string;
+  /** Headers for the WoTBot thread call; default: the internal API key. */
+  wotbotHeaders?: Record<string, string>;
+  /**
+   * Clear the code executor session only after the thread itself was deleted.
+   * With sign-in on, the thread call is the user's and fails (404) for chats
+   * that are not theirs, while the executor trusts the server's key.
+   */
+  ownChatsOnly?: boolean;
 }
 
 export async function cleanupChatResources({
   chatId,
   wotbotUrl,
   executorUrl,
-  fetchImpl,
+  fetchImpl = fetch,
   internalApiKey,
-}: {
-  chatId: string;
-  wotbotUrl?: string;
-  executorUrl?: string;
-  fetchImpl?: typeof fetch;
-  internalApiKey?: string;
-}) {
-  const headers = buildInternalHeaders(internalApiKey);
-  const cleanupResults: Array<Promise<string | null>> = [];
+  wotbotHeaders,
+  ownChatsOnly = false,
+}: ChatCleanupOptions & { chatId: string }) {
+  const failures: Array<string | null> = [];
+  let threadDeleted = false;
 
-  if (executorUrl) {
-    cleanupResults.push(
-      deleteRemoteResource(
-        `${executorUrl}/sessions/${chatId}`,
-        headers,
+  if (wotbotUrl) {
+    const status = await sendDelete(
+      `${wotbotUrl}/threads/${encodeURIComponent(chatId)}`,
+      wotbotHeaders ?? buildInternalHeaders(internalApiKey),
+      fetchImpl,
+    );
+    threadDeleted = status !== null && status >= 200 && status < 300;
+    failures.push(cleanupFailure(status, 'WoTBot thread'));
+  }
+
+  if (executorUrl && (threadDeleted || !ownChatsOnly)) {
+    failures.push(
+      await deleteRemoteResource(
+        `${executorUrl}/sessions/${encodeURIComponent(chatId)}`,
+        buildInternalHeaders(internalApiKey),
         'Code executor session',
         fetchImpl,
       ),
     );
   }
 
-  if (wotbotUrl) {
-    cleanupResults.push(
-      deleteRemoteResource(
-        `${wotbotUrl}/threads/${encodeURIComponent(chatId)}`,
-        headers,
-        'WoTBot thread',
-        fetchImpl,
-      ),
-    );
-  }
-
-  const failures = await Promise.all(cleanupResults);
   return failures.filter((value): value is string => Boolean(value));
 }
 
 export async function cleanupChatResourcesBatch({
   chatIds,
-  wotbotUrl,
-  executorUrl,
-  fetchImpl,
-  internalApiKey,
-}: {
-  chatIds: string[];
-  wotbotUrl?: string;
-  executorUrl?: string;
-  fetchImpl?: typeof fetch;
-  internalApiKey?: string;
-}): Promise<ChatCleanupResult[]> {
+  ...options
+}: ChatCleanupOptions & { chatIds: string[] }): Promise<ChatCleanupResult[]> {
   return Promise.all(
     chatIds.map(async (chatId) => ({
       chatId,
-      failures: await cleanupChatResources({
-        chatId,
-        wotbotUrl,
-        executorUrl,
-        fetchImpl,
-        internalApiKey,
-      }),
+      failures: await cleanupChatResources({ chatId, ...options }),
     })),
   );
 }

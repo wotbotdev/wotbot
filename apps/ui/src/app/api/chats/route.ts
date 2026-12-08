@@ -5,7 +5,12 @@ import {
   type ChatBatchDeleteRequest,
   type ChatDeletionCandidate,
 } from '@/lib/chat-deletion';
-import { fetchWotbot, proxyWotbotJson } from '@/lib/wotbot-backend';
+import {
+  fetchWotbot,
+  proxyWotbotJson,
+  wotbotBrowserHeaders,
+} from '@/lib/wotbot-backend';
+import { getLoginMode } from '@/lib/backend-auth';
 
 export async function GET() {
   return proxyWotbotJson('/threads');
@@ -93,6 +98,8 @@ export async function DELETE(req: Request) {
     wotbotUrl: getWotbotUrl(),
     executorUrl: getCodeExecutorUrl(),
     internalApiKey: process.env.INTERNAL_API_KEY,
+    wotbotHeaders: await wotbotBrowserHeaders(),
+    ownChatsOnly: (await getLoginMode()) !== 'none',
   });
   const failures = results.filter((result) => result.failures.length > 0);
 

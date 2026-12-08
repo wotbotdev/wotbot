@@ -40,6 +40,8 @@ import {
 } from '@/lib/chat-list-cache';
 import { Spinner } from '@/components/ui/spinner';
 import { TenantSwitcher } from '@/components/tenant-switcher';
+import { AccountMenu } from '@/components/account-menu';
+import { useSession } from '@/components/session-provider';
 
 type Chat = ChatSummary;
 
@@ -58,6 +60,7 @@ export function AppSidebar({
   onNewChat,
   refreshToken = 0,
 }: AppSidebarProps) {
+  const { can } = useSession();
   const pathname = usePathname();
   const router = useRouter();
   const isOnChat = pathname.startsWith('/chat');
@@ -286,18 +289,20 @@ export function AppSidebar({
           <SidebarGroupLabel>Catalog</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  asChild
-                  isActive={pathname.startsWith('/sources')}
-                  tooltip="Sources"
-                >
-                  <Link href="/sources">
-                    <DatabaseZap />
-                    <span>Sources</span>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+              {can('sources:manage') && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    asChild
+                    isActive={pathname.startsWith('/sources')}
+                    tooltip="Sources"
+                  >
+                    <Link href="/sources">
+                      <DatabaseZap />
+                      <span>Sources</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
               <SidebarMenuItem>
                 <SidebarMenuButton
                   asChild
@@ -393,6 +398,7 @@ export function AppSidebar({
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          <AccountMenu />
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
