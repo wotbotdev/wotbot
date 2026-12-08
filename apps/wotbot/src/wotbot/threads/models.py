@@ -10,7 +10,7 @@ from sqlalchemy import Boolean, CheckConstraint, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
-from wotbot.workspaces.context import DEFAULT_WORKSPACE_ID, current_workspace_id
+from wotbot.tenants.context import DEFAULT_TENANT_ID, current_tenant_id
 
 DEFAULT_THREAD_TITLE = "New Chat"
 
@@ -43,13 +43,13 @@ class Thread(Base):
     job_id: Mapped[str | None] = mapped_column(String)
     # Which API key owns this conversation. Set for external assistant and raw contexts.
     owner_api_key_id: Mapped[str | None] = mapped_column(String, index=True)
-    # Workspace the conversation was started in. Only the chat history list
+    # Tenant the conversation was started in. Only the chat history list
     # filters on it; agent API contexts are tied to their API key instead.
-    workspace_id: Mapped[str] = mapped_column(
+    tenant_id: Mapped[str] = mapped_column(
         String,
         nullable=False,
-        default=current_workspace_id,
-        server_default=DEFAULT_WORKSPACE_ID,
+        default=current_tenant_id,
+        server_default=DEFAULT_TENANT_ID,
         index=True,
     )
     # Older contexts had a separate public ID. Retain that alias without

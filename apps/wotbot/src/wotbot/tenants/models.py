@@ -1,4 +1,4 @@
-"""Registry of workspaces: one isolated use case each."""
+"""Registry of tenants: one isolated use case each."""
 
 from __future__ import annotations
 
@@ -11,15 +11,15 @@ from sqlalchemy.orm import Mapped, mapped_column
 from wotbot.core.orm import Base
 
 
-class Workspace(Base):
-    __tablename__ = "workspaces"
+class Tenant(Base):
+    __tablename__ = "tenants"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(
         Text, nullable=False, default="", server_default=text("''")
     )
-    # Use-case guidance added to every user-facing agent prompt in this workspace.
+    # Use-case guidance added to every user-facing agent prompt in this tenant.
     prompt_extra: Mapped[str] = mapped_column(
         Text, nullable=False, default="", server_default=text("''")
     )
@@ -32,7 +32,7 @@ class Workspace(Base):
 
 
 @dataclass(frozen=True)
-class WorkspaceRecord:
+class TenantRecord:
     id: str
     title: str
     description: str

@@ -20,7 +20,7 @@ from wotbot.auth.router import router as me_router
 from wotbot.catalog.router import router as things_router
 from wotbot.core.api_dependencies import (
     verify_internal_api_key,
-    verify_internal_api_key_in_workspace,
+    verify_internal_api_key_in_tenant,
 )
 from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.config_router import router as config_router
@@ -207,10 +207,10 @@ app.include_router(wot_runtime_router)
 app.include_router(discovery_router)
 app.include_router(panels_router)
 app.include_router(virtual_things_router)
-if get_registry_settings().workspaces_enabled:
-    from wotbot.workspaces.router import router as workspaces_router
+if get_registry_settings().tenants_enabled:
+    from wotbot.tenants.router import router as tenants_router
 
-    app.include_router(workspaces_router)
+    app.include_router(tenants_router)
 
 
 def _current_settings() -> AgentSettings | None:
@@ -244,7 +244,7 @@ app.state.run_registry = run_registry
 app.include_router(
     create_threads_router(
         get_checkpointer=_current_checkpointer,
-        verify_internal_api_key=verify_internal_api_key_in_workspace,
+        verify_internal_api_key=verify_internal_api_key_in_tenant,
         get_graph=_current_graph,
         get_settings=_current_settings,
         run_registry=run_registry,

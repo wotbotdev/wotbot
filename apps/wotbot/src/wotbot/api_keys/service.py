@@ -7,9 +7,9 @@ from wotbot.api_keys.models import ApiKeyRecord
 from wotbot.api_keys.store import create_api_key, list_api_keys, revoke_api_key
 from wotbot.auth.models import User
 from wotbot.core.scopes import VALID_SCOPES
-from wotbot.workspaces.binding import workspaces_enabled
-from wotbot.workspaces.context import DEFAULT_WORKSPACE_ID
-from wotbot.workspaces.models import Workspace
+from wotbot.tenants.binding import tenants_enabled
+from wotbot.tenants.context import DEFAULT_TENANT_ID
+from wotbot.tenants.models import Tenant
 
 
 def _reject_invalid_scopes(scopes: list[str]) -> None:
@@ -32,10 +32,10 @@ class ApiKeyManagementService:
         name: str,
         scopes: list[str],
         expires_at: datetime | None = None,
-        workspace_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> tuple[ApiKeyRecord, str]:
         _reject_invalid_scopes(scopes)
-        target_workspace = self._resolve_workspace(user, workspace_id)
+        target_tenant = self._resolve_tenant(user, tenant_id)
 
         if user.scopes is not None:
             allowed_scopes = set(user.scopes)
@@ -56,25 +56,25 @@ class ApiKeyManagementService:
                 name=name,
                 scopes=scopes,
                 expires_at=expires_at,
-                workspace_id=target_workspace,
+                tenant_id=target_tenant,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    def _resolve_workspace(self, user: User, requested: str | None) -> str:
-        """New keys stay in the creator's workspace unless it may manage workspaces."""
-        own = user.workspace_id or DEFAULT_WORKSPACE_ID
+    def _resolve_tenant(self, user: User, requested: str | None) -> str:
+        """New keys stay in the creator's tenant unless it may manage tenants."""
+        own = user.tenant_id or DEFAULT_TENANT_ID
         if requested is None or requested == own:
             return own
-        if not workspaces_enabled():
-            raise HTTPException(status_code=422, detail="Workspaces are not enabled")
-        if user.scopes is not None and "workspaces:manage" not in user.scopes:
+        if not tenants_enabled():
+            raise HTTPException(status_code=422, detail="Tenants are not enabled")
+        if user.scopes is not None and "tenants:manage" not in user.scopes:
             raise HTTPException(
                 status_code=403,
-                detail="Creating a key for another workspace requires the workspaces:manage scope",
+                detail="Creating a key for another tenant requires the tenants:manage scope",
             )
-        if self._session.get(Workspace, requested) is None:
-            raise HTTPException(status_code=422, detail=f"Unknown workspace '{requested}'")
+        if self._session.get(Tenant, requested) is None:
+            raise HTTPException(status_code=422, detail=f"Unknown tenant '{requested}'")
         return requested
 
     def list_for_user(self, user_id: str) -> list[ApiKeyRecord]:

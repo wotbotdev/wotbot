@@ -8,7 +8,7 @@ import aiohttp
 
 from wotbot.clients._base import setting_value as _setting_value
 from wotbot.core.config import Settings
-from wotbot.workspaces.visibility import visible_thing_ids
+from wotbot.tenants.visibility import visible_thing_ids
 
 
 class RdfServiceError(ValueError):
@@ -101,7 +101,7 @@ class RdfServiceClient:
             "limit": limit,
             "use_default_graph_as_union": use_default_graph_as_union,
         }
-        # With workspaces enabled the RDF service only sees this workspace's Things.
+        # With tenants enabled the RDF service only sees this tenant's Things.
         thing_ids = await asyncio.to_thread(visible_thing_ids)
         if thing_ids is not None:
             payload["thing_ids"] = thing_ids

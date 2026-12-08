@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
-from wotbot.workspaces import DEFAULT_WORKSPACE_ID, WorkspaceScoped
+from wotbot.tenants import DEFAULT_TENANT_ID, TenantScoped
 
 ThingDocument = dict[str, Any]
 
@@ -16,7 +16,7 @@ class ThingConflictError(RuntimeError):
     """Raised when a Thing document conflicts with an existing catalog record."""
 
 
-class Thing(WorkspaceScoped, Base):
+class Thing(TenantScoped, Base):
     __tablename__ = "things"
     __table_args__ = (
         CheckConstraint(
@@ -75,4 +75,4 @@ class ThingRecord:
     origin_source_id: str | None
     document: ThingDocument
     document_hash: str
-    workspace_id: str = DEFAULT_WORKSPACE_ID
+    tenant_id: str = DEFAULT_TENANT_ID

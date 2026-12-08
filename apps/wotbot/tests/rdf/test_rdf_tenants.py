@@ -1,4 +1,4 @@
-"""SPARQL queries limited to the Things of one workspace."""
+"""SPARQL queries limited to the Things of one tenant."""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ async def test_ask_and_construct_are_restricted_too(store) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_workspace_without_things_sees_nothing(store) -> None:
+async def test_a_tenant_without_things_sees_nothing(store) -> None:
     response = await store.query(
         query=f"SELECT ?name WHERE {{ GRAPH ?g {{ ?s <{NAME}> ?name }} }}",
         limit=10,

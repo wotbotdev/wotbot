@@ -1,6 +1,6 @@
 """Which Things the current context may see, for services outside the database.
 
-The RDF service keeps every workspace's Things in one store (one named graph
+The RDF service keeps every tenant's Things in one store (one named graph
 per Thing). Callers pass it the IDs returned here, and it limits each query to
 those graphs.
 """
@@ -9,21 +9,21 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from wotbot.workspaces.binding import workspaces_enabled
-from wotbot.workspaces.context import all_workspaces_active, current_workspace_id
+from wotbot.tenants.binding import tenants_enabled
+from wotbot.tenants.context import all_tenants_active, current_tenant_id
 
 
 class ThingNotVisibleError(LookupError):
-    """The Thing does not exist in the caller's workspace."""
+    """The Thing does not exist in the caller's tenant."""
 
 
 def require_visible_thing(thing_id: str) -> None:
-    """Refuse to operate a Thing outside the active workspace.
+    """Refuse to operate a Thing outside the active tenant.
 
-    The WoT runtime resolves Things across all workspaces with its service
+    The WoT runtime resolves Things across all tenants with its service
     token, so callers must check visibility before forwarding a Thing ID.
     """
-    if not workspaces_enabled() or all_workspaces_active():
+    if not tenants_enabled() or all_tenants_active():
         return
 
     from wotbot.catalog.models import Thing
@@ -31,17 +31,15 @@ def require_visible_thing(thing_id: str) -> None:
 
     with get_session_factory()() as session:
         found = session.scalar(
-            select(Thing.id).where(
-                Thing.id == thing_id, Thing.workspace_id == current_workspace_id()
-            )
+            select(Thing.id).where(Thing.id == thing_id, Thing.tenant_id == current_tenant_id())
         )
     if found is None:
         raise ThingNotVisibleError(f"Thing '{thing_id}' was not found")
 
 
 def visible_thing_ids() -> list[str] | None:
-    """Thing IDs of the active workspace, or None when nothing is restricted."""
-    if not workspaces_enabled() or all_workspaces_active():
+    """Thing IDs of the active tenant, or None when nothing is restricted."""
+    if not tenants_enabled() or all_tenants_active():
         return None
 
     from wotbot.catalog.models import Thing
@@ -52,8 +50,8 @@ def visible_thing_ids() -> list[str] | None:
             session.scalars(
                 select(Thing.id)
                 # Explicit on purpose: the ORM filter applies too, but this list
-                # is the only thing standing between a query and other workspaces.
-                .where(Thing.workspace_id == current_workspace_id())
+                # is the only thing standing between a query and other tenants.
+                .where(Thing.tenant_id == current_tenant_id())
                 .order_by(Thing.id)
             )
         )

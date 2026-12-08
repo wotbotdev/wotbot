@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 
 from wotbot.auth import User, require_user
-from wotbot.workspaces.binding import workspaces_enabled
+from wotbot.tenants.binding import tenants_enabled
 
 router = APIRouter(prefix="/api", tags=["me"])
 
@@ -15,6 +15,6 @@ def get_me(user: User = Depends(require_user)) -> dict[str, object]:
         "groups": user.groups,
         "scopes": user.scopes or [],
     }
-    if workspaces_enabled():
-        identity["workspace_id"] = user.workspace_id
+    if tenants_enabled():
+        identity["tenant_id"] = user.tenant_id
     return identity

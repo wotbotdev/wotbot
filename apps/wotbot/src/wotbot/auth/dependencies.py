@@ -4,21 +4,21 @@ from fastapi import Depends, HTTPException, Request, status
 
 from wotbot.auth.models import User
 from wotbot.auth.providers import get_current_user
-from wotbot.workspaces.binding import (
-    WORKSPACE_HEADER,
-    bind_principal_workspace,
-    bind_selected_workspace,
-    may_select_workspace,
-    workspace_exists,
-    workspaces_enabled,
+from wotbot.tenants.binding import (
+    TENANT_HEADER,
+    bind_principal_tenant,
+    bind_selected_tenant,
+    may_select_tenant,
+    tenant_exists,
+    tenants_enabled,
 )
-from wotbot.workspaces.context import InvalidWorkspaceIdError
+from wotbot.tenants.context import InvalidTenantIdError
 
 
 async def require_user(
     request: Request, current_user: User | None = Depends(get_current_user)
 ) -> User:
-    # Async on purpose: FastAPI runs it in the request task, so the workspace
+    # Async on purpose: FastAPI runs it in the request task, so the tenant
     # bound here is inherited by the endpoint and by any thread it starts.
     # A sync dependency would run in a worker thread whose context is discarded.
     if current_user is None:
@@ -26,25 +26,25 @@ async def require_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
         )
-    bind_principal_workspace(current_user)
-    selected = request.headers.get(WORKSPACE_HEADER, "").strip()
-    if selected and workspaces_enabled():
+    bind_principal_tenant(current_user)
+    selected = request.headers.get(TENANT_HEADER, "").strip()
+    if selected and tenants_enabled():
         await _bind_selected(current_user, selected)
     return current_user
 
 
-async def _bind_selected(user: User, workspace_id: str) -> None:
-    if not may_select_workspace(user):
+async def _bind_selected(user: User, tenant_id: str) -> None:
+    if not may_select_tenant(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"{WORKSPACE_HEADER} requires the workspaces:manage scope",
+            detail=f"{TENANT_HEADER} requires the tenants:manage scope",
         )
     try:
-        bind_selected_workspace(workspace_id)
-    except InvalidWorkspaceIdError as exc:
+        bind_selected_tenant(tenant_id)
+    except InvalidTenantIdError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if not await asyncio.to_thread(workspace_exists, workspace_id):
-        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
+    if not await asyncio.to_thread(tenant_exists, tenant_id):
+        raise HTTPException(status_code=404, detail=f"Tenant '{tenant_id}' not found")
 
 
 def require_scopes(required: list[str]):

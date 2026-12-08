@@ -41,8 +41,8 @@ from wotbot.core.reasoning_effort import reasoning_effort_kwargs
 from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle
 from wotbot.core.time import utc_now
 from wotbot.jobs.enums import JobOutputKind
-from wotbot.workspaces.binding import workspaces_enabled
-from wotbot.workspaces.prompting import workspace_guidance
+from wotbot.tenants.binding import tenants_enabled
+from wotbot.tenants.prompting import tenant_guidance
 
 logger = logging.getLogger(__name__)
 
@@ -412,12 +412,12 @@ def _merge_leading_system_messages(messages: list[BaseMessage]) -> list[BaseMess
     return [SystemMessage(content=merged), *messages[leading:]]
 
 
-async def _with_workspace_guidance(messages: list[BaseMessage]) -> list[BaseMessage]:
+async def _with_tenant_guidance(messages: list[BaseMessage]) -> list[BaseMessage]:
     # Placed right after the static node prompt, which stays byte-identical
-    # across workspaces so provider prompt-prefix caching keeps working.
-    if not workspaces_enabled():
+    # across tenants so provider prompt-prefix caching keeps working.
+    if not tenants_enabled():
         return messages
-    guidance = await asyncio.to_thread(workspace_guidance)
+    guidance = await asyncio.to_thread(tenant_guidance)
     if not guidance or not messages:
         return messages
     return [messages[0], SystemMessage(content=guidance), *messages[1:]]
@@ -430,8 +430,8 @@ async def _with_camera_context(
     camera_frames_enabled: bool,
 ) -> list[BaseMessage]:
     # Every user-facing branch builds its per-call context here, so this is
-    # also where the active workspace's use-case guidance is added.
-    messages = await _with_workspace_guidance(messages)
+    # also where the active tenant's use-case guidance is added.
+    messages = await _with_tenant_guidance(messages)
     if config and (
         config.get("configurable", {}).get("external_agent")
         or config.get("configurable", {}).get("a2a")
@@ -847,7 +847,7 @@ def make_background_job_node(
             reasoning_effort=None,
         )
         messages = _merge_leading_system_messages(
-            await _with_workspace_guidance([system_message, *trimmed])
+            await _with_tenant_guidance([system_message, *trimmed])
         )
         response = await runnable.ainvoke(messages)
         return {"messages": [response]}

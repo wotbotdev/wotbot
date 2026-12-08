@@ -1,4 +1,4 @@
-"""Persistence for the workspace registry."""
+"""Persistence for the tenant registry."""
 
 from __future__ import annotations
 
@@ -10,21 +10,21 @@ from wotbot.api_keys.models import ApiKey
 from wotbot.catalog.models import Thing
 from wotbot.core.time import utc_now
 from wotbot.discovery.source_models import DiscoverySource
-from wotbot.workspaces.context import DEFAULT_WORKSPACE_ID, validate_workspace_id
-from wotbot.workspaces.models import Workspace, WorkspaceRecord
-from wotbot.workspaces.orm import ALL_WORKSPACES
+from wotbot.tenants.context import DEFAULT_TENANT_ID, validate_tenant_id
+from wotbot.tenants.models import Tenant, TenantRecord
+from wotbot.tenants.orm import ALL_TENANTS
 
 
-class WorkspaceConflictError(RuntimeError):
-    """Raised when a workspace with the same ID already exists."""
+class TenantConflictError(RuntimeError):
+    """Raised when a tenant with the same ID already exists."""
 
 
-class WorkspaceNotEmptyError(RuntimeError):
-    """Raised when deleting a workspace that still owns keys or data."""
+class TenantNotEmptyError(RuntimeError):
+    """Raised when deleting a tenant that still owns keys or data."""
 
 
-def to_record(row: Workspace) -> WorkspaceRecord:
-    return WorkspaceRecord(
+def to_record(row: Tenant) -> TenantRecord:
+    return TenantRecord(
         id=row.id,
         title=row.title,
         description=row.description,
@@ -34,27 +34,27 @@ def to_record(row: Workspace) -> WorkspaceRecord:
     )
 
 
-def list_workspaces(session: Session) -> list[WorkspaceRecord]:
-    rows = session.scalars(select(Workspace).order_by(Workspace.id)).all()
+def list_tenants(session: Session) -> list[TenantRecord]:
+    rows = session.scalars(select(Tenant).order_by(Tenant.id)).all()
     return [to_record(row) for row in rows]
 
 
-def get_workspace(session: Session, workspace_id: str) -> WorkspaceRecord | None:
-    row = session.get(Workspace, workspace_id)
+def get_tenant(session: Session, tenant_id: str) -> TenantRecord | None:
+    row = session.get(Tenant, tenant_id)
     return to_record(row) if row is not None else None
 
 
-def create_workspace(
+def create_tenant(
     session: Session,
     *,
-    workspace_id: str,
+    tenant_id: str,
     title: str,
     description: str = "",
     prompt_extra: str = "",
-) -> WorkspaceRecord:
+) -> TenantRecord:
     now = utc_now()
-    row = Workspace(
-        id=validate_workspace_id(workspace_id),
+    row = Tenant(
+        id=validate_tenant_id(tenant_id),
         title=title,
         description=description,
         prompt_extra=prompt_extra,
@@ -65,20 +65,20 @@ def create_workspace(
     try:
         session.flush()
     except IntegrityError as exc:
-        raise WorkspaceConflictError(f"Workspace '{workspace_id}' already exists") from exc
+        raise TenantConflictError(f"Tenant '{tenant_id}' already exists") from exc
     return to_record(row)
 
 
-def update_workspace(
+def update_tenant(
     session: Session,
-    workspace_id: str,
+    tenant_id: str,
     *,
     title: str | None = None,
     description: str | None = None,
     prompt_extra: str | None = None,
-) -> WorkspaceRecord | None:
-    """Change the given fields; returns None when the workspace does not exist."""
-    row = session.get(Workspace, workspace_id)
+) -> TenantRecord | None:
+    """Change the given fields; returns None when the tenant does not exist."""
+    row = session.get(Tenant, tenant_id)
     if row is None:
         return None
     if title is not None:
@@ -92,7 +92,7 @@ def update_workspace(
     return to_record(row)
 
 
-def _dependents(session: Session, workspace_id: str) -> dict[str, int]:
+def _dependents(session: Session, tenant_id: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     for label, model in (
         ("API keys", ApiKey),
@@ -100,25 +100,25 @@ def _dependents(session: Session, workspace_id: str) -> dict[str, int]:
         ("discovery sources", DiscoverySource),
     ):
         count = session.scalar(
-            select(func.count()).select_from(model).where(model.workspace_id == workspace_id),
-            execution_options={ALL_WORKSPACES: True},
+            select(func.count()).select_from(model).where(model.tenant_id == tenant_id),
+            execution_options={ALL_TENANTS: True},
         )
         if count:
             counts[label] = int(count)
     return counts
 
 
-def delete_workspace(session: Session, workspace_id: str) -> bool:
-    """Delete an empty workspace. Returns False when it does not exist."""
-    if workspace_id == DEFAULT_WORKSPACE_ID:
-        raise ValueError("The default workspace cannot be deleted")
-    row = session.get(Workspace, workspace_id)
+def delete_tenant(session: Session, tenant_id: str) -> bool:
+    """Delete an empty tenant. Returns False when it does not exist."""
+    if tenant_id == DEFAULT_TENANT_ID:
+        raise ValueError("The default tenant cannot be deleted")
+    row = session.get(Tenant, tenant_id)
     if row is None:
         return False
-    dependents = _dependents(session, workspace_id)
+    dependents = _dependents(session, tenant_id)
     if dependents:
         summary = ", ".join(f"{count} {label}" for label, count in dependents.items())
-        raise WorkspaceNotEmptyError(f"Workspace '{workspace_id}' still owns {summary}")
+        raise TenantNotEmptyError(f"Tenant '{tenant_id}' still owns {summary}")
     session.delete(row)
     session.flush()
     return True

@@ -139,8 +139,8 @@ def set_source_credential(
             "credentials": stmt.excluded.credentials,
             "updated_at": stmt.excluded.updated_at,
         },
-        # Never overwrite a credential owned by another workspace.
-        where=DiscoverySourceCredential.workspace_id == stmt.excluded.workspace_id,
+        # Never overwrite a credential owned by another tenant.
+        where=DiscoverySourceCredential.tenant_id == stmt.excluded.tenant_id,
     ).returning(DiscoverySourceCredential.id)
     if session.execute(upsert).scalar_one_or_none() is None:
         raise ValueError("Discovery source was not found")

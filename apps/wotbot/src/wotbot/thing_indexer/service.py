@@ -10,6 +10,7 @@ from wotbot.search.embeddings import (
     create_openai_embeddings,
 )
 from wotbot.search.vector_store import SearchVectorStore
+from wotbot.tenants import DEFAULT_TENANT_ID, tenant_scope
 from wotbot.thing_indexer.chunking import generate_chunk
 from wotbot.thing_indexer.metadata import build_index_metadata
 from wotbot.thing_indexer.prompting import (
@@ -23,7 +24,6 @@ from wotbot.thing_indexer.summary_utils import (
     extract_td_metadata,
     normalize_thing_td_payload,
 )
-from wotbot.workspaces import DEFAULT_WORKSPACE_ID, workspace_scope
 
 logger = logging.getLogger(__name__)
 
@@ -80,9 +80,9 @@ class ThingIndexerService:
             return
 
         try:
-            # Index into the workspace the Thing belongs to. Events published
-            # before workspaces existed carry no workspace and stay in default.
-            with workspace_scope(str(event.get("workspaceId") or DEFAULT_WORKSPACE_ID)):
+            # Index into the tenant the Thing belongs to. Events published
+            # before tenants existed carry no tenant and stay in default.
+            with tenant_scope(str(event.get("tenantId") or DEFAULT_TENANT_ID)):
                 if event_type == "remove":
                     await self._remove_index_entry(thing_id)
                     return

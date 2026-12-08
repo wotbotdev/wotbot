@@ -1,5 +1,5 @@
 import { backendUnavailableResponse, getWotbotUrl } from '@/lib/backend-env';
-import { workspaceHeaders } from '@/lib/workspace';
+import { tenantHeaders } from '@/lib/tenant';
 
 const internalApiKey = process.env.INTERNAL_API_KEY || '';
 
@@ -8,7 +8,7 @@ async function buildHeaders(headers?: HeadersInit) {
   if (internalApiKey) {
     merged.set('Authorization', `Bearer ${internalApiKey}`);
   }
-  for (const [name, value] of Object.entries(await workspaceHeaders())) {
+  for (const [name, value] of Object.entries(await tenantHeaders())) {
     merged.set(name, value);
   }
   return merged;

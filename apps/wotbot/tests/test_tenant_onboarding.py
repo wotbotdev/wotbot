@@ -24,11 +24,11 @@ from wotbot.discovery.models import OnboardingResult
 from wotbot.discovery.providers.base import provider_thing_id
 from wotbot.discovery.providers.tx_bootstrap import TxBootstrapProvider
 from wotbot.discovery.routes import router as discovery_router
-from wotbot.workspaces.store import create_workspace
+from wotbot.tenants.store import create_tenant
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
-    reason="WOTBOT_TEST_DATABASE_URL is required for Postgres workspace tests",
+    reason="WOTBOT_TEST_DATABASE_URL is required for Postgres tenant tests",
 )
 
 _SCOPES = ["sources:manage", "things:write", "things:read", "credentials:write"]
@@ -58,12 +58,12 @@ async def _fake_onboarding_document(self, source, candidate, *, runtime):
     )
 
 
-class WorkspaceOnboardingTestCase(unittest.TestCase):
+class TenantOnboardingTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        names = ("REGISTRY_DATABASE_URL", "WORKSPACES_ENABLED")
+        names = ("REGISTRY_DATABASE_URL", "TENANTS_ENABLED")
         self._saved_env = {name: os.environ.get(name) for name in names}
         os.environ["REGISTRY_DATABASE_URL"] = os.environ["WOTBOT_TEST_DATABASE_URL"]
-        os.environ["WORKSPACES_ENABLED"] = "true"
+        os.environ["TENANTS_ENABLED"] = "true"
         get_settings.cache_clear()
         _close_cached_handles()
         init_db()
@@ -72,11 +72,11 @@ class WorkspaceOnboardingTestCase(unittest.TestCase):
                 "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
                 "search_index_chunks CASCADE"
             )
-            connection.execute("DELETE FROM workspaces WHERE id <> 'default'")
+            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
             connection.commit()
         with get_session_factory()() as session:
-            for workspace_id in ("alpha", "beta"):
-                create_workspace(session, workspace_id=workspace_id, title=workspace_id)
+            for tenant_id in ("alpha", "beta"):
+                create_tenant(session, tenant_id=tenant_id, title=tenant_id)
             session.commit()
             self.alpha = self._bearer(session, "alpha")
             self.beta = self._bearer(session, "beta")
@@ -95,9 +95,9 @@ class WorkspaceOnboardingTestCase(unittest.TestCase):
         get_settings.cache_clear()
 
     @staticmethod
-    def _bearer(session, workspace_id: str) -> dict[str, str]:
+    def _bearer(session, tenant_id: str) -> dict[str, str]:
         _, raw_key = create_api_key(
-            session, user_id="admin", name=workspace_id, scopes=_SCOPES, workspace_id=workspace_id
+            session, user_id="admin", name=tenant_id, scopes=_SCOPES, tenant_id=tenant_id
         )
         return {"Authorization": f"Bearer {raw_key}"}
 
@@ -138,7 +138,7 @@ class WorkspaceOnboardingTestCase(unittest.TestCase):
                 json={"external_id": external_id},
             )
 
-    def test_a_catalog_entry_is_onboarded_once_into_the_caller_workspace(self) -> None:
+    def test_a_catalog_entry_is_onboarded_once_into_the_caller_tenant(self) -> None:
         source_id = self._register(self.alpha)
 
         first = self._onboard(self.alpha, source_id)
@@ -158,7 +158,7 @@ class WorkspaceOnboardingTestCase(unittest.TestCase):
         beta_things = self.client.get("/api/things", headers=self.beta).json()["items"]
         self.assertEqual(beta_things, [])
 
-    def test_another_workspace_cannot_onboard_from_the_source(self) -> None:
+    def test_another_tenant_cannot_onboard_from_the_source(self) -> None:
         source_id = self._register(self.alpha)
         response = self._onboard(self.beta, source_id)
         self.assertEqual(response.status_code, 404, response.text)

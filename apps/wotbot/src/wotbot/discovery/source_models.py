@@ -9,15 +9,15 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
-from wotbot.workspaces import WorkspaceScoped
+from wotbot.tenants import TenantScoped
 
 
-class DiscoverySource(WorkspaceScoped, Base):
+class DiscoverySource(TenantScoped, Base):
     __tablename__ = "discovery_sources"
     __table_args__ = (
-        # Each workspace may register the same external catalog once.
+        # Each tenant may register the same external catalog once.
         UniqueConstraint(
-            "workspace_id", "provider", "external_id", name="uq_discovery_source_identity"
+            "tenant_id", "provider", "external_id", name="uq_discovery_source_identity"
         ),
     )
 
@@ -39,7 +39,7 @@ class DiscoverySource(WorkspaceScoped, Base):
     )
 
 
-class DiscoverySourceCredential(WorkspaceScoped, Base):
+class DiscoverySourceCredential(TenantScoped, Base):
     __tablename__ = "discovery_source_credentials"
     __table_args__ = (UniqueConstraint("source_id", "security_name", name="uq_source_security"),)
 

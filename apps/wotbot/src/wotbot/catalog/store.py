@@ -66,7 +66,7 @@ def to_record(thing: Thing) -> ThingRecord:
         origin_source_id=thing.origin_source_id,
         document=dict(thing.document),
         document_hash=thing.document_hash,
-        workspace_id=thing.workspace_id,
+        tenant_id=thing.tenant_id,
     )
 
 
@@ -193,8 +193,8 @@ def put_thing(session: Session, thing_id: str, document: ThingDocument) -> tuple
             "document_hash": stmt.excluded.document_hash,
             "updated_at": stmt.excluded.updated_at,
         },
-        # Thing IDs are global; never overwrite a Thing owned by another workspace.
-        where=Thing.workspace_id == stmt.excluded.workspace_id,
+        # Thing IDs are global; never overwrite a Thing owned by another tenant.
+        where=Thing.tenant_id == stmt.excluded.tenant_id,
     ).returning(Thing, literal_column("xmax = 0").label("inserted"))
 
     row = session.execute(
@@ -202,7 +202,7 @@ def put_thing(session: Session, thing_id: str, document: ThingDocument) -> tuple
         execution_options={"populate_existing": True},
     ).one_or_none()
     if row is None:
-        raise ThingConflictError(f"Thing '{thing_id}' already exists in another workspace")
+        raise ThingConflictError(f"Thing '{thing_id}' already exists in another tenant")
     thing = row[0]
     return to_record(thing), bool(row.inserted)
 

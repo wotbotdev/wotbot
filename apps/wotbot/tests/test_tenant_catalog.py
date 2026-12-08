@@ -1,4 +1,4 @@
-"""Workspace isolation of the Thing catalog and discovery sources on Postgres."""
+"""Tenant isolation of the Thing catalog and discovery sources on Postgres."""
 
 from __future__ import annotations
 
@@ -31,11 +31,11 @@ from wotbot.discovery.source_store import (
     search_sources_page,
     set_source_credential,
 )
-from wotbot.workspaces import ALL_WORKSPACES, workspace_filter_installed, workspace_scope
+from wotbot.tenants import ALL_TENANTS, tenant_filter_installed, tenant_scope
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
-    reason="WOTBOT_TEST_DATABASE_URL is required for Postgres workspace tests",
+    reason="WOTBOT_TEST_DATABASE_URL is required for Postgres tenant tests",
 )
 
 _PROVIDER = "udata"
@@ -81,13 +81,13 @@ def _source() -> SourceRecord:
     )
 
 
-class WorkspaceCatalogTestCase(unittest.TestCase):
+class TenantCatalogTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self._saved_env = {
-            name: os.environ.get(name) for name in ("REGISTRY_DATABASE_URL", "WORKSPACES_ENABLED")
+            name: os.environ.get(name) for name in ("REGISTRY_DATABASE_URL", "TENANTS_ENABLED")
         }
         os.environ["REGISTRY_DATABASE_URL"] = os.environ["WOTBOT_TEST_DATABASE_URL"]
-        os.environ["WORKSPACES_ENABLED"] = "true"
+        os.environ["TENANTS_ENABLED"] = "true"
         get_settings.cache_clear()
         _close_cached_handles()
         init_db()
@@ -96,7 +96,7 @@ class WorkspaceCatalogTestCase(unittest.TestCase):
                 "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
                 "search_index_chunks CASCADE"
             )
-            connection.execute("DELETE FROM workspaces WHERE id <> 'default'")
+            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
             connection.commit()
         self.sessions = get_session_factory()
 
@@ -109,49 +109,49 @@ class WorkspaceCatalogTestCase(unittest.TestCase):
                 os.environ[name] = value
         get_settings.cache_clear()
 
-    def _add_source(self, workspace_id: str) -> SourceRecord:
-        with workspace_scope(workspace_id), self.sessions() as session:
+    def _add_source(self, tenant_id: str) -> SourceRecord:
+        with tenant_scope(tenant_id), self.sessions() as session:
             record = insert_source(session, _source())
             session.commit()
             return record
 
-    def _add_thing(self, workspace_id: str, thing_id: str) -> None:
-        with workspace_scope(workspace_id), self.sessions() as session:
+    def _add_thing(self, tenant_id: str, thing_id: str) -> None:
+        with tenant_scope(tenant_id), self.sessions() as session:
             create_thing(session, _td(thing_id))
             session.commit()
 
     def test_session_factory_is_filtered_when_enabled(self) -> None:
-        self.assertTrue(workspace_filter_installed(self.sessions))
+        self.assertTrue(tenant_filter_installed(self.sessions))
 
-    def test_default_workspace_keeps_the_original_source_id(self) -> None:
+    def test_default_tenant_keeps_the_original_source_id(self) -> None:
         identity = f"{_PROVIDER}\0source\0{_CATALOG}".encode()
         digest = hashlib.sha256(identity).hexdigest()[:_SOURCE_ID_HEX_DIGITS]
         self.assertEqual(_source_id(_PROVIDER, _CATALOG), f"urn:wotbot:source:{_PROVIDER}:{digest}")
 
-    def test_each_workspace_gets_its_own_source_id(self) -> None:
+    def test_each_tenant_gets_its_own_source_id(self) -> None:
         default_id = _source_id(_PROVIDER, _CATALOG)
-        with workspace_scope("alpha"):
+        with tenant_scope("alpha"):
             alpha_id = _source_id(_PROVIDER, _CATALOG)
-        with workspace_scope("beta"):
+        with tenant_scope("beta"):
             beta_id = _source_id(_PROVIDER, _CATALOG)
         self.assertEqual(len({default_id, alpha_id, beta_id}), 3)
 
-    def test_two_workspaces_can_register_the_same_catalog(self) -> None:
+    def test_two_tenants_can_register_the_same_catalog(self) -> None:
         alpha = self._add_source("alpha")
         beta = self._add_source("beta")
         self.assertNotEqual(alpha.id, beta.id)
 
-        with workspace_scope("alpha"), self.sessions() as session:
+        with tenant_scope("alpha"), self.sessions() as session:
             self.assertEqual([source.id for source in list_sources(session)], [alpha.id])
             self.assertIsNone(get_source(session, beta.id))
             records, total = search_sources_page(session, query="example")
             self.assertEqual(([record.id for record in records], total), ([alpha.id], 1))
 
-    def test_things_are_only_visible_in_their_workspace(self) -> None:
+    def test_things_are_only_visible_in_their_tenant(self) -> None:
         self._add_thing("alpha", "urn:test:alpha-lamp")
         self._add_thing("beta", "urn:test:beta-lamp")
 
-        with workspace_scope("alpha"), self.sessions() as session:
+        with tenant_scope("alpha"), self.sessions() as session:
             records, total = list_things(session)
             self.assertEqual(
                 ([record.id for record in records], total), (["urn:test:alpha-lamp"], 1)
@@ -159,24 +159,24 @@ class WorkspaceCatalogTestCase(unittest.TestCase):
             self.assertIsNone(get_thing(session, "urn:test:beta-lamp"))
 
         with self.sessions() as session:
-            every = session.scalars(select(Thing), execution_options={ALL_WORKSPACES: True}).all()
+            every = session.scalars(select(Thing), execution_options={ALL_TENANTS: True}).all()
             self.assertEqual(len(every), 2)
 
-    def test_put_never_overwrites_a_thing_of_another_workspace(self) -> None:
+    def test_put_never_overwrites_a_thing_of_another_tenant(self) -> None:
         self._add_thing("alpha", "urn:test:shared")
 
-        with workspace_scope("beta"), self.sessions() as session:
+        with tenant_scope("beta"), self.sessions() as session:
             with self.assertRaises(ThingConflictError):
                 put_thing(session, "urn:test:shared", _td("urn:test:shared", title="Hijacked"))
             session.rollback()
 
-        with workspace_scope("alpha"), self.sessions() as session:
+        with tenant_scope("alpha"), self.sessions() as session:
             record = get_thing(session, "urn:test:shared")
             self.assertIsNotNone(record)
             self.assertEqual(record.title, "Lamp")
 
-    def test_put_creates_then_updates_within_a_workspace(self) -> None:
-        with workspace_scope("alpha"), self.sessions() as session:
+    def test_put_creates_then_updates_within_a_tenant(self) -> None:
+        with tenant_scope("alpha"), self.sessions() as session:
             _, created = put_thing(session, "urn:test:lamp", _td("urn:test:lamp"))
             _, created_again = put_thing(session, "urn:test:lamp", _td("urn:test:lamp", "Renamed"))
             session.commit()
@@ -184,9 +184,9 @@ class WorkspaceCatalogTestCase(unittest.TestCase):
             record = get_thing(session, "urn:test:lamp")
             self.assertEqual((record.title, record.id), ("Renamed", "urn:test:lamp"))
 
-    def test_credentials_stay_in_their_workspace(self) -> None:
+    def test_credentials_stay_in_their_tenant(self) -> None:
         alpha = self._add_source("alpha")
-        with workspace_scope("alpha"), self.sessions() as session:
+        with tenant_scope("alpha"), self.sessions() as session:
             set_source_credential(
                 session,
                 source_id=alpha.id,
@@ -196,7 +196,7 @@ class WorkspaceCatalogTestCase(unittest.TestCase):
             )
             session.commit()
 
-        with workspace_scope("beta"), self.sessions() as session:
+        with tenant_scope("beta"), self.sessions() as session:
             self.assertIsNone(
                 get_source_credential(session, source_id=alpha.id, security_name="source_sc")
             )
@@ -210,20 +210,20 @@ class WorkspaceCatalogTestCase(unittest.TestCase):
                 )
             session.rollback()
 
-        with workspace_scope("alpha"), self.sessions() as session:
+        with tenant_scope("alpha"), self.sessions() as session:
             stored = get_source_credential(session, source_id=alpha.id, security_name="source_sc")
             self.assertEqual(stored.credentials, {"key": "alpha-secret"})
 
     def test_models_and_migrations_have_no_schema_drift(self) -> None:
         command.check(_alembic_config())
 
-    def test_downgrade_refuses_to_merge_workspaces(self) -> None:
+    def test_downgrade_refuses_to_merge_tenants(self) -> None:
         self._add_thing("alpha", "urn:test:alpha-lamp")
         with self.assertRaises(RuntimeError):
             command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
 
         with self.sessions() as session:
-            session.execute(delete(Thing), execution_options={ALL_WORKSPACES: True})
+            session.execute(delete(Thing), execution_options={ALL_TENANTS: True})
             session.commit()
         command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
         command.upgrade(_alembic_config(), "head")

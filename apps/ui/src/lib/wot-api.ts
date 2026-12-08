@@ -1,5 +1,5 @@
 import { backendUnavailableResponse, getWotApiUrl } from '@/lib/backend-env';
-import { workspaceHeaders } from '@/lib/workspace';
+import { tenantHeaders } from '@/lib/tenant';
 
 export async function wotFetch(
   path: string,
@@ -14,7 +14,7 @@ export async function wotFetch(
       headers: {
         Accept: 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(await workspaceHeaders()),
+        ...(await tenantHeaders()),
         ...(init.headers instanceof Headers
           ? Object.fromEntries(init.headers.entries())
           : (init.headers ?? {})),

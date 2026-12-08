@@ -1,4 +1,4 @@
-"""Workspace isolation of the semantic search index on Postgres."""
+"""Tenant isolation of the semantic search index on Postgres."""
 
 from __future__ import annotations
 
@@ -25,11 +25,11 @@ from wotbot.core.database import (
 from wotbot.rdf.api import _load_all_things
 from wotbot.search.models import SearchIndexChunk
 from wotbot.search.vector_store import SearchIndexDocument, SearchVectorStore
-from wotbot.workspaces import ALL_WORKSPACES, workspace_scope
+from wotbot.tenants import ALL_TENANTS, tenant_scope
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
-    reason="WOTBOT_TEST_DATABASE_URL is required for Postgres workspace tests",
+    reason="WOTBOT_TEST_DATABASE_URL is required for Postgres tenant tests",
 )
 
 
@@ -71,12 +71,12 @@ def _td(thing_id: str) -> dict:
     }
 
 
-class WorkspaceSearchTestCase(unittest.TestCase):
+class TenantSearchTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        names = ("REGISTRY_DATABASE_URL", "WORKSPACES_ENABLED")
+        names = ("REGISTRY_DATABASE_URL", "TENANTS_ENABLED")
         self._saved_env = {name: os.environ.get(name) for name in names}
         os.environ["REGISTRY_DATABASE_URL"] = os.environ["WOTBOT_TEST_DATABASE_URL"]
-        os.environ["WORKSPACES_ENABLED"] = "true"
+        os.environ["TENANTS_ENABLED"] = "true"
         get_settings.cache_clear()
         _close_cached_handles()
         init_db()
@@ -85,7 +85,7 @@ class WorkspaceSearchTestCase(unittest.TestCase):
                 "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
                 "search_index_chunks CASCADE"
             )
-            connection.execute("DELETE FROM workspaces WHERE id <> 'default'")
+            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
             connection.commit()
         self.sessions = get_session_factory()
         self.dimensions = get_settings().SEARCH_VECTOR_DIMENSIONS
@@ -104,9 +104,9 @@ class WorkspaceSearchTestCase(unittest.TestCase):
                 os.environ[name] = value
         get_settings.cache_clear()
 
-    def _index(self, workspace_id: str, thing_id: str) -> None:
+    def _index(self, tenant_id: str, thing_id: str) -> None:
         async def index() -> None:
-            with workspace_scope(workspace_id):
+            with tenant_scope(tenant_id):
                 await self.store.replace_thing_chunks(
                     thing_id,
                     [(f"{thing_id}#0", SearchIndexDocument(f"{thing_id} lamp", {"id": thing_id}))],
@@ -114,16 +114,16 @@ class WorkspaceSearchTestCase(unittest.TestCase):
 
         asyncio.run(index())
 
-    def _in(self, workspace_id: str, coroutine_factory):
+    def _in(self, tenant_id: str, coroutine_factory):
         async def run():
-            with workspace_scope(workspace_id):
+            with tenant_scope(tenant_id):
                 return await coroutine_factory()
 
         return asyncio.run(run())
 
-    def test_search_only_returns_the_active_workspace(self) -> None:
-        for workspace_id in ("default", "alpha", "beta"):
-            self._index(workspace_id, f"urn:test:{workspace_id}-lamp")
+    def test_search_only_returns_the_active_tenant(self) -> None:
+        for tenant_id in ("default", "alpha", "beta"):
+            self._index(tenant_id, f"urn:test:{tenant_id}-lamp")
 
         matches = self._in("alpha", lambda: self.store.query_similar("lamp", limit=10))
         self.assertEqual([match.metadata["id"] for match in matches], ["urn:test:alpha-lamp"])
@@ -131,37 +131,37 @@ class WorkspaceSearchTestCase(unittest.TestCase):
         chunk = self._in("alpha", lambda: self.store.get_device_chunk("urn:test:beta-lamp"))
         self.assertIsNone(chunk)
 
-    def test_deleting_from_another_workspace_leaves_the_chunk(self) -> None:
+    def test_deleting_from_another_tenant_leaves_the_chunk(self) -> None:
         self._index("beta", "urn:test:beta-lamp")
         self._in("alpha", lambda: self.store.delete_thing_chunks("urn:test:beta-lamp"))
         chunk = self._in("beta", lambda: self.store.get_device_chunk("urn:test:beta-lamp"))
         self.assertIsNotNone(chunk)
 
-    def test_reindexing_in_the_same_workspace_replaces_the_chunk(self) -> None:
+    def test_reindexing_in_the_same_tenant_replaces_the_chunk(self) -> None:
         self._index("alpha", "urn:test:alpha-lamp")
         self._index("alpha", "urn:test:alpha-lamp")
         with self.sessions() as session:
             rows = session.scalars(
-                select(SearchIndexChunk), execution_options={ALL_WORKSPACES: True}
+                select(SearchIndexChunk), execution_options={ALL_TENANTS: True}
             ).all()
             self.assertEqual(
-                [(row.thing_id, row.workspace_id) for row in rows],
+                [(row.thing_id, row.tenant_id) for row in rows],
                 [("urn:test:alpha-lamp", "alpha")],
             )
 
-    def test_rdf_reindex_still_loads_every_workspace(self) -> None:
-        for workspace_id in ("default", "alpha"):
-            with workspace_scope(workspace_id), self.sessions() as session:
-                create_thing(session, _td(f"urn:test:{workspace_id}-lamp"))
+    def test_rdf_reindex_still_loads_every_tenant(self) -> None:
+        for tenant_id in ("default", "alpha"):
+            with tenant_scope(tenant_id), self.sessions() as session:
+                create_thing(session, _td(f"urn:test:{tenant_id}-lamp"))
                 session.commit()
 
         thing_ids = sorted(thing_id for thing_id, _ in _load_all_things())
         self.assertEqual(thing_ids, ["urn:test:alpha-lamp", "urn:test:default-lamp"])
 
-    def test_migration_moves_existing_chunks_to_their_thing_workspace(self) -> None:
+    def test_migration_moves_existing_chunks_to_their_thing_tenant(self) -> None:
         config = Config(str(files("wotbot") / "alembic.ini"))
-        command.downgrade(config, "0013_workspace_registry")
-        with workspace_scope("alpha"), self.sessions() as session:
+        command.downgrade(config, "0013_tenant_registry")
+        with tenant_scope("alpha"), self.sessions() as session:
             create_thing(session, _td("urn:test:alpha-lamp"))
             session.commit()
         embedding = "[" + ",".join(["1"] + ["0"] * (self.dimensions - 1)) + "]"
@@ -179,30 +179,30 @@ class WorkspaceSearchTestCase(unittest.TestCase):
         with self.sessions() as session:
             rows = session.scalars(
                 select(SearchIndexChunk).order_by(SearchIndexChunk.chunk_id),
-                execution_options={ALL_WORKSPACES: True},
+                execution_options={ALL_TENANTS: True},
             ).all()
             self.assertEqual(
-                [(row.chunk_id, row.workspace_id) for row in rows],
+                [(row.chunk_id, row.tenant_id) for row in rows],
                 [("c1", "alpha"), ("c2", "default")],
             )
 
-    def _create_things(self, *workspace_ids: str) -> None:
-        for workspace_id in workspace_ids:
-            with workspace_scope(workspace_id), self.sessions() as session:
-                create_thing(session, _td(f"urn:test:{workspace_id}-lamp"))
+    def _create_things(self, *tenant_ids: str) -> None:
+        for tenant_id in tenant_ids:
+            with tenant_scope(tenant_id), self.sessions() as session:
+                create_thing(session, _td(f"urn:test:{tenant_id}-lamp"))
                 session.commit()
 
-    def test_sparql_requests_name_only_the_active_workspace_things(self) -> None:
+    def test_sparql_requests_name_only_the_active_tenant_things(self) -> None:
         from wotbot.clients.rdf_service import RdfServiceClient
-        from wotbot.workspaces import all_workspaces_scope
-        from wotbot.workspaces.visibility import visible_thing_ids
+        from wotbot.tenants import all_tenants_scope
+        from wotbot.tenants.visibility import visible_thing_ids
 
         self._create_things("default", "alpha", "beta")
-        with workspace_scope("alpha"):
+        with tenant_scope("alpha"):
             self.assertEqual(visible_thing_ids(), ["urn:test:alpha-lamp"])
-        with workspace_scope("gamma"):
+        with tenant_scope("gamma"):
             self.assertEqual(visible_thing_ids(), [])
-        with all_workspaces_scope():
+        with all_tenants_scope():
             self.assertIsNone(visible_thing_ids())
 
         client = RdfServiceClient(get_settings())
@@ -216,11 +216,11 @@ class WorkspaceSearchTestCase(unittest.TestCase):
         self._in("beta", lambda: client.query(query="SELECT * WHERE { ?s ?p ?o }", limit=5))
         self.assertEqual(sent[0]["thing_ids"], ["urn:test:beta-lamp"])
 
-    def test_sparql_stays_unrestricted_while_workspaces_are_disabled(self) -> None:
-        from wotbot.workspaces.visibility import visible_thing_ids
+    def test_sparql_stays_unrestricted_while_tenants_are_disabled(self) -> None:
+        from wotbot.tenants.visibility import visible_thing_ids
 
         self._create_things("alpha")
-        os.environ["WORKSPACES_ENABLED"] = "false"
+        os.environ["TENANTS_ENABLED"] = "false"
         get_settings.cache_clear()
-        with workspace_scope("alpha"):
+        with tenant_scope("alpha"):
             self.assertIsNone(visible_thing_ids())

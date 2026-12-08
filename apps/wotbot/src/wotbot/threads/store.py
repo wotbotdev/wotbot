@@ -10,10 +10,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
+from wotbot.tenants.binding import tenants_enabled
+from wotbot.tenants.context import all_tenants_active, current_tenant_id
 from wotbot.threads.models import DEFAULT_THREAD_TITLE, Thread, ThreadKind, ThreadRecord
 from wotbot.threads.titles import MAX_THREAD_TITLE_LENGTH
-from wotbot.workspaces.binding import workspaces_enabled
-from wotbot.workspaces.context import all_workspaces_active, current_workspace_id
 
 
 def _now_iso() -> str:
@@ -57,8 +57,8 @@ class ThreadStore:
                 Thread.kind == ThreadKind.CHAT.value,
                 Thread.visible.is_(True),
             )
-        if workspaces_enabled() and not all_workspaces_active():
-            statement = statement.where(Thread.workspace_id == current_workspace_id())
+        if tenants_enabled() and not all_tenants_active():
+            statement = statement.where(Thread.tenant_id == current_tenant_id())
         with self._session_factory() as session:
             threads = session.scalars(statement).all()
 

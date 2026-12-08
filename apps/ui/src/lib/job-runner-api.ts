@@ -1,5 +1,5 @@
 import { backendUnavailableResponse, getJobRunnerUrl } from '@/lib/backend-env';
-import { workspaceHeaders } from '@/lib/workspace';
+import { tenantHeaders } from '@/lib/tenant';
 
 export async function jobRunnerFetch(
   path: string,
@@ -16,7 +16,7 @@ export async function jobRunnerFetch(
         ...(internalApiKey
           ? { Authorization: `Bearer ${internalApiKey}` }
           : {}),
-        ...(await workspaceHeaders()),
+        ...(await tenantHeaders()),
         ...(init.headers instanceof Headers
           ? Object.fromEntries(init.headers.entries())
           : (init.headers ?? {})),

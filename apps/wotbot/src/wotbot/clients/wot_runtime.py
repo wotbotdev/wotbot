@@ -7,7 +7,7 @@ import aiohttp
 
 from wotbot.clients._base import setting_value as _setting_value
 from wotbot.core.config import Settings
-from wotbot.workspaces.visibility import require_visible_thing
+from wotbot.tenants.visibility import require_visible_thing
 
 
 class WotRuntimeClient:
@@ -56,7 +56,7 @@ class WotRuntimeClient:
 
     @staticmethod
     async def _require_visible(thing_id: str) -> None:
-        # The runtime itself sees every workspace, so check the caller's first.
+        # The runtime itself sees every tenant, so check the caller's first.
         await asyncio.to_thread(require_visible_thing, thing_id)
 
     async def subscription_status(self, subscription_id):

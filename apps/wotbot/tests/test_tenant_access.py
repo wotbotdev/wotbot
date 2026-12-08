@@ -1,4 +1,4 @@
-"""Workspace registry, API key binding and per-request isolation on Postgres."""
+"""Tenant registry, API key binding and per-request isolation on Postgres."""
 
 from __future__ import annotations
 
@@ -29,30 +29,30 @@ from wotbot.core.database import (
     get_sqlalchemy_engine,
     init_db,
 )
-from wotbot.workspaces import (
-    ALL_WORKSPACES,
-    InvalidWorkspaceIdError,
-    current_workspace_id,
-    workspace_scope,
+from wotbot.tenants import (
+    ALL_TENANTS,
+    InvalidTenantIdError,
+    current_tenant_id,
+    tenant_scope,
 )
-from wotbot.workspaces.router import router as workspaces_router
-from wotbot.workspaces.store import (
-    WorkspaceConflictError,
-    WorkspaceNotEmptyError,
-    create_workspace,
-    delete_workspace,
-    get_workspace,
-    list_workspaces,
+from wotbot.tenants.router import router as tenants_router
+from wotbot.tenants.store import (
+    TenantConflictError,
+    TenantNotEmptyError,
+    create_tenant,
+    delete_tenant,
+    get_tenant,
+    list_tenants,
 )
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
-    reason="WOTBOT_TEST_DATABASE_URL is required for Postgres workspace tests",
+    reason="WOTBOT_TEST_DATABASE_URL is required for Postgres tenant tests",
 )
 
 _SERVICE_TOKEN = "test-runtime-registry-token"
 _ENV = {
-    "WORKSPACES_ENABLED": "true",
+    "TENANTS_ENABLED": "true",
     "WOT_RUNTIME_REGISTRY_TOKEN": _SERVICE_TOKEN,
 }
 
@@ -77,7 +77,7 @@ def _td(thing_id: str) -> dict:
     }
 
 
-class WorkspaceAccessTestCase(unittest.TestCase):
+class TenantAccessTestCase(unittest.TestCase):
     def setUp(self) -> None:
         names = ("REGISTRY_DATABASE_URL", *_ENV)
         self._saved_env = {name: os.environ.get(name) for name in names}
@@ -91,12 +91,12 @@ class WorkspaceAccessTestCase(unittest.TestCase):
                 "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
                 "search_index_chunks CASCADE"
             )
-            connection.execute("DELETE FROM workspaces WHERE id <> 'default'")
+            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
             connection.commit()
         self.sessions = get_session_factory()
         with self.sessions() as session:
-            for workspace_id in ("alpha", "beta"):
-                create_workspace(session, workspace_id=workspace_id, title=workspace_id.title())
+            for tenant_id in ("alpha", "beta"):
+                create_tenant(session, tenant_id=tenant_id, title=tenant_id.title())
             session.commit()
 
     def tearDown(self) -> None:
@@ -110,20 +110,20 @@ class WorkspaceAccessTestCase(unittest.TestCase):
 
     # -- helpers -----------------------------------------------------------
 
-    def _key(self, workspace_id: str, scopes: list[str]) -> str:
+    def _key(self, tenant_id: str, scopes: list[str]) -> str:
         with self.sessions() as session:
             _, raw_key = create_api_key(
                 session,
                 user_id="admin",
-                name=f"{workspace_id} key",
+                name=f"{tenant_id} key",
                 scopes=scopes,
-                workspace_id=workspace_id,
+                tenant_id=tenant_id,
             )
             return raw_key
 
     def _client(self) -> TestClient:
         app = FastAPI()
-        for router in (things_router, me_router, workspaces_router, api_keys_router):
+        for router in (things_router, me_router, tenants_router, api_keys_router):
             app.include_router(router)
         return TestClient(app)
 
@@ -141,70 +141,70 @@ class WorkspaceAccessTestCase(unittest.TestCase):
     def test_registry_lists_creates_and_rejects_duplicates(self) -> None:
         with self.sessions() as session:
             self.assertEqual(
-                [record.id for record in list_workspaces(session)], ["alpha", "beta", "default"]
+                [record.id for record in list_tenants(session)], ["alpha", "beta", "default"]
             )
-            with self.assertRaises(WorkspaceConflictError):
-                create_workspace(session, workspace_id="alpha", title="Again")
+            with self.assertRaises(TenantConflictError):
+                create_tenant(session, tenant_id="alpha", title="Again")
             session.rollback()
-            with self.assertRaises(InvalidWorkspaceIdError):
-                create_workspace(session, workspace_id="Not Valid", title="Bad")
+            with self.assertRaises(InvalidTenantIdError):
+                create_tenant(session, tenant_id="Not Valid", title="Bad")
 
-    def test_only_empty_non_default_workspaces_can_be_deleted(self) -> None:
+    def test_only_empty_non_default_tenants_can_be_deleted(self) -> None:
         self._key("alpha", ["things:read"])
         with self.sessions() as session:
             with self.assertRaises(ValueError):
-                delete_workspace(session, "default")
-            with self.assertRaisesRegex(WorkspaceNotEmptyError, "1 API keys"):
-                delete_workspace(session, "alpha")
-            self.assertTrue(delete_workspace(session, "beta"))
-            self.assertFalse(delete_workspace(session, "beta"))
+                delete_tenant(session, "default")
+            with self.assertRaisesRegex(TenantNotEmptyError, "1 API keys"):
+                delete_tenant(session, "alpha")
+            self.assertTrue(delete_tenant(session, "beta"))
+            self.assertFalse(delete_tenant(session, "beta"))
             session.commit()
-            self.assertIsNone(get_workspace(session, "beta"))
+            self.assertIsNone(get_tenant(session, "beta"))
 
     # -- key creation rules --------------------------------------------------
 
-    def test_workspace_managers_can_issue_keys_for_any_workspace(self) -> None:
-        admin = User(user_id="admin", scopes=None, workspace_id="default")
+    def test_tenant_managers_can_issue_keys_for_any_tenant(self) -> None:
+        admin = User(user_id="admin", scopes=None, tenant_id="default")
         with self.sessions() as session:
             record, _ = ApiKeyManagementService(session).create_for_user(
-                user=admin, name="uco", scopes=["things:read"], workspace_id="alpha"
+                user=admin, name="uco", scopes=["things:read"], tenant_id="alpha"
             )
-            self.assertEqual(record.workspace_id, "alpha")
+            self.assertEqual(record.tenant_id, "alpha")
             with self.assertRaises(HTTPException) as unknown:
                 ApiKeyManagementService(session).create_for_user(
-                    user=admin, name="x", scopes=["things:read"], workspace_id="gamma"
+                    user=admin, name="x", scopes=["things:read"], tenant_id="gamma"
                 )
             self.assertEqual(unknown.exception.status_code, 422)
 
-    def test_other_keys_stay_in_their_own_workspace(self) -> None:
+    def test_other_keys_stay_in_their_own_tenant(self) -> None:
         alpha_admin = User(
             user_id="alpha-admin",
             scopes=["keys:manage", "things:read"],
-            workspace_id="alpha",
+            tenant_id="alpha",
         )
         with self.sessions() as session:
             service = ApiKeyManagementService(session)
             record, _ = service.create_for_user(user=alpha_admin, name="k", scopes=["things:read"])
-            self.assertEqual(record.workspace_id, "alpha")
+            self.assertEqual(record.tenant_id, "alpha")
             with self.assertRaises(HTTPException) as escape:
                 service.create_for_user(
-                    user=alpha_admin, name="k", scopes=["things:read"], workspace_id="beta"
+                    user=alpha_admin, name="k", scopes=["things:read"], tenant_id="beta"
                 )
             self.assertEqual(escape.exception.status_code, 403)
 
-    def test_keys_resolve_to_their_workspace(self) -> None:
+    def test_keys_resolve_to_their_tenant(self) -> None:
         raw_key = self._key("alpha", ["agent:invoke"])
         user = get_api_key_user_from_token(raw_key, session_factory=self.sessions)
-        self.assertEqual(user.workspace_id, "alpha")
+        self.assertEqual(user.tenant_id, "alpha")
         principal = get_agent_principal(user.api_key_id, session_factory=self.sessions)
-        self.assertEqual(principal.workspace_id, "alpha")
+        self.assertEqual(principal.tenant_id, "alpha")
 
     # -- per-request isolation over HTTP -----------------------------------
 
-    def test_requests_only_see_their_workspace(self) -> None:
-        for workspace_id in ("default", "alpha", "beta"):
-            with workspace_scope(workspace_id), self.sessions() as session:
-                create_thing(session, _td(f"urn:test:{workspace_id}-lamp"))
+    def test_requests_only_see_their_tenant(self) -> None:
+        for tenant_id in ("default", "alpha", "beta"):
+            with tenant_scope(tenant_id), self.sessions() as session:
+                create_thing(session, _td(f"urn:test:{tenant_id}-lamp"))
                 session.commit()
 
         client = self._client()
@@ -221,7 +221,7 @@ class WorkspaceAccessTestCase(unittest.TestCase):
         response = client.get("/api/things/urn:test:beta-lamp", headers=alpha)
         self.assertEqual(response.status_code, 404)
 
-    def test_writes_land_in_the_key_workspace(self) -> None:
+    def test_writes_land_in_the_key_tenant(self) -> None:
         client = self._client()
         alpha = self._bearer(self._key("alpha", ["things:read", "things:write"]))
         response = client.post("/api/things", headers=alpha, json=_td("urn:test:new"))
@@ -230,44 +230,44 @@ class WorkspaceAccessTestCase(unittest.TestCase):
         with self.sessions() as session:
             stored = session.scalar(
                 select(Thing).where(Thing.id == "urn:test:new"),
-                execution_options={ALL_WORKSPACES: True},
+                execution_options={ALL_TENANTS: True},
             )
-            self.assertEqual(stored.workspace_id, "alpha")
+            self.assertEqual(stored.tenant_id, "alpha")
 
-    def test_me_reports_the_workspace(self) -> None:
+    def test_me_reports_the_tenant(self) -> None:
         client = self._client()
         response = client.get("/api/me", headers=self._bearer(self._key("beta", ["things:read"])))
-        self.assertEqual(response.json()["workspace_id"], "beta")
+        self.assertEqual(response.json()["tenant_id"], "beta")
 
-    def test_workspace_api_requires_the_manage_scope(self) -> None:
+    def test_tenant_api_requires_the_manage_scope(self) -> None:
         client = self._client()
-        manager = self._bearer(self._key("default", ["workspaces:manage", "keys:manage"]))
+        manager = self._bearer(self._key("default", ["tenants:manage", "keys:manage"]))
         plain = self._bearer(self._key("alpha", ["things:read"]))
 
-        self.assertEqual(client.get("/api/workspaces", headers=plain).status_code, 403)
+        self.assertEqual(client.get("/api/tenants", headers=plain).status_code, 403)
         created = client.post(
-            "/api/workspaces", headers=manager, json={"id": "energie", "title": "Energie"}
+            "/api/tenants", headers=manager, json={"id": "energie", "title": "Energie"}
         )
         self.assertEqual(created.status_code, 201, created.text)
         key = client.post(
             "/api/keys",
             headers=manager,
-            json={"name": "uco", "scopes": ["keys:manage"], "workspace_id": "energie"},
+            json={"name": "uco", "scopes": ["keys:manage"], "tenant_id": "energie"},
         )
         self.assertEqual(key.status_code, 201, key.text)
-        self.assertEqual(key.json()["key"]["workspace_id"], "energie")
-        self.assertEqual(client.delete("/api/workspaces/energie", headers=manager).status_code, 409)
+        self.assertEqual(key.json()["key"]["tenant_id"], "energie")
+        self.assertEqual(client.delete("/api/tenants/energie", headers=manager).status_code, 409)
 
     # -- agent runs (A2A and MCP) -------------------------------------------
 
-    def test_agent_runs_bind_the_invoking_key_workspace(self) -> None:
+    def test_agent_runs_bind_the_invoking_key_tenant(self) -> None:
         raw_key = self._key("beta", ["agent:invoke"])
         owner = get_api_key_user_from_token(raw_key, session_factory=self.sessions).api_key_id
         runtime = SimpleNamespace(store=SimpleNamespace(session_factory=self.sessions))
 
         async def run(task_owner: str) -> str:
-            await AgentRuntime._bind_owner_workspace(runtime, task_owner)
-            return current_workspace_id()
+            await AgentRuntime._bind_owner_tenant(runtime, task_owner)
+            return current_tenant_id()
 
         self.assertEqual(asyncio.run(run(owner)), "beta")
         with self.assertRaises(PermissionError):
@@ -275,49 +275,49 @@ class WorkspaceAccessTestCase(unittest.TestCase):
 
     # -- use-case guidance ---------------------------------------------------
 
-    def test_workspace_guidance_is_managed_through_the_api(self) -> None:
-        from wotbot.workspaces.prompting import invalidate_workspace_guidance, workspace_guidance
+    def test_tenant_guidance_is_managed_through_the_api(self) -> None:
+        from wotbot.tenants.prompting import invalidate_tenant_guidance, tenant_guidance
 
-        invalidate_workspace_guidance()
+        invalidate_tenant_guidance()
         client = self._client()
-        manager = self._bearer(self._key("default", ["workspaces:manage"]))
+        manager = self._bearer(self._key("default", ["tenants:manage"]))
 
         created = client.post(
-            "/api/workspaces",
+            "/api/tenants",
             headers=manager,
             json={"id": "energie", "title": "Energie", "prompt_extra": "Nenne Werte in kWh."},
         )
         self.assertEqual(created.status_code, 201, created.text)
         self.assertEqual(created.json()["prompt_extra"], "Nenne Werte in kWh.")
-        with workspace_scope("energie"):
+        with tenant_scope("energie"):
             self.assertEqual(
-                workspace_guidance(), "## Use-case guidance: Energie\nNenne Werte in kWh."
+                tenant_guidance(), "## Use-case guidance: Energie\nNenne Werte in kWh."
             )
 
         changed = client.patch(
-            "/api/workspaces/energie", headers=manager, json={"prompt_extra": "Nenne Werte in MWh."}
+            "/api/tenants/energie", headers=manager, json={"prompt_extra": "Nenne Werte in MWh."}
         )
         self.assertEqual(changed.status_code, 200, changed.text)
         self.assertEqual(changed.json()["title"], "Energie")
-        with workspace_scope("energie"):
-            self.assertIn("MWh", workspace_guidance())
-        with workspace_scope("alpha"):
-            self.assertEqual(workspace_guidance(), "")
+        with tenant_scope("energie"):
+            self.assertIn("MWh", tenant_guidance())
+        with tenant_scope("alpha"):
+            self.assertEqual(tenant_guidance(), "")
 
-        missing = client.patch("/api/workspaces/gamma", headers=manager, json={"title": "Gamma"})
+        missing = client.patch("/api/tenants/gamma", headers=manager, json={"title": "Gamma"})
         self.assertEqual(missing.status_code, 404)
 
     # -- WoT runtime proxy ----------------------------------------------------
 
-    def test_the_runtime_only_operates_things_of_the_caller_workspace(self) -> None:
+    def test_the_runtime_only_operates_things_of_the_caller_tenant(self) -> None:
         from unittest.mock import AsyncMock, patch
 
         from wotbot.api.wot_runtime import router as runtime_router
         from wotbot.clients.wot_runtime import WotRuntimeClient
 
-        for workspace_id in ("alpha", "beta"):
-            with workspace_scope(workspace_id), self.sessions() as session:
-                create_thing(session, _td(f"urn:test:{workspace_id}-lamp"))
+        for tenant_id in ("alpha", "beta"):
+            with tenant_scope(tenant_id), self.sessions() as session:
+                create_thing(session, _td(f"urn:test:{tenant_id}-lamp"))
                 session.commit()
         app = FastAPI()
         app.include_router(runtime_router)
@@ -347,55 +347,55 @@ class WorkspaceAccessTestCase(unittest.TestCase):
         sent = [call.args[2]["thing_id"] for call in runtime.await_args_list]
         self.assertEqual(sent, ["urn:test:alpha-lamp"])
 
-    # -- workspace selection by the web UI ------------------------------------
+    # -- tenant selection by the web UI ------------------------------------
 
-    def _things_with_header(self, client, headers, workspace_id):
-        return client.get("/api/things", headers={**headers, "X-WoTBot-Workspace": workspace_id})
+    def _things_with_header(self, client, headers, tenant_id):
+        return client.get("/api/things", headers={**headers, "X-WoTBot-Tenant": tenant_id})
 
-    def test_workspace_managers_can_pick_the_workspace_per_request(self) -> None:
-        for workspace_id in ("alpha", "beta"):
-            with workspace_scope(workspace_id), self.sessions() as session:
-                create_thing(session, _td(f"urn:test:{workspace_id}-lamp"))
+    def test_tenant_managers_can_pick_the_tenant_per_request(self) -> None:
+        for tenant_id in ("alpha", "beta"):
+            with tenant_scope(tenant_id), self.sessions() as session:
+                create_thing(session, _td(f"urn:test:{tenant_id}-lamp"))
                 session.commit()
         client = self._client()
-        manager = self._bearer(self._key("default", ["things:read", "workspaces:manage"]))
+        manager = self._bearer(self._key("default", ["things:read", "tenants:manage"]))
 
         beta = self._things_with_header(client, manager, "beta")
         self.assertEqual(beta.status_code, 200, beta.text)
         self.assertEqual([item["id"] for item in beta.json()["items"]], ["urn:test:beta-lamp"])
         self.assertEqual(self._thing_ids(client, manager), [])
 
-    def test_picking_a_workspace_is_refused_without_the_manage_scope(self) -> None:
+    def test_picking_a_tenant_is_refused_without_the_manage_scope(self) -> None:
         client = self._client()
         alpha = self._bearer(self._key("alpha", ["things:read"]))
-        manager = self._bearer(self._key("default", ["things:read", "workspaces:manage"]))
+        manager = self._bearer(self._key("default", ["things:read", "tenants:manage"]))
 
         self.assertEqual(self._things_with_header(client, alpha, "beta").status_code, 403)
         self.assertEqual(self._things_with_header(client, manager, "gamma").status_code, 404)
         self.assertEqual(self._things_with_header(client, manager, "Not Valid").status_code, 422)
 
-    def test_ui_chat_threads_live_in_the_selected_workspace(self) -> None:
-        from wotbot.core.api_dependencies import verify_internal_api_key_in_workspace
+    def test_ui_chat_threads_live_in_the_selected_tenant(self) -> None:
+        from wotbot.core.api_dependencies import verify_internal_api_key_in_tenant
         from wotbot.threads.routes import create_threads_router
 
         app = FastAPI()
         app.include_router(
             create_threads_router(
                 get_checkpointer=lambda: None,
-                verify_internal_api_key=verify_internal_api_key_in_workspace,
+                verify_internal_api_key=verify_internal_api_key_in_tenant,
                 get_graph=lambda: None,
                 get_settings=lambda: None,
             )
         )
         client = TestClient(app)
 
-        def thread_ids(workspace_id: str | None) -> list[str]:
-            headers = {"X-WoTBot-Workspace": workspace_id} if workspace_id else {}
+        def thread_ids(tenant_id: str | None) -> list[str]:
+            headers = {"X-WoTBot-Tenant": tenant_id} if tenant_id else {}
             response = client.get("/threads", headers=headers)
             self.assertEqual(response.status_code, 200, response.text)
             return [thread["id"] for thread in response.json()]
 
-        created = client.post("/threads", headers={"X-WoTBot-Workspace": "alpha"}, json={})
+        created = client.post("/threads", headers={"X-WoTBot-Tenant": "alpha"}, json={})
         self.assertEqual(created.status_code, 200, created.text)
         thread_id = created.json()["id"]
 
