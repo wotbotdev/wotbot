@@ -15,7 +15,6 @@ from sqlalchemy.orm import (
 )
 
 from wotbot.tenants import (
-    ALL_TENANTS,
     DEFAULT_TENANT_ID,
     InvalidTenantIdError,
     TenantScoped,
@@ -77,13 +76,15 @@ def _add_note(factory: sessionmaker[Session], tenant_id: str, text: str) -> int:
         return note.id
 
 
-def _texts(factory: sessionmaker[Session], **execution_options: object) -> list[str]:
+def _texts(factory: sessionmaker[Session]) -> list[str]:
     with factory() as session:
-        rows = session.scalars(
-            select(_Note).order_by(_Note.id),
-            execution_options=execution_options,
-        )
+        rows = session.scalars(select(_Note).order_by(_Note.id))
         return [note.text for note in rows]
+
+
+def _all_texts(factory: sessionmaker[Session]) -> list[str]:
+    with all_tenants_scope():
+        return _texts(factory)
 
 
 @pytest.fixture
@@ -174,7 +175,7 @@ def test_update_is_limited_to_the_active_tenant(factory: sessionmaker[Session]) 
         session.execute(update(_Note).values(text="changed"))
         session.commit()
 
-    assert _texts(factory, **{ALL_TENANTS: True}) == ["changed", "changed", "b1"]
+    assert _all_texts(factory) == ["changed", "changed", "b1"]
 
 
 def test_delete_is_limited_to_the_active_tenant(factory: sessionmaker[Session]) -> None:
@@ -182,12 +183,7 @@ def test_delete_is_limited_to_the_active_tenant(factory: sessionmaker[Session]) 
         session.execute(delete(_Note))
         session.commit()
 
-    assert _texts(factory, **{ALL_TENANTS: True}) == ["a1", "a2"]
-
-
-def test_all_tenants_option_bypasses_the_filter(factory: sessionmaker[Session]) -> None:
-    with tenant_scope("alpha"):
-        assert _texts(factory, **{ALL_TENANTS: True}) == ["a1", "a2", "b1"]
+    assert _all_texts(factory) == ["a1", "a2"]
 
 
 def test_all_tenants_scope_bypasses_the_filter_and_restores(
@@ -523,3 +519,32 @@ def test_branding_rejects_values_the_ui_should_not_render(fields: dict) -> None:
 
     with pytest.raises(ValidationError):
         TenantBranding(**fields)
+
+
+# -- row-level security ---------------------------------------------------------
+
+
+def test_row_security_covers_every_tenant_scoped_table() -> None:
+    from importlib.resources import files
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    import wotbot.catalog.credentials.models
+    import wotbot.catalog.models
+    import wotbot.discovery.source_models
+    import wotbot.search.models  # noqa: F401
+    from wotbot.core.orm import Base
+    from wotbot.tenants import TenantScoped
+    from wotbot.tenants.rls import TENANT_TABLES
+
+    scoped = {
+        model.__table__.name
+        for model in TenantScoped.__subclasses__()
+        if model.__table__.metadata is Base.metadata  # not this module's test models
+    }
+    script = ScriptDirectory.from_config(Config(str(files("wotbot") / "alembic.ini")))
+    migration = script.get_revision("0019_tenant_row_security").module
+
+    assert set(TENANT_TABLES) == scoped
+    assert set(migration._TABLES) == scoped

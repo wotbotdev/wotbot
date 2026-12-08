@@ -32,7 +32,6 @@ from wotbot.core.database import (
     init_db,
 )
 from wotbot.tenants import (
-    ALL_TENANTS,
     InvalidTenantIdError,
     all_tenants_scope,
     current_tenant_id,
@@ -230,11 +229,8 @@ class TenantAccessTestCase(unittest.TestCase):
         response = client.post("/api/things", headers=alpha, json=_td("urn:test:new"))
         self.assertEqual(response.status_code, 201, response.text)
 
-        with self.sessions() as session:
-            stored = session.scalar(
-                select(Thing).where(Thing.id == "urn:test:new"),
-                execution_options={ALL_TENANTS: True},
-            )
+        with all_tenants_scope(), self.sessions() as session:
+            stored = session.scalar(select(Thing).where(Thing.id == "urn:test:new"))
             self.assertEqual(stored.tenant_id, "alpha")
 
     def test_me_reports_the_tenant(self) -> None:

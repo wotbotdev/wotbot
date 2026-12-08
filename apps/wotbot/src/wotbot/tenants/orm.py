@@ -5,11 +5,11 @@ Instead of adding a ``WHERE tenant_id = ...`` to every query, a single
 DELETE that touches a model using the ``TenantScoped`` mixin. New rows get
 the active tenant through the column default.
 
-Not covered by this hook, and therefore handled separately:
-
-* textual SQL (``sqlalchemy.text``) and direct psycopg connections,
-* objects already held in a session's identity map from an earlier load in a
-  different tenant (sessions in this service are short-lived per request).
+Not covered by this hook: textual SQL (``sqlalchemy.text``), Core statements
+run on a connection, and objects already held in a session's identity map from
+an earlier load in a different tenant. Postgres row-level security (see
+``rls``) enforces the same boundary for those. To read every tenant, run the
+code inside ``all_tenants_scope()``, which both layers honor.
 """
 
 from __future__ import annotations
@@ -24,11 +24,6 @@ from wotbot.tenants.context import (
     all_tenants_active,
     current_tenant_id,
 )
-
-# Execution option that lets trusted service code (for example the WoT runtime's
-# registry reads) see rows of every tenant:
-#   session.execute(stmt, execution_options={ALL_TENANTS: True})
-ALL_TENANTS = "wotbot_all_tenants"
 
 
 class TenantScoped:
@@ -50,7 +45,7 @@ def _apply_tenant_criteria(execute_state: ORMExecuteState) -> None:
         return
     if not (execute_state.is_select or execute_state.is_update or execute_state.is_delete):
         return
-    if execute_state.execution_options.get(ALL_TENANTS, False) or all_tenants_active():
+    if all_tenants_active():
         return
 
     tenant_id = current_tenant_id()

@@ -2,8 +2,9 @@
 
 Always active. A single-organization deployment simply has one tenant,
 ``default``, which the migrations create and which cannot be deleted. See
-``context`` for how the active tenant is tracked and ``orm`` for the central
-query filter.
+``context`` for how the active tenant is tracked, ``orm`` for the central query
+filter and ``rls`` for the row-level security that enforces the same boundary
+in Postgres.
 """
 
 from wotbot.tenants.context import (
@@ -18,14 +19,12 @@ from wotbot.tenants.context import (
     validate_tenant_id,
 )
 from wotbot.tenants.orm import (
-    ALL_TENANTS,
     TenantScoped,
     install_tenant_filter,
     tenant_filter_installed,
 )
 
 __all__ = [
-    "ALL_TENANTS",
     "DEFAULT_TENANT_ID",
     "InvalidTenantIdError",
     "TenantScoped",

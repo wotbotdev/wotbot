@@ -317,7 +317,11 @@ Several organizations can share one deployment, each in its own tenant. Tenancy 
 - A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
 - A tenant's `branding` holds white-label settings for the UI: `app_name`, `logo_url` (https only) and `primary_color` (`#rrggbb`). They are stored and validated but not rendered yet. Updating `branding` replaces the whole object; `{}` clears it.
 - Per-Thing credentials belong to the tenant of their Thing and can only be stored for a Thing the caller's tenant can see. API keys are listed and revoked within the active tenant.
-- Isolation is currently enforced in the application (a central ORM filter plus explicit checks), not yet by the database. Jobs, panels and virtual Thing definitions are not tenant-scoped yet.
+- Jobs, panels and virtual Thing definitions are not tenant-scoped yet.
+
+Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to the `wotbot_app` role, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. API keys and chat threads are tenant-scoped by the application only: keys are looked up before the tenant is known.
+
+The migrations create `wotbot_app` and grant it to the configured user, which therefore needs `CREATEROLE` (or superuser) the first time. On managed Postgres without that right, have an administrator run `CREATE ROLE wotbot_app NOLOGIN; GRANT wotbot_app TO <database user>;` beforehand. The service refuses to start if its connections would bypass row-level security, cannot switch to the role, or if a tenant table lacks its policy. Roles are cluster-wide, so a downgrade removes the policies and privileges but keeps the role.
 
 Two scopes administer tenants:
 

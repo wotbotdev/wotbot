@@ -31,7 +31,7 @@ from wotbot.discovery.source_store import (
     search_sources_page,
     set_source_credential,
 )
-from wotbot.tenants import ALL_TENANTS, tenant_filter_installed, tenant_scope
+from wotbot.tenants import all_tenants_scope, tenant_filter_installed, tenant_scope
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
@@ -155,8 +155,8 @@ class TenantCatalogTestCase(unittest.TestCase):
             )
             self.assertIsNone(get_thing(session, "urn:test:beta-lamp"))
 
-        with self.sessions() as session:
-            every = session.scalars(select(Thing), execution_options={ALL_TENANTS: True}).all()
+        with all_tenants_scope(), self.sessions() as session:
+            every = session.scalars(select(Thing)).all()
             self.assertEqual(len(every), 2)
 
     def test_put_never_overwrites_a_thing_of_another_tenant(self) -> None:
@@ -219,8 +219,8 @@ class TenantCatalogTestCase(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
 
-        with self.sessions() as session:
-            session.execute(delete(Thing), execution_options={ALL_TENANTS: True})
+        with all_tenants_scope(), self.sessions() as session:
+            session.execute(delete(Thing))
             session.commit()
         command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
         command.upgrade(_alembic_config(), "head")

@@ -12,9 +12,8 @@ from wotbot.api_keys.models import ApiKey
 from wotbot.catalog.models import Thing
 from wotbot.core.time import utc_now
 from wotbot.discovery.source_models import DiscoverySource
-from wotbot.tenants.context import DEFAULT_TENANT_ID, validate_tenant_id
+from wotbot.tenants.context import DEFAULT_TENANT_ID, all_tenants_scope, validate_tenant_id
 from wotbot.tenants.models import Tenant, TenantRecord
-from wotbot.tenants.orm import ALL_TENANTS
 
 
 class TenantConflictError(RuntimeError):
@@ -105,17 +104,18 @@ def update_tenant(
 
 def _dependents(session: Session, tenant_id: str) -> dict[str, int]:
     counts: dict[str, int] = {}
-    for label, model in (
-        ("API keys", ApiKey),
-        ("Things", Thing),
-        ("discovery sources", DiscoverySource),
-    ):
-        count = session.scalar(
-            select(func.count()).select_from(model).where(model.tenant_id == tenant_id),
-            execution_options={ALL_TENANTS: True},
-        )
-        if count:
-            counts[label] = int(count)
+    # The caller acts in another tenant (usually the default one).
+    with all_tenants_scope():
+        for label, model in (
+            ("API keys", ApiKey),
+            ("Things", Thing),
+            ("discovery sources", DiscoverySource),
+        ):
+            count = session.scalar(
+                select(func.count()).select_from(model).where(model.tenant_id == tenant_id)
+            )
+            if count:
+                counts[label] = int(count)
     return counts
 
 

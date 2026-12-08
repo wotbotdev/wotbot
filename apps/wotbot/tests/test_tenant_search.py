@@ -25,7 +25,7 @@ from wotbot.core.database import (
 from wotbot.rdf.api import _load_all_things
 from wotbot.search.models import SearchIndexChunk
 from wotbot.search.vector_store import SearchIndexDocument, SearchVectorStore
-from wotbot.tenants import ALL_TENANTS, tenant_scope
+from wotbot.tenants import all_tenants_scope, tenant_scope
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
@@ -139,10 +139,8 @@ class TenantSearchTestCase(unittest.TestCase):
     def test_reindexing_in_the_same_tenant_replaces_the_chunk(self) -> None:
         self._index("alpha", "urn:test:alpha-lamp")
         self._index("alpha", "urn:test:alpha-lamp")
-        with self.sessions() as session:
-            rows = session.scalars(
-                select(SearchIndexChunk), execution_options={ALL_TENANTS: True}
-            ).all()
+        with all_tenants_scope(), self.sessions() as session:
+            rows = session.scalars(select(SearchIndexChunk)).all()
             self.assertEqual(
                 [(row.thing_id, row.tenant_id) for row in rows],
                 [("urn:test:alpha-lamp", "alpha")],
@@ -158,11 +156,12 @@ class TenantSearchTestCase(unittest.TestCase):
         self.assertEqual(thing_ids, ["urn:test:alpha-lamp", "urn:test:default-lamp"])
 
     def test_migration_moves_existing_chunks_to_their_thing_tenant(self) -> None:
-        config = Config(str(files("wotbot") / "alembic.ini"))
-        command.downgrade(config, "0013_tenant_registry")
+        # The Thing is created first: below 0019 the runtime role has no rights.
         with tenant_scope("alpha"), self.sessions() as session:
             create_thing(session, _td("urn:test:alpha-lamp"))
             session.commit()
+        config = Config(str(files("wotbot") / "alembic.ini"))
+        command.downgrade(config, "0013_tenant_registry")
         embedding = "[" + ",".join(["1"] + ["0"] * (self.dimensions - 1)) + "]"
         with get_connection_pool().connection() as connection:
             for chunk_id, thing_id in (("c1", "urn:test:alpha-lamp"), ("c2", "urn:test:gone")):
@@ -175,10 +174,9 @@ class TenantSearchTestCase(unittest.TestCase):
 
         command.upgrade(config, "head")
 
-        with self.sessions() as session:
+        with all_tenants_scope(), self.sessions() as session:
             rows = session.scalars(
-                select(SearchIndexChunk).order_by(SearchIndexChunk.chunk_id),
-                execution_options={ALL_TENANTS: True},
+                select(SearchIndexChunk).order_by(SearchIndexChunk.chunk_id)
             ).all()
             self.assertEqual(
                 [(row.chunk_id, row.tenant_id) for row in rows],
