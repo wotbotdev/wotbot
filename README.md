@@ -93,6 +93,33 @@ OpenAI-compatible endpoint. The four shared secrets can be any value you
 choose — they authenticate services in this stack to each other, and are not
 credentials for anything external.
 
+### Sign-in
+
+Without further settings, everyone who can open the UI uses it as an admin. To
+make people sign in, point WoTBot at an OpenID Connect provider; see
+[Sign-in](./apps/wotbot/README.md#sign-in). Users belong to a tenant and have a
+role there; an admin invites them by email address under **Settings → Users**.
+
+For local development, the `login` profile starts [Dex](https://dexidp.io) with
+test users `admin@example.org`, `ada@example.org` and `mia@example.org`, all
+with the password `password` ([`deploy/dex/config.yaml`](./deploy/dex/config.yaml)).
+Add to `.env`:
+
+```dotenv
+OIDC_ISSUER=http://localhost:5556/dex
+OIDC_INTERNAL_ISSUER_URL=http://dex:5556/dex
+OIDC_CLIENT_ID=wotbot-ui
+OIDC_CLIENT_SECRET=wotbot-dev-secret
+PLATFORM_ADMIN_EMAILS=admin@example.org
+```
+
+```bash
+docker compose --profile login up -d
+```
+
+Sign in as `admin@example.org`, then invite the other two. Never use the Dex
+setup outside your machine: its users, password and client secret are public.
+
 The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).
 
 ## A2A and MCP

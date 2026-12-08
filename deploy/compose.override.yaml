@@ -133,3 +133,18 @@ services:
       - ../apps/virtual-servient:/app:cached
       - /app/node_modules
     command: ["npx", "tsx", "watch", "src/index.ts"]
+
+  # Development sign-in provider with static test users (dex/config.yaml).
+  # Not for production. Opt in with `docker compose --profile login up -d`
+  # and the OIDC settings from the root README.
+  dex:
+    image: ghcr.io/dexidp/dex:v2.41.1
+    profiles: ["login"]
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./dex/config.yaml:/etc/dex/config.yaml:ro
+    ports:
+      - "127.0.0.1:5556:5556"
+    networks:
+      - frontend-internal
+    restart: unless-stopped
