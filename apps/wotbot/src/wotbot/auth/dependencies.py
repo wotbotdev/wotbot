@@ -36,7 +36,7 @@ async def _bind_selected(user: User, tenant_id: str) -> None:
     if not may_select_tenant(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"{TENANT_HEADER} requires the tenants:manage scope",
+            detail=f"{TENANT_HEADER} requires the platform:manage scope",
         )
     try:
         bind_selected_tenant(tenant_id)

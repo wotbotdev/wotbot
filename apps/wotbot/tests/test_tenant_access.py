@@ -162,7 +162,7 @@ class TenantAccessTestCase(unittest.TestCase):
 
     # -- key creation rules --------------------------------------------------
 
-    def test_tenant_managers_can_issue_keys_for_any_tenant(self) -> None:
+    def test_platform_managers_can_issue_keys_for_any_tenant(self) -> None:
         admin = User(user_id="admin", scopes=None, tenant_id="default")
         with self.sessions() as session:
             record, _ = ApiKeyManagementService(session).create_for_user(
@@ -238,9 +238,9 @@ class TenantAccessTestCase(unittest.TestCase):
         response = client.get("/api/me", headers=self._bearer(self._key("beta", ["things:read"])))
         self.assertEqual(response.json()["tenant_id"], "beta")
 
-    def test_tenant_api_requires_the_manage_scope(self) -> None:
+    def test_tenant_registry_requires_the_platform_scope(self) -> None:
         client = self._client()
-        manager = self._bearer(self._key("default", ["tenants:manage", "keys:manage"]))
+        manager = self._bearer(self._key("default", ["platform:manage", "keys:manage"]))
         plain = self._bearer(self._key("alpha", ["things:read"]))
 
         self.assertEqual(client.get("/api/tenants", headers=plain).status_code, 403)
@@ -279,7 +279,7 @@ class TenantAccessTestCase(unittest.TestCase):
 
         invalidate_tenant_guidance()
         client = self._client()
-        manager = self._bearer(self._key("default", ["tenants:manage"]))
+        manager = self._bearer(self._key("default", ["platform:manage"]))
 
         created = client.post(
             "/api/tenants",
@@ -305,6 +305,57 @@ class TenantAccessTestCase(unittest.TestCase):
 
         missing = client.patch("/api/tenants/gamma", headers=manager, json={"title": "Gamma"})
         self.assertEqual(missing.status_code, 404)
+
+    # -- own tenant (tenant admins) ------------------------------------------
+
+    def test_tenant_admins_change_only_their_own_tenant(self) -> None:
+        from wotbot.tenants.prompting import invalidate_tenant_guidance, tenant_guidance
+
+        invalidate_tenant_guidance()
+        client = self._client()
+        admin = self._bearer(self._key("alpha", ["tenant:manage"]))
+
+        changed = client.patch(
+            "/api/tenant", headers=admin, json={"title": "Alpha Wohnen", "prompt_extra": "Duze."}
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()["id"], "alpha")
+        self.assertEqual(client.get("/api/tenant", headers=admin).json()["title"], "Alpha Wohnen")
+        with tenant_scope("alpha"):
+            self.assertIn("Duze.", tenant_guidance())
+        with self.sessions() as session:
+            self.assertEqual(get_tenant(session, "beta").title, "Beta")
+
+        # Anything across tenants stays platform administration.
+        self.assertEqual(client.get("/api/tenants", headers=admin).status_code, 403)
+        other = client.patch("/api/tenants/beta", headers=admin, json={"title": "Taken"})
+        self.assertEqual(other.status_code, 403)
+        picked = client.get("/api/tenant", headers={**admin, "X-WoTBot-Tenant": "beta"})
+        self.assertEqual(picked.status_code, 403)
+
+    def test_every_key_reads_its_tenant_but_only_tenant_admins_change_it(self) -> None:
+        client = self._client()
+        plain = self._bearer(self._key("beta", ["things:read"]))
+
+        profile = client.get("/api/tenant", headers=plain)
+        self.assertEqual(profile.status_code, 200, profile.text)
+        self.assertEqual(profile.json()["id"], "beta")
+        renamed = client.patch("/api/tenant", headers=plain, json={"title": "Mine"})
+        self.assertEqual(renamed.status_code, 403)
+
+    def test_tenant_admins_cannot_mint_platform_keys(self) -> None:
+        client = self._client()
+        admin = self._bearer(self._key("alpha", ["tenant:manage", "keys:manage"]))
+
+        own = client.post(
+            "/api/keys", headers=admin, json={"name": "ops", "scopes": ["tenant:manage"]}
+        )
+        self.assertEqual(own.status_code, 201, own.text)
+        self.assertEqual(own.json()["key"]["tenant_id"], "alpha")
+        platform = client.post(
+            "/api/keys", headers=admin, json={"name": "root", "scopes": ["platform:manage"]}
+        )
+        self.assertEqual(platform.status_code, 403)
 
     # -- WoT runtime proxy ----------------------------------------------------
 
@@ -351,23 +402,25 @@ class TenantAccessTestCase(unittest.TestCase):
     def _things_with_header(self, client, headers, tenant_id):
         return client.get("/api/things", headers={**headers, "X-WoTBot-Tenant": tenant_id})
 
-    def test_tenant_managers_can_pick_the_tenant_per_request(self) -> None:
+    def test_platform_managers_can_pick_the_tenant_per_request(self) -> None:
         for tenant_id in ("alpha", "beta"):
             with tenant_scope(tenant_id), self.sessions() as session:
                 create_thing(session, _td(f"urn:test:{tenant_id}-lamp"))
                 session.commit()
         client = self._client()
-        manager = self._bearer(self._key("default", ["things:read", "tenants:manage"]))
+        manager = self._bearer(self._key("default", ["things:read", "platform:manage"]))
 
         beta = self._things_with_header(client, manager, "beta")
         self.assertEqual(beta.status_code, 200, beta.text)
         self.assertEqual([item["id"] for item in beta.json()["items"]], ["urn:test:beta-lamp"])
         self.assertEqual(self._thing_ids(client, manager), [])
+        profile = client.get("/api/tenant", headers={**manager, "X-WoTBot-Tenant": "beta"})
+        self.assertEqual(profile.json()["id"], "beta")
 
-    def test_picking_a_tenant_is_refused_without_the_manage_scope(self) -> None:
+    def test_picking_a_tenant_is_refused_without_the_platform_scope(self) -> None:
         client = self._client()
         alpha = self._bearer(self._key("alpha", ["things:read"]))
-        manager = self._bearer(self._key("default", ["things:read", "tenants:manage"]))
+        manager = self._bearer(self._key("default", ["things:read", "platform:manage"]))
 
         self.assertEqual(self._things_with_header(client, alpha, "beta").status_code, 403)
         self.assertEqual(self._things_with_header(client, manager, "gamma").status_code, 404)

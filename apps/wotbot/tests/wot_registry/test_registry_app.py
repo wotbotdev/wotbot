@@ -73,14 +73,19 @@ def test_api_me_returns_authenticated_identity(authenticated_headers):
         "preferred_username": None,
         "groups": [],
         "scopes": [
+            "agent:invoke",
             "things:read",
             "things:write",
             "things:delete",
             "search:read",
             "credentials:read",
             "credentials:write",
+            "sources:manage",
             "keys:manage",
+            "tenant:manage",
+            "platform:manage",
         ],
+        "tenant_id": "default",
     }
 
 

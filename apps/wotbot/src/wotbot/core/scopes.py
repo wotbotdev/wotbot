@@ -10,8 +10,11 @@ API_KEY_SCOPES: tuple[str, ...] = (
     "credentials:write",
     "sources:manage",
     "keys:manage",
-    # Create and delete tenants, and issue API keys for any tenant.
-    "tenants:manage",
+    # Change the title, description and agent guidance of the key's own tenant.
+    "tenant:manage",
+    # Platform administration across tenants: create, change and delete any
+    # tenant, act in any tenant (X-WoTBot-Tenant), and issue keys for any tenant.
+    "platform:manage",
 )
 
 VALID_SCOPES = frozenset(API_KEY_SCOPES)

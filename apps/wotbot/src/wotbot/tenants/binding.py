@@ -34,9 +34,9 @@ TENANT_HEADER = "X-WoTBot-Tenant"
 
 
 def may_select_tenant(principal: object) -> bool:
-    """Only tenant managers may act in a tenant other than their key's."""
+    """Only platform managers may act in a tenant other than their key's."""
     scopes = getattr(principal, "scopes", None)
-    return scopes is None or "tenants:manage" in scopes
+    return scopes is None or "platform:manage" in scopes
 
 
 def tenant_exists(tenant_id: str) -> bool:

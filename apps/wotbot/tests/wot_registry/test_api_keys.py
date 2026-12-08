@@ -63,13 +63,17 @@ def test_key_scope_catalog_lists_external_registry_scopes(authenticated_headers)
     assert response.status_code == 200
     assert response.json() == {
         "items": [
+            "agent:invoke",
             "things:read",
             "things:write",
             "things:delete",
             "search:read",
             "credentials:read",
             "credentials:write",
+            "sources:manage",
             "keys:manage",
+            "tenant:manage",
+            "platform:manage",
         ]
     }
 

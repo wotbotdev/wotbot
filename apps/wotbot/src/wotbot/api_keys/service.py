@@ -61,14 +61,14 @@ class ApiKeyManagementService:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def _resolve_tenant(self, user: User, requested: str | None) -> str:
-        """New keys stay in the creator's tenant unless it may manage tenants."""
+        """New keys stay in the creator's tenant unless it manages the platform."""
         own = user.tenant_id or DEFAULT_TENANT_ID
         if requested is None or requested == own:
             return own
-        if user.scopes is not None and "tenants:manage" not in user.scopes:
+        if user.scopes is not None and "platform:manage" not in user.scopes:
             raise HTTPException(
                 status_code=403,
-                detail="Creating a key for another tenant requires the tenants:manage scope",
+                detail="Creating a key for another tenant requires the platform:manage scope",
             )
         if self._session.get(Tenant, requested) is None:
             raise HTTPException(status_code=422, detail=f"Unknown tenant '{requested}'")

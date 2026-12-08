@@ -317,7 +317,12 @@ Several organizations can share one deployment, each in its own tenant. Tenancy 
 - A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
 - Isolation is currently enforced in the application (a central ORM filter plus explicit checks), not yet by the database. Jobs, panels, virtual Thing definitions and per-Thing credentials are not tenant-scoped yet; the credential routes accept any Thing ID.
 
-Keys with the `tenants:manage` scope manage the registry at `/api/tenants`, issue keys for any tenant, and may pick the tenant of a single request with the `X-WoTBot-Tenant` header (the web UI does this).
+Two scopes administer tenants:
+
+- `tenant:manage` changes the key's own tenant (title, description, `prompt_extra`) through `PATCH /api/tenant`. Any key can read its tenant with `GET /api/tenant`.
+- `platform:manage` works across tenants: it manages the registry at `/api/tenants`, issues keys for any tenant, and may pick the tenant of a single request with the `X-WoTBot-Tenant` header (the web UI does this).
+
+A key can only create keys with scopes it has itself, so a tenant admin cannot mint a platform key.
 
 ## Security Boundary
 
