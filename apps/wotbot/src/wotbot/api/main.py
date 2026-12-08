@@ -18,10 +18,7 @@ from wotbot.api.wot_runtime import router as wot_runtime_router
 from wotbot.api_keys.router import router as api_keys_router
 from wotbot.auth.router import router as me_router
 from wotbot.catalog.router import router as things_router
-from wotbot.core.api_dependencies import (
-    verify_internal_api_key,
-    verify_internal_api_key_in_tenant,
-)
+from wotbot.auth.dependencies import ui_caller
 from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.config_router import router as config_router
 from wotbot.core.database import get_connection_pool, init_db, psycopg_conninfo
@@ -236,7 +233,7 @@ async def health():
 app.include_router(
     create_media_router(
         get_settings=_current_settings,
-        verify_internal_api_key=verify_internal_api_key,
+        authorize=ui_caller("agent:invoke"),
     )
 )
 # One registry for every entry point that can start a graph run (chat UI and
@@ -246,7 +243,7 @@ app.state.run_registry = run_registry
 app.include_router(
     create_threads_router(
         get_checkpointer=_current_checkpointer,
-        verify_internal_api_key=verify_internal_api_key_in_tenant,
+        authorize=ui_caller("agent:invoke"),
         get_graph=_current_graph,
         get_settings=_current_settings,
         run_registry=run_registry,

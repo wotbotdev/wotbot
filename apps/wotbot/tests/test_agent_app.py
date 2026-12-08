@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from fastapi.testclient import TestClient
 
 import wotbot.api.main as wotbot_app
+from wotbot.threads.store import ThreadAccess
 from wotbot.core.settings import Settings
 
 
@@ -233,7 +234,10 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         wotbot_app.app.state.checkpointer = fake_checkpointer
 
         with (
-            patch("wotbot.threads.routes.get_thread", return_value={"kind": "chat"}),
+            patch(
+                "wotbot.threads.access.get_thread_access",
+                return_value=ThreadAccess("chat", "default", None),
+            ),
             patch("wotbot.threads.routes.delete_thread_metadata", return_value=True),
         ):
             response = self.client.delete(

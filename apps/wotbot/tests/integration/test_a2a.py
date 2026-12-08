@@ -644,6 +644,9 @@ async def test_expired_task_identity_is_reused_without_a_stale_message_row(envir
 async def test_a2a_contexts_are_not_reachable_through_the_chat_routes(environment):
     from wotbot.threads.routes import create_threads_router
 
+    async def _trusted_ui(request):
+        return None
+
     owner = environment[0]
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -661,7 +664,7 @@ async def test_a2a_contexts_are_not_reachable_through_the_chat_routes(environmen
         app.include_router(
             create_threads_router(
                 get_checkpointer=lambda: runtime.graph.checkpointer,
-                verify_internal_api_key=lambda request: None,
+                authorize=_trusted_ui,
                 get_graph=lambda: runtime.graph,
                 get_settings=Settings,
                 run_registry=runtime.registry,

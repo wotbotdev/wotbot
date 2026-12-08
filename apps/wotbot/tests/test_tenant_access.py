@@ -502,14 +502,14 @@ class TenantAccessTestCase(unittest.TestCase):
         self.assertEqual(self._things_with_header(client, manager, "Not Valid").status_code, 422)
 
     def test_ui_chat_threads_live_in_the_selected_tenant(self) -> None:
-        from wotbot.core.api_dependencies import verify_internal_api_key_in_tenant
+        from wotbot.auth.dependencies import ui_caller
         from wotbot.threads.routes import create_threads_router
 
         app = FastAPI()
         app.include_router(
             create_threads_router(
                 get_checkpointer=lambda: None,
-                verify_internal_api_key=verify_internal_api_key_in_tenant,
+                authorize=ui_caller("agent:invoke"),
                 get_graph=lambda: None,
                 get_settings=lambda: None,
             )

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from wotbot.auth import User, require_scopes, require_service
 from wotbot.catalog.ids import decode_thing_id
-from wotbot.core.api_dependencies import verify_internal_api_key
+from wotbot.auth.dependencies import ui_caller
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
 from wotbot.core.settings import Settings
@@ -403,7 +403,7 @@ def _registration_result(result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-@router.get("/downloads/{handle}", dependencies=[Depends(verify_internal_api_key)])
+@router.get("/downloads/{handle}", dependencies=[Depends(ui_caller("sources:manage"))])
 async def download(handle: str, request: Request) -> Response:
     return await _download_response(handle, request)
 

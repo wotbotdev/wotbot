@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from wotbot.core.api_dependencies import verify_internal_api_key
+from wotbot.auth.dependencies import ui_caller
 from wotbot.jobs.enums import JobRunEventType
 from wotbot.jobs.record_summary import submitted_record_event_message
 from wotbot.jobs.schemas import (
@@ -23,10 +23,13 @@ from wotbot.threads.store import get_thread
 
 router = APIRouter()
 
+# Jobs are not tenant-scoped yet, so signed-in users need platform rights.
+_authorize = ui_caller("platform:manage")
+
 
 @router.post("/jobs")
 async def create_job(payload: CreateJobRequest, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.create_job(payload)
@@ -42,7 +45,7 @@ async def list_jobs(
     request: Request,
     created_from_thread_id: str | None = Query(default=None),
 ):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     jobs = await service.list_jobs(created_from_thread_id=created_from_thread_id)
     return {"jobs": [job.model_dump(mode="json", by_alias=True) for job in jobs]}
@@ -50,7 +53,7 @@ async def list_jobs(
 
 @router.get("/jobs/events")
 async def stream_job_events(request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     last_event_id = request.headers.get("last-event-id")
 
@@ -80,7 +83,7 @@ async def list_job_runs(
     limit: int = Query(default=5, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         runs, total = await service.list_job_run_page(
@@ -100,7 +103,7 @@ async def list_job_runs(
 
 @router.get("/jobs/{job_id}/run-events")
 async def list_job_run_events(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         events = await service.list_job_run_events(job_id)
@@ -111,7 +114,7 @@ async def list_job_run_events(job_id: str, request: Request):
 
 @router.get("/jobs/{job_id}/thread")
 async def get_job_thread(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.get_job(job_id)
@@ -153,7 +156,7 @@ async def get_job_thread(job_id: str, request: Request):
 
 @router.post("/jobs/{job_id}/reply")
 async def reply_to_job(job_id: str, payload: ReplyJobRequest, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         return await service.reply_to_job(
@@ -171,7 +174,7 @@ async def reply_to_job(job_id: str, payload: ReplyJobRequest, request: Request):
 
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.get_job(job_id)
@@ -182,7 +185,7 @@ async def get_job(job_id: str, request: Request):
 
 @router.patch("/jobs/{job_id}")
 async def update_job(job_id: str, payload: UpdateJobRequest, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.update_job(job_id, payload)
@@ -197,7 +200,7 @@ async def update_job(job_id: str, payload: UpdateJobRequest, request: Request):
 
 @router.post("/jobs/{job_id}/cancel")
 async def cancel_job(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.cancel_job_run(job_id)
@@ -212,7 +215,7 @@ async def cancel_job(job_id: str, request: Request):
 
 @router.delete("/jobs/{job_id}")
 async def delete_job(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.delete_job(job_id)
@@ -225,7 +228,7 @@ async def delete_job(job_id: str, request: Request):
 
 @router.post("/jobs/{job_id}/run", status_code=202)
 async def run_job(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         result = await service.trigger_job_now(job_id)

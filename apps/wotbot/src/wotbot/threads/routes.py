@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from wotbot.auth.models import User
 from wotbot.core.sse import sse_with_heartbeat
+from wotbot.threads.access import ensure_thread_access
 from wotbot.threads.messages import checkpoint_thread_state
 from wotbot.threads.models import (
     DEFAULT_THREAD_TITLE,
     CreateThreadRequest,
-    ThreadKind,
     UpdateThreadTitleRequest,
 )
 from wotbot.threads.runs import RunRegistry, fork_before_message, stream_run
@@ -27,19 +29,6 @@ from wotbot.threads.store import (
 from wotbot.threads.store import (
     delete_thread as delete_thread_metadata,
 )
-
-
-async def _reject_a2a_thread(thread_id: str) -> None:
-    """Keep A2A conversations reachable only through the A2A API.
-
-    New A2A context IDs are their thread IDs, and are handed to the calling
-    agent. Without this guard that ID could be replayed against these routes --
-    including through the UI's server-side proxy -- to read, continue or delete
-    another API key's conversation.
-    """
-    record = await asyncio.to_thread(get_thread, thread_id)
-    if record is not None and record["kind"] in {ThreadKind.A2A.value, ThreadKind.MCP_RAW.value}:
-        raise HTTPException(status_code=404, detail="Thread not found")
 
 
 async def _get_thread_messages_payload(
@@ -56,7 +45,9 @@ async def _get_thread_messages_payload(
     return messages if isinstance(messages, list) else []
 
 
-async def _create_thread_record(body: CreateThreadRequest | None) -> dict[str, Any]:
+async def _create_thread_record(
+    body: CreateThreadRequest | None, *, owner_user_id: str | None
+) -> dict[str, Any]:
     payload = body or CreateThreadRequest()
     return await asyncio.to_thread(
         create_thread,
@@ -64,6 +55,7 @@ async def _create_thread_record(body: CreateThreadRequest | None) -> dict[str, A
         title=payload.title or DEFAULT_THREAD_TITLE,
         created_at=payload.created_at,
         updated_at=payload.updated_at,
+        owner_user_id=owner_user_id,
     )
 
 
@@ -120,7 +112,7 @@ async def _delete_thread_record(
 def create_threads_router(
     *,
     get_checkpointer: Callable[[], Any | None],
-    verify_internal_api_key: Callable[[Request], None],
+    authorize: Callable[[Request], Awaitable[User | None]],
     get_graph: Callable[[], Any | None],
     get_settings: Callable[[], Any | None],
     run_registry: RunRegistry | None = None,
@@ -137,19 +129,21 @@ def create_threads_router(
 
     @router.get("")
     async def get_threads(request: Request):
-        verify_internal_api_key(request)
-        return await asyncio.to_thread(list_threads)
+        caller = await authorize(request)
+        owner = caller.account_id if caller is not None else None
+        return await asyncio.to_thread(partial(list_threads, owner_user_id=owner))
 
     @router.post("")
     async def post_thread(
         request: Request,
         body: CreateThreadRequest | None = Body(default=None),
     ):
-        verify_internal_api_key(request)
+        caller = await authorize(request)
         if body and body.id:
-            await _reject_a2a_thread(body.id)
+            await ensure_thread_access(caller, body.id, allow_missing=True)
 
-        return await _create_thread_record(body)
+        owner = caller.account_id if caller is not None else None
+        return await _create_thread_record(body, owner_user_id=owner)
 
     @router.patch("/{thread_id}")
     async def patch_thread(
@@ -157,15 +151,15 @@ def create_threads_router(
         request: Request,
         body: UpdateThreadTitleRequest,
     ):
-        verify_internal_api_key(request)
-        await _reject_a2a_thread(thread_id)
+        caller = await authorize(request)
+        await ensure_thread_access(caller, thread_id)
 
         return await _update_thread_record(thread_id=thread_id, body=body)
 
     @router.get("/{thread_id}")
     async def get_thread_by_id(thread_id: str, request: Request):
-        verify_internal_api_key(request)
-        await _reject_a2a_thread(thread_id)
+        caller = await authorize(request)
+        await ensure_thread_access(caller, thread_id)
 
         return await _thread_record_with_messages(
             get_checkpointer=get_checkpointer,
@@ -179,8 +173,8 @@ def create_threads_router(
         A custom transport has no ``fetchStateHistory``, so the client cannot
         load history itself; it reads it from here.
         """
-        verify_internal_api_key(request)
-        await _reject_a2a_thread(thread_id)
+        caller = await authorize(request)
+        await ensure_thread_access(caller, thread_id)
 
         checkpointer = get_checkpointer()
         if checkpointer is None:
@@ -199,8 +193,8 @@ def create_threads_router(
         The client posts ``{input, context, command}``; see ``threads/runs.py``
         for the frame format it expects back.
         """
-        verify_internal_api_key(request)
-        await _reject_a2a_thread(thread_id)
+        caller = await authorize(request)
+        await ensure_thread_access(caller, thread_id)
 
         graph = get_graph()
         if graph is None:
@@ -232,8 +226,8 @@ def create_threads_router(
         The client forks first, then submits the edited text as a normal run,
         so the superseded turn is replaced rather than duplicated.
         """
-        verify_internal_api_key(request)
-        await _reject_a2a_thread(thread_id)
+        caller = await authorize(request)
+        await ensure_thread_access(caller, thread_id)
 
         graph = get_graph()
         if graph is None:
@@ -265,15 +259,15 @@ def create_threads_router(
     @router.post("/{thread_id}/runs/cancel")
     async def post_thread_run_cancel(thread_id: str, request: Request):
         """Stop the in-flight run for this thread."""
-        verify_internal_api_key(request)
-        await _reject_a2a_thread(thread_id)
+        caller = await authorize(request)
+        await ensure_thread_access(caller, thread_id)
 
         return {"thread_id": thread_id, "cancelled": run_registry.cancel(thread_id)}
 
     @router.delete("/{thread_id}")
     async def delete_thread(thread_id: str, request: Request):
-        verify_internal_api_key(request)
-        await _reject_a2a_thread(thread_id)
+        caller = await authorize(request)
+        await ensure_thread_access(caller, thread_id)
 
         # A finishing run synchronizes thread metadata after writing its final
         # checkpoint. Wait for that cleanup before deleting, otherwise the chat

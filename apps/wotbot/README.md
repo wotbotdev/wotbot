@@ -353,6 +353,8 @@ Sign-in uses an OpenID Connect provider and is on when `OIDC_ISSUER` and `OIDC_C
 
 `GET /api/auth/config` tells the UI whether sign-in is on. Set `OIDC_INTERNAL_ISSUER_URL` when the issuer's public URL does not resolve inside the deployment; wotbot then sends discovery, key and token requests there.
 
+The routes the UI server calls on someone's behalf (chat threads, voice sessions, jobs, discovery downloads, the configuration report) accept either `INTERNAL_API_KEY`, as the UI's own requests always did, or a user's session token. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. Voice sessions need access to their thread. Jobs and the configuration report need `platform:manage` while jobs are not tenant-scoped.
+
 A signed-in user calls the API with a session token (`wbs_…`) instead of an API key. API keys a user creates belong to that user: they stop working when the user is deactivated or deleted, and never have more scopes than the user's current role. Keys from configuration, such as `INIT_ADMIN_TOKEN`, have no owner.
 
 ## Security Boundary

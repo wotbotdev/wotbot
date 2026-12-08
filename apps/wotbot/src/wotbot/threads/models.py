@@ -6,11 +6,12 @@ from enum import StrEnum
 from typing import TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import Boolean, CheckConstraint, Index, String
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
 from wotbot.tenants.context import DEFAULT_TENANT_ID, current_tenant_id
+from wotbot.users.models import UserAccount  # noqa: F401  (FK target must be mapped)
 
 DEFAULT_THREAD_TITLE = "New Chat"
 
@@ -43,6 +44,13 @@ class Thread(Base):
     job_id: Mapped[str | None] = mapped_column(String)
     # Which API key owns this conversation. Set for external assistant and raw contexts.
     owner_api_key_id: Mapped[str | None] = mapped_column(String, index=True)
+    # The signed-in user whose chat this is; only they can see or continue it.
+    # NULL for chats started without sign-in (by the UI server itself).
+    owner_user_id: Mapped[str | None] = mapped_column(
+        String,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_threads_owner_user_id"),
+        index=True,
+    )
     # Tenant the conversation was started in. Only the chat history list
     # filters on it; agent API contexts are tied to their API key instead.
     tenant_id: Mapped[str] = mapped_column(

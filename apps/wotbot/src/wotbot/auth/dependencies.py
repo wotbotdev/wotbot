@@ -1,9 +1,11 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 
 from fastapi import Depends, HTTPException, Request, status
 
 from wotbot.auth.models import User
-from wotbot.auth.providers import get_current_user
+from wotbot.auth.providers import get_current_user, get_session_user_from_token
+from wotbot.users.store import SESSION_TOKEN_PREFIX
 from wotbot.tenants.binding import (
     TENANT_HEADER,
     bind_principal_tenant,
@@ -74,3 +76,49 @@ def require_service(allowed_services: list[str] | None = None):
         return user
 
     return _check
+
+
+async def authorize_ui_caller(request: Request, scope: str) -> User | None:
+    """Authorize a request to a route the UI server calls on someone's behalf.
+
+    A session token means a signed-in user: it needs ``scope`` and acts in its
+    tenant (platform admins may pick another, as with ``require_user``). The
+    user is returned. Anything else must pass the internal API key check, as
+    the UI server's own requests always did; then ``None`` is returned and the
+    UI's tenant choice (``X-WoTBot-Tenant``) is honored.
+
+    Call it directly in an async handler, or as an async dependency, so the
+    tenant binding holds for the whole request.
+    """
+    from wotbot.core.api_dependencies import verify_internal_api_key_in_tenant
+
+    header = request.headers.get("Authorization", "")
+    token = header[7:] if header.startswith("Bearer ") else ""
+    if not token.startswith(SESSION_TOKEN_PREFIX):
+        verify_internal_api_key_in_tenant(request)
+        return None
+
+    session_factory = getattr(request.app.state, "orm_session_factory", None)
+    user = await asyncio.to_thread(
+        get_session_user_from_token, token, session_factory=session_factory
+    )
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired")
+    if scope not in (user.scopes or []):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=f"Missing required scopes: {scope}"
+        )
+    bind_principal_tenant(user)
+    selected = request.headers.get(TENANT_HEADER, "").strip()
+    if selected:
+        await _bind_selected(user, selected)
+    return user
+
+
+def ui_caller(scope: str) -> Callable[[Request], Awaitable[User | None]]:
+    """``authorize_ui_caller`` for one scope; usable as an async FastAPI dependency."""
+
+    async def _authorize(request: Request) -> User | None:
+        return await authorize_ui_caller(request, scope)
+
+    return _authorize
