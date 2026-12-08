@@ -1,7 +1,7 @@
 """Scope the Thing catalog and discovery sources to tenants.
 
-Existing rows move to the ``default`` tenant, so a deployment without
-``TENANTS_ENABLED`` keeps seeing exactly the data it had before.
+Existing rows move to the ``default`` tenant, so a deployment with a single
+tenant keeps seeing exactly the data it had before.
 """
 
 import sqlalchemy as sa

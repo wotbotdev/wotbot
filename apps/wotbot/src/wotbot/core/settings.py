@@ -230,11 +230,6 @@ class Settings(BaseSettings):
     reasoning_effort_default: str = ""
     reasoning_effort_style: ReasoningEffortStyle = "openai"
 
-    # Tenants (logical multi-tenancy). When enabled, ORM reads, updates and
-    # deletes on tenant-scoped tables are limited to the tenant of the
-    # current request context. Off by default: no query is rewritten.
-    tenants_enabled: bool = False
-
     # Agent
     max_iterations: int = 20
     recursion_limit: int = 50

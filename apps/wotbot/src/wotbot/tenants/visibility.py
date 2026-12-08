@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from wotbot.tenants.binding import tenants_enabled
 from wotbot.tenants.context import all_tenants_active, current_tenant_id
 
 
@@ -23,7 +22,7 @@ def require_visible_thing(thing_id: str) -> None:
     The WoT runtime resolves Things across all tenants with its service
     token, so callers must check visibility before forwarding a Thing ID.
     """
-    if not tenants_enabled() or all_tenants_active():
+    if all_tenants_active():
         return
 
     from wotbot.catalog.models import Thing
@@ -39,7 +38,7 @@ def require_visible_thing(thing_id: str) -> None:
 
 def visible_thing_ids() -> list[str] | None:
     """Thing IDs of the active tenant, or None when nothing is restricted."""
-    if not tenants_enabled() or all_tenants_active():
+    if all_tenants_active():
         return None
 
     from wotbot.catalog.models import Thing

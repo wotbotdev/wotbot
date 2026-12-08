@@ -24,3 +24,16 @@ def _disable_auto_enrichment(monkeypatch):
     from wotbot.virtual_things import enrichment
 
     monkeypatch.setattr(enrichment, "_scheduler", _NoopEnrichmentScheduler())
+
+
+@pytest.fixture
+def no_tenant_guidance(monkeypatch):
+    """Run agent nodes without loading the tenant's guidance from Postgres.
+
+    Every user-facing model call reads the active tenant's ``prompt_extra``. Unit
+    tests of the graph have no database, so modules that run nodes opt in with
+    ``pytestmark = pytest.mark.usefixtures("no_tenant_guidance")``.
+    """
+    from wotbot.agent import nodes
+
+    monkeypatch.setattr(nodes, "tenant_guidance", lambda: "")

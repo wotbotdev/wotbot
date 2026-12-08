@@ -60,10 +60,9 @@ async def _fake_onboarding_document(self, source, candidate, *, runtime):
 
 class TenantOnboardingTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        names = ("REGISTRY_DATABASE_URL", "TENANTS_ENABLED")
+        names = ("REGISTRY_DATABASE_URL",)
         self._saved_env = {name: os.environ.get(name) for name in names}
         os.environ["REGISTRY_DATABASE_URL"] = os.environ["WOTBOT_TEST_DATABASE_URL"]
-        os.environ["TENANTS_ENABLED"] = "true"
         get_settings.cache_clear()
         _close_cached_handles()
         init_db()

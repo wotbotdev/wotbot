@@ -308,6 +308,17 @@ chat pane reaches a model with no image, even while live mode is running.
 
 `REASONING_EFFORT_STYLE` controls *how* the resolved level is sent, since not every backend speaks the OpenAI field the same way: `openai` (default) sends the level as the `reasoning_effort` request field. `qwen` instead sets Qwen's own `enable_thinking` chat-template flag via `extra_body` — vLLM is supposed to translate `reasoning_effort` into that automatically, but it's known to be unreliable for Qwen3.5 specifically ([vllm-project/vllm#35574](https://github.com/vllm-project/vllm/issues/35574)), so this talks to the model natively instead. The mapping lives in [`src/wotbot/core/reasoning_effort.py`](./src/wotbot/core/reasoning_effort.py). Qwen's switch is binary, not graduated: the literal level `"none"` means thinking off, every other configured level means on — so a Qwen deployment typically only needs `REASONING_EFFORT_LEVELS=none,think` (or similar) rather than the full OpenAI-style scale.
 
+## Tenants
+
+Several organizations can share one deployment, each in its own tenant. Tenancy is always on: a single-organization deployment simply has one tenant, `default`, which the migrations create and which cannot be deleted.
+
+- Every API key belongs to exactly one tenant. Requests made with it, including A2A and MCP agent runs, only see that tenant's Things, discovery sources, search results, chat threads and SPARQL results.
+- Internal services (WoT runtime, virtual servient) read every tenant's Things.
+- A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
+- Isolation is currently enforced in the application (a central ORM filter plus explicit checks), not yet by the database. Jobs, panels, virtual Thing definitions and per-Thing credentials are not tenant-scoped yet; the credential routes accept any Thing ID.
+
+Keys with the `tenants:manage` scope manage the registry at `/api/tenants`, issue keys for any tenant, and may pick the tenant of a single request with the `X-WoTBot-Tenant` header (the web UI does this).
+
 ## Security Boundary
 
 `wotbot` assumes an internal-service deployment model. Public traffic should terminate at `ui`, with `wotbot`, `code-executor`, `wot-runtime`, `virtual-servient`, `rdf-service`, Postgres, and Valkey kept off the public internet.

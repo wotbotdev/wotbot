@@ -41,7 +41,6 @@ from wotbot.core.reasoning_effort import reasoning_effort_kwargs
 from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle
 from wotbot.core.time import utc_now
 from wotbot.jobs.enums import JobOutputKind
-from wotbot.tenants.binding import tenants_enabled
 from wotbot.tenants.prompting import tenant_guidance
 
 logger = logging.getLogger(__name__)
@@ -415,8 +414,6 @@ def _merge_leading_system_messages(messages: list[BaseMessage]) -> list[BaseMess
 async def _with_tenant_guidance(messages: list[BaseMessage]) -> list[BaseMessage]:
     # Placed right after the static node prompt, which stays byte-identical
     # across tenants so provider prompt-prefix caching keeps working.
-    if not tenants_enabled():
-        return messages
     guidance = await asyncio.to_thread(tenant_guidance)
     if not guidance or not messages:
         return messages

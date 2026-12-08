@@ -52,7 +52,6 @@ pytestmark = pytest.mark.skipif(
 
 _SERVICE_TOKEN = "test-runtime-registry-token"
 _ENV = {
-    "TENANTS_ENABLED": "true",
     "WOT_RUNTIME_REGISTRY_TOKEN": _SERVICE_TOKEN,
 }
 

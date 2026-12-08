@@ -13,8 +13,7 @@ interface TenantItem {
   title: string;
 }
 
-// Lists tenants and the one this browser works in. `enabled` is false when
-// the backend runs without tenants (the route is not mounted there).
+// Lists tenants and the one this browser works in.
 export async function GET() {
   const current =
     (await cookies()).get(TENANT_COOKIE)?.value || DEFAULT_TENANT_ID;
@@ -22,9 +21,6 @@ export async function GET() {
   const res = await wotFetch('/tenants', {
     headers: { [TENANT_HEADER]: '' },
   });
-  if (res.status === 404) {
-    return NextResponse.json({ enabled: false, current, items: [] });
-  }
   const body = await res.json();
   if (!res.ok) {
     return NextResponse.json(body, { status: res.status });
@@ -32,7 +28,7 @@ export async function GET() {
   const items = ((body as { items?: TenantItem[] }).items ?? []).map(
     ({ id, title }) => ({ id, title }),
   );
-  return NextResponse.json({ enabled: true, current, items });
+  return NextResponse.json({ current, items });
 }
 
 // Selects the tenant for this browser; later requests forward it.

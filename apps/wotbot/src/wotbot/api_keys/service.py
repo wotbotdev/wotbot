@@ -7,7 +7,6 @@ from wotbot.api_keys.models import ApiKeyRecord
 from wotbot.api_keys.store import create_api_key, list_api_keys, revoke_api_key
 from wotbot.auth.models import User
 from wotbot.core.scopes import VALID_SCOPES
-from wotbot.tenants.binding import tenants_enabled
 from wotbot.tenants.context import DEFAULT_TENANT_ID
 from wotbot.tenants.models import Tenant
 
@@ -66,8 +65,6 @@ class ApiKeyManagementService:
         own = user.tenant_id or DEFAULT_TENANT_ID
         if requested is None or requested == own:
             return own
-        if not tenants_enabled():
-            raise HTTPException(status_code=422, detail="Tenants are not enabled")
         if user.scopes is not None and "tenants:manage" not in user.scopes:
             raise HTTPException(
                 status_code=403,

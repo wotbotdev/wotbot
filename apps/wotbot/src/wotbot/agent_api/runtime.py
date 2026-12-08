@@ -32,7 +32,7 @@ from wotbot.core.agent_runs import (
     stream_run_events,
 )
 from wotbot.core.time import utc_now
-from wotbot.tenants.binding import bind_principal_tenant, tenants_enabled
+from wotbot.tenants.binding import bind_principal_tenant
 from wotbot.threads import sync_thread_after_run
 
 logger = logging.getLogger(__name__)
@@ -246,8 +246,6 @@ class AgentRuntime:
         ``_run`` always executes in its own task, so the binding cannot leak into
         other runs; graph nodes and tool threads inherit it.
         """
-        if not tenants_enabled():
-            return
         principal = await asyncio.to_thread(
             get_agent_principal, owner, session_factory=self.store.session_factory
         )

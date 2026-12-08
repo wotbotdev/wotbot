@@ -44,11 +44,10 @@ def get_sqlalchemy_engine() -> Engine:
 
 @lru_cache
 def get_session_factory() -> sessionmaker[Session]:
-    factory = sessionmaker(bind=get_sqlalchemy_engine(), expire_on_commit=False)
-    if get_settings().tenants_enabled:
-        from wotbot.tenants import install_tenant_filter
+    from wotbot.tenants import install_tenant_filter
 
-        install_tenant_filter(factory)
+    factory = sessionmaker(bind=get_sqlalchemy_engine(), expire_on_commit=False)
+    install_tenant_filter(factory)
     return factory
 
 

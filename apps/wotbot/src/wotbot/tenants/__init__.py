@@ -1,7 +1,9 @@
-"""Logical tenants: several isolated use cases in one WoTBot deployment.
+"""Logical tenants: several isolated organizations in one WoTBot deployment.
 
-Disabled unless ``TENANTS_ENABLED=true``. See ``context`` for how the active
-tenant is tracked and ``orm`` for the central query filter.
+Always active. A single-organization deployment simply has one tenant,
+``default``, which the migrations create and which cannot be deleted. See
+``context`` for how the active tenant is tracked and ``orm`` for the central
+query filter.
 """
 
 from wotbot.tenants.context import (

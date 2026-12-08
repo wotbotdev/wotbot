@@ -12,15 +12,14 @@ import {
 } from '@/components/ui/select';
 
 interface TenantList {
-  enabled: boolean;
   current: string;
   items: { id: string; title: string }[];
 }
 
 /**
  * Picks the tenant (use case) the UI works in. Catalog pages, chats and
- * the agent then only see that tenant. Hidden when the backend has no
- * tenants or only the default one.
+ * the agent then only see that tenant. Hidden while only the default
+ * tenant exists, or when the backend refuses to list tenants.
  */
 export function TenantSwitcher() {
   const [list, setList] = useState<TenantList | null>(null);
@@ -33,7 +32,7 @@ export function TenantSwitcher() {
       .catch(() => setList(null));
   }, []);
 
-  if (!list?.enabled || list.items.length < 2) {
+  if (!list || list.items.length < 2) {
     return null;
   }
 

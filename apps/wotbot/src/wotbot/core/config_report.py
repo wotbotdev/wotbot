@@ -94,11 +94,6 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
         ),
     ),
     SectionSpec(
-        key="tenants",
-        title="Tenants",
-        fields=(FieldSpec("tenants_enabled"),),
-    ),
-    SectionSpec(
         key="agent",
         title="Agent runtime",
         fields=(

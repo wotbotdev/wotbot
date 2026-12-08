@@ -10,7 +10,6 @@ from wotbot.tenants.binding import (
     bind_selected_tenant,
     may_select_tenant,
     tenant_exists,
-    tenants_enabled,
 )
 from wotbot.tenants.context import InvalidTenantIdError
 
@@ -28,7 +27,7 @@ async def require_user(
         )
     bind_principal_tenant(current_user)
     selected = request.headers.get(TENANT_HEADER, "").strip()
-    if selected and tenants_enabled():
+    if selected:
         await _bind_selected(current_user, selected)
     return current_user
 

@@ -1,4 +1,4 @@
-"""Admin API for the tenant registry. Mounted only with TENANTS_ENABLED."""
+"""Admin API for the tenant registry."""
 
 from __future__ import annotations
 

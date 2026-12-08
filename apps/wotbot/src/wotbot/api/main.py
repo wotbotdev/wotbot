@@ -36,6 +36,7 @@ from wotbot.jobs.service import JobService
 from wotbot.media.routes import create_media_router
 from wotbot.panels.router import router as panels_router
 from wotbot.search.router import router as search_router
+from wotbot.tenants.router import router as tenants_router
 from wotbot.threads.routes import create_threads_router
 from wotbot.threads.runs import RunRegistry
 from wotbot.virtual_things.routes import router as virtual_things_router
@@ -207,10 +208,7 @@ app.include_router(wot_runtime_router)
 app.include_router(discovery_router)
 app.include_router(panels_router)
 app.include_router(virtual_things_router)
-if get_registry_settings().tenants_enabled:
-    from wotbot.tenants.router import router as tenants_router
-
-    app.include_router(tenants_router)
+app.include_router(tenants_router)
 
 
 def _current_settings() -> AgentSettings | None:

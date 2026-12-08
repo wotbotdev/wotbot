@@ -232,38 +232,28 @@ def test_bindings_stay_inside_their_task() -> None:
 
 
 @pytest.mark.parametrize(
-    ("enabled", "auth_type", "tenant_id", "expected"),
+    ("auth_type", "tenant_id", "expected"),
     [
-        ("true", "api_key", "alpha", ("alpha", False)),
-        ("true", "api_key", None, (DEFAULT_TENANT_ID, False)),
-        ("true", "service", None, (DEFAULT_TENANT_ID, True)),
-        ("false", "api_key", "alpha", (DEFAULT_TENANT_ID, False)),
-        ("false", "service", None, (DEFAULT_TENANT_ID, False)),
+        ("api_key", "alpha", ("alpha", False)),
+        ("api_key", None, (DEFAULT_TENANT_ID, False)),
+        ("service", None, (DEFAULT_TENANT_ID, True)),
     ],
 )
-def test_principal_binding_follows_key_and_flag(
-    monkeypatch: pytest.MonkeyPatch,
-    enabled: str,
+def test_principal_binding_follows_key(
     auth_type: str,
     tenant_id: str | None,
     expected: tuple[str, bool],
 ) -> None:
     from wotbot.auth.models import User
-    from wotbot.core.config import get_settings
     from wotbot.tenants.binding import bind_principal_tenant
 
-    monkeypatch.setenv("TENANTS_ENABLED", enabled)
-    get_settings.cache_clear()
     user = User(user_id="u", auth_type=auth_type, tenant_id=tenant_id)
 
     async def bound() -> tuple[str, bool]:
         bind_principal_tenant(user)
         return current_tenant_id(), all_tenants_active()
 
-    try:
-        assert asyncio.run(bound()) == expected
-    finally:
-        get_settings.cache_clear()
+    assert asyncio.run(bound()) == expected
 
 
 def test_tables_without_the_mixin_are_not_filtered(factory: sessionmaker[Session]) -> None:
@@ -290,19 +280,15 @@ def test_installing_twice_registers_one_listener() -> None:
         assert _texts(factory) == ["a1"]
 
 
-@pytest.mark.parametrize(("enabled", "expected"), [("true", True), ("false", False)])
-def test_session_factory_installs_filter_only_when_enabled(
-    monkeypatch: pytest.MonkeyPatch, enabled: str, expected: bool
-) -> None:
+def test_session_factory_always_installs_filter() -> None:
     from wotbot.core.config import get_settings
     from wotbot.core.database import get_session_factory, get_sqlalchemy_engine
 
-    monkeypatch.setenv("TENANTS_ENABLED", enabled)
     get_settings.cache_clear()
     get_session_factory.cache_clear()
     get_sqlalchemy_engine.cache_clear()
     try:
-        assert tenant_filter_installed(get_session_factory()) is expected
+        assert tenant_filter_installed(get_session_factory()) is True
     finally:
         get_settings.cache_clear()
         get_session_factory.cache_clear()
@@ -403,53 +389,36 @@ _GUIDANCE = "## Use-case guidance: Energie\nNenne Verbräuche in kWh."
 
 
 @pytest.fixture
-def guidance_enabled(monkeypatch: pytest.MonkeyPatch):
-    from wotbot.core.config import get_settings
+def prompting_module():
     from wotbot.tenants import prompting
 
-    monkeypatch.setenv("TENANTS_ENABLED", "true")
-    get_settings.cache_clear()
     prompting.invalidate_tenant_guidance()
     yield prompting
     prompting.invalidate_tenant_guidance()
-    get_settings.cache_clear()
 
 
-def test_guidance_is_cached_until_invalidated(guidance_enabled, monkeypatch) -> None:
+def test_guidance_is_cached_until_invalidated(prompting_module, monkeypatch) -> None:
     loads: list[str] = []
 
     def load(tenant_id: str) -> tuple[str, str]:
         loads.append(tenant_id)
         return "Energie", "  Nenne Verbräuche in kWh.  "
 
-    monkeypatch.setattr(guidance_enabled, "_load", load)
+    monkeypatch.setattr(prompting_module, "_load", load)
     with tenant_scope("energie"):
-        first = guidance_enabled.tenant_guidance()
-        second = guidance_enabled.tenant_guidance()
-        guidance_enabled.invalidate_tenant_guidance("energie")
-        guidance_enabled.tenant_guidance()
+        first = prompting_module.tenant_guidance()
+        second = prompting_module.tenant_guidance()
+        prompting_module.invalidate_tenant_guidance("energie")
+        prompting_module.tenant_guidance()
 
     assert first == second == _GUIDANCE
     assert loads == ["energie", "energie"]
 
 
-def test_blank_guidance_adds_nothing(guidance_enabled, monkeypatch) -> None:
-    monkeypatch.setattr(guidance_enabled, "_load", lambda tenant_id: ("Energie", "   "))
+def test_blank_guidance_adds_nothing(prompting_module, monkeypatch) -> None:
+    monkeypatch.setattr(prompting_module, "_load", lambda tenant_id: ("Energie", "   "))
     with tenant_scope("energie"):
-        assert guidance_enabled.tenant_guidance() == ""
-
-
-def test_disabled_tenants_never_load_guidance(monkeypatch) -> None:
-    from wotbot.core.config import get_settings
-    from wotbot.tenants import prompting
-
-    monkeypatch.setenv("TENANTS_ENABLED", "false")
-    get_settings.cache_clear()
-    monkeypatch.setattr(prompting, "_load", lambda tenant_id: pytest.fail("loaded"))
-    try:
-        assert prompting.tenant_guidance() == ""
-    finally:
-        get_settings.cache_clear()
+        assert prompting_module.tenant_guidance() == ""
 
 
 class _RecordingLLM:
@@ -483,7 +452,7 @@ def _send_through_node(monkeypatch, guidance: str, config=None) -> list:
 
 @pytest.mark.parametrize("guidance", [_GUIDANCE, ""])
 def test_agent_nodes_append_guidance_to_the_static_prompt(
-    guidance_enabled, monkeypatch, guidance: str
+    prompting_module, monkeypatch, guidance: str
 ) -> None:
     sent = _send_through_node(monkeypatch, guidance)
 
@@ -495,7 +464,7 @@ def test_agent_nodes_append_guidance_to_the_static_prompt(
 
 
 def test_external_agent_requests_send_exactly_one_leading_system_message(
-    guidance_enabled, monkeypatch
+    prompting_module, monkeypatch
 ) -> None:
     # Qwen-style chat templates reject a system message that is not the first.
     from langchain_core.messages import SystemMessage

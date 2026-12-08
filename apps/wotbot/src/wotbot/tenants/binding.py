@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from wotbot.core.config import get_settings
 from wotbot.tenants.context import (
     DEFAULT_TENANT_ID,
     bind_all_tenants,
@@ -17,19 +16,12 @@ class Principal(Protocol):
     tenant_id: str | None
 
 
-def tenants_enabled() -> bool:
-    return get_settings().tenants_enabled
-
-
 def bind_principal_tenant(principal: Principal) -> None:
     """Make the principal's tenant the active one for the current task.
 
     API keys carry exactly one tenant. Internal services (WoT runtime,
-    virtual servient) read across all tenants. Does nothing while
-    ``TENANTS_ENABLED`` is off.
+    virtual servient) read across all tenants.
     """
-    if not tenants_enabled():
-        return
     if principal.auth_type == "service":
         bind_all_tenants()
         return
@@ -57,5 +49,4 @@ def tenant_exists(tenant_id: str) -> bool:
 
 def bind_selected_tenant(tenant_id: str) -> None:
     """Bind a tenant a trusted caller selected for this request."""
-    if tenants_enabled():
-        bind_tenant(tenant_id)
+    bind_tenant(tenant_id)

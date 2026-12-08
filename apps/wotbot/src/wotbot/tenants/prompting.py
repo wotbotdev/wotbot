@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import time
 
-from wotbot.tenants.binding import tenants_enabled
 from wotbot.tenants.context import current_tenant_id
 
 CACHE_TTL_SECONDS = 30.0
@@ -32,8 +31,6 @@ def _load(tenant_id: str) -> tuple[str, str]:
 
 def tenant_guidance() -> str:
     """The active tenant's agent guidance as a prompt section, or ""."""
-    if not tenants_enabled():
-        return ""
     tenant_id = current_tenant_id()
     now = time.monotonic()
     cached = _cache.get(tenant_id)

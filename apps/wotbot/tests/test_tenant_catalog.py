@@ -83,11 +83,8 @@ def _source() -> SourceRecord:
 
 class TenantCatalogTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        self._saved_env = {
-            name: os.environ.get(name) for name in ("REGISTRY_DATABASE_URL", "TENANTS_ENABLED")
-        }
+        self._saved_env = {"REGISTRY_DATABASE_URL": os.environ.get("REGISTRY_DATABASE_URL")}
         os.environ["REGISTRY_DATABASE_URL"] = os.environ["WOTBOT_TEST_DATABASE_URL"]
-        os.environ["TENANTS_ENABLED"] = "true"
         get_settings.cache_clear()
         _close_cached_handles()
         init_db()

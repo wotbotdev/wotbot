@@ -73,10 +73,9 @@ def _td(thing_id: str) -> dict:
 
 class TenantSearchTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        names = ("REGISTRY_DATABASE_URL", "TENANTS_ENABLED")
+        names = ("REGISTRY_DATABASE_URL",)
         self._saved_env = {name: os.environ.get(name) for name in names}
         os.environ["REGISTRY_DATABASE_URL"] = os.environ["WOTBOT_TEST_DATABASE_URL"]
-        os.environ["TENANTS_ENABLED"] = "true"
         get_settings.cache_clear()
         _close_cached_handles()
         init_db()
@@ -215,12 +214,3 @@ class TenantSearchTestCase(unittest.TestCase):
         client._request = capture  # type: ignore[method-assign]
         self._in("beta", lambda: client.query(query="SELECT * WHERE { ?s ?p ?o }", limit=5))
         self.assertEqual(sent[0]["thing_ids"], ["urn:test:beta-lamp"])
-
-    def test_sparql_stays_unrestricted_while_tenants_are_disabled(self) -> None:
-        from wotbot.tenants.visibility import visible_thing_ids
-
-        self._create_things("alpha")
-        os.environ["TENANTS_ENABLED"] = "false"
-        get_settings.cache_clear()
-        with tenant_scope("alpha"):
-            self.assertIsNone(visible_thing_ids())
