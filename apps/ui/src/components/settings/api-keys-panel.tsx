@@ -28,6 +28,7 @@ import { Separator } from '@/components/ui/separator';
 
 const DEFAULT_SCOPES = [
   'things:read',
+  'things:operate',
   'things:write',
   'things:delete',
   'search:read',

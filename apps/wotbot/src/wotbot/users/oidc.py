@@ -50,6 +50,8 @@ class InvalidIdTokenError(OidcError):
 
 @dataclass(frozen=True)
 class Provider:
+    # As the discovery document spells it: ID tokens carry exactly this.
+    issuer: str
     authorization_endpoint: str
     token_endpoint: str
     jwks_uri: str
@@ -108,6 +110,7 @@ class OidcClient:
             raise OidcError("The provider's discovery document names a different issuer")
         try:
             provider = Provider(
+                issuer=str(document["issuer"]),
                 authorization_endpoint=document["authorization_endpoint"],
                 token_endpoint=document["token_endpoint"],
                 jwks_uri=document["jwks_uri"],
@@ -201,7 +204,8 @@ class OidcClient:
                 key=key,
                 algorithms=[header["alg"]],
                 audience=self.client_id,
-                issuer=self.issuer,
+                # Exact, as the provider names it (some end in "/").
+                issuer=self.provider().issuer,
                 leeway=_CLOCK_SKEW_SECONDS,
                 options={"require": ["iss", "sub", "aud", "exp", "iat"]},
             )

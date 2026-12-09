@@ -24,7 +24,13 @@ def get_db_session(request: Request) -> Iterator[Session]:
 
 def verify_internal_api_key(request: Request) -> None:
     settings = getattr(request.app.state, "settings", None)
-    if settings is None or not settings.internal_api_key:
+    if settings is None:
+        return
+    if not settings.internal_api_key:
+        # Without sign-in the UI acts for everyone and the key is optional.
+        # With sign-in, a request without a session must not act for the operator.
+        if getattr(settings, "sign_in_enabled", False):
+            raise HTTPException(status_code=401, detail="Authentication required")
         return
 
     expected = f"Bearer {settings.internal_api_key}"

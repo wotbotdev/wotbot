@@ -1,34 +1,22 @@
-import {
-  backendUnavailableResponse,
-  getCodeExecutorUrl,
-} from '@/lib/backend-env';
+import { fetchWotbot } from '@/lib/wotbot-backend';
 import { PANEL_CSP } from '@/lib/panel-csp';
 
+/**
+ * Artifacts of code the agent ran, fetched through WoTBot: the UI stays off
+ * the code executor's network, which executed code can reach.
+ */
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(id) || id.includes('..')) {
     return new Response('Invalid artifact id', { status: 400 });
   }
-  const executorUrl = getCodeExecutorUrl();
-  const internalApiKey = process.env.INTERNAL_API_KEY || '';
 
-  let res: Response;
-  try {
-    res = await fetch(`${executorUrl}/artifacts/${encodeURIComponent(id)}`, {
-      cache: 'no-store',
-      signal: _req.signal,
-      headers: {
-        ...(internalApiKey
-          ? { Authorization: `Bearer ${internalApiKey}` }
-          : {}),
-      },
-    });
-  } catch (error) {
-    return backendUnavailableResponse('Code executor', executorUrl, error);
-  }
+  const res = await fetchWotbot(`/api/artifacts/${encodeURIComponent(id)}`, {
+    signal: req.signal,
+  });
   if (!res.ok) {
     await res.body?.cancel();
     return new Response('Artifact not found or expired', {

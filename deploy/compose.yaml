@@ -178,17 +178,18 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: "http://localhost:8123"
       WOTBOT_URL: "http://wotbot:8123"
-      CODE_EXECUTOR_URL: "http://code-executor:8888"
       JOB_RUNNER_URL: "http://wotbot:8123"
       WOT_API_URL: "http://wotbot:8123/api"
       HOSTNAME: "0.0.0.0"
     depends_on:
       wotbot:
         condition: service_started
+    # Not on the sandbox network: executed code can reach everything there,
+    # and the UI forwards requests with its own credentials. It reaches the
+    # code executor's artifacts and sessions through wotbot.
     networks:
       - frontend-internal
       - backend-isolated
-      - sandbox
     restart: unless-stopped
 
   panel-validator:
@@ -357,7 +358,9 @@ networks:
   frontend-internal:
   backend-isolated:
     internal: true
-  # The code executor and the services that call it.
+  # The code executor and the services it calls back or that call it. Executed
+  # code can reach every service on it, so nothing here may forward requests
+  # with credentials of its own.
   sandbox:
     internal: true
   egress-api:

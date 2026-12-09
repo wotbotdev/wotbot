@@ -1258,6 +1258,12 @@ class _FakeServiceRepo:
     async def get_job_by_thread_id_any(self, job_thread_id: str) -> Job:
         return await self.get_job_by_thread_id(job_thread_id)
 
+    async def list_jobs_everywhere(self) -> list[Job]:
+        return self.jobs
+
+    async def get_job_tenant(self, job_id: str) -> str | None:
+        return "default"
+
     async def list_jobs(self, created_from_thread_id: str | None = None) -> list[Job]:
         if created_from_thread_id is None:
             return self.jobs
@@ -2392,6 +2398,9 @@ class _FakeEventRepo:
 
     async def list_enabled_event_jobs(self) -> list[Job]:
         return [job for job in self.jobs if job.enabled]
+
+    async def get_job_tenant(self, job_id: str) -> str | None:
+        return "default"
 
     async def set_subscription_id(self, job_id: str, subscription_id: str | None) -> None:
         self.subscription_updates.append((job_id, subscription_id))

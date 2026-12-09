@@ -87,7 +87,12 @@ test('artifact proxy streams original bytes and preserves attachment headers', a
   t.mock.method(upstream, 'arrayBuffer', () => {
     throw new Error('must stream');
   });
-  const fetch = t.mock.method(globalThis, 'fetch', async () => upstream);
+  // The proxy asks WoTBot whether sign-in is on, then for the artifact.
+  const fetch = t.mock.method(globalThis, 'fetch', async (input: unknown) =>
+    String(input).endsWith('/api/auth/config')
+      ? Response.json({ login: 'none' })
+      : upstream,
+  );
   const response = await GET(
     new Request('http://ui.test/api/artifacts/file-first.csv'),
     { params: Promise.resolve({ id: file.id }) },
@@ -100,7 +105,14 @@ test('artifact proxy streams original bytes and preserves attachment headers', a
   assert.equal(response.headers.get('x-artifact-expires-at'), file.expires_at);
   assert.match(response.headers.get('cache-control') ?? '', /no-store/);
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
-  assert.equal(fetch.mock.callCount(), 1);
+  const artifactCalls = fetch.mock.calls.map((call) =>
+    String(call.arguments[0]),
+  );
+  // Through WoTBot, never the code executor.
+  assert.deepEqual(
+    artifactCalls.filter((url) => !url.endsWith('/api/auth/config')),
+    ['http://wotbot:8123/api/artifacts/' + encodeURIComponent(file.id)],
+  );
 });
 
 test('artifact proxy rejects traversal before fetching and explains expired files', async (t) => {

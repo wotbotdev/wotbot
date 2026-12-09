@@ -85,31 +85,26 @@ export async function deleteRemoteResource(
 
 export interface ChatCleanupOptions {
   wotbotUrl?: string;
-  executorUrl?: string;
   fetchImpl?: typeof fetch;
-  /** The UI server's key; the code executor always gets it. */
+  /** The UI server's key; the default credential for the WoTBot call. */
   internalApiKey?: string;
   /** Headers for the WoTBot thread call; default: the internal API key. */
   wotbotHeaders?: Record<string, string>;
-  /**
-   * Clear the code executor session only after the thread itself was deleted.
-   * With sign-in on, the thread call is the user's and fails (404) for chats
-   * that are not theirs, while the executor trusts the server's key.
-   */
-  ownChatsOnly?: boolean;
 }
 
+/**
+ * Delete a chat. WoTBot ends the chat's code session along with the thread,
+ * so the UI never talks to the code executor (whose network executed code
+ * can reach).
+ */
 export async function cleanupChatResources({
   chatId,
   wotbotUrl,
-  executorUrl,
   fetchImpl = fetch,
   internalApiKey,
   wotbotHeaders,
-  ownChatsOnly = false,
 }: ChatCleanupOptions & { chatId: string }) {
   const failures: Array<string | null> = [];
-  let threadDeleted = false;
 
   if (wotbotUrl) {
     const status = await sendDelete(
@@ -117,19 +112,7 @@ export async function cleanupChatResources({
       wotbotHeaders ?? buildInternalHeaders(internalApiKey),
       fetchImpl,
     );
-    threadDeleted = status !== null && status >= 200 && status < 300;
     failures.push(cleanupFailure(status, 'WoTBot thread'));
-  }
-
-  if (executorUrl && (threadDeleted || !ownChatsOnly)) {
-    failures.push(
-      await deleteRemoteResource(
-        `${executorUrl}/sessions/${encodeURIComponent(chatId)}`,
-        buildInternalHeaders(internalApiKey),
-        'Code executor session',
-        fetchImpl,
-      ),
-    );
   }
 
   return failures.filter((value): value is string => Boolean(value));

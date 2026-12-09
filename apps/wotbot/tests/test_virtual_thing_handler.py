@@ -181,7 +181,9 @@ class VirtualThingExecutionStatusTestCase(unittest.IsolatedAsyncioTestCase):
                 binding, input_value=None, state={}
             )
         self.assertEqual(seen, [("alpha", False, VIRTUAL_THING_ACTOR)])
-        self.assertEqual(VIRTUAL_THING_ACTOR.scopes, {"things:read", "things:write"})
+        self.assertEqual(
+            VIRTUAL_THING_ACTOR.scopes, {"things:read", "things:operate", "things:write"}
+        )
 
     async def test_uncertain_execution_preserves_recovery_guidance(self) -> None:
         executor = AsyncMock()

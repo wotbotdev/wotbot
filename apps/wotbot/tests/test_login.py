@@ -211,6 +211,21 @@ class LoginTestCase(unittest.TestCase):
         taken = self._sign_in(sub="eve", email="mia@example.org", email_verified=True)
         self.assertEqual(taken.status_code, 403)
 
+    def test_providers_without_email_verified_can_be_trusted_explicitly(self) -> None:
+        # Microsoft Entra ID sends an email but never email_verified.
+        self._invite("alpha", "mia@example.org")
+        refused = self._sign_in(sub="mia", email="mia@example.org")
+        self.assertEqual(refused.status_code, 403)
+
+        os.environ["OIDC_TRUST_EMAIL"] = "true"
+        get_settings.cache_clear()
+        try:
+            me = self._me(self._sign_in(sub="mia", email="mia@example.org"))
+        finally:
+            os.environ.pop("OIDC_TRUST_EMAIL", None)
+            get_settings.cache_clear()
+        self.assertEqual((me["email"], me["tenant_id"]), ("mia@example.org", "alpha"))
+
     def test_platform_admins_come_from_configuration(self) -> None:
         me = self._me(self._sign_in(sub="root", email="root@example.org", email_verified=True))
         self.assertEqual((me["tenant_id"], me["role"]), ("default", "platform_admin"))

@@ -268,6 +268,10 @@ class Settings(BaseSettings):
     # requests to URLs under OIDC_ISSUER go here instead; tokens must still
     # name OIDC_ISSUER.
     oidc_internal_issuer_url: str = ""
+    # Count the provider's email claim as verified without email_verified
+    # (Microsoft Entra ID never sends it). Only for providers whose directory
+    # controls its users' addresses.
+    oidc_trust_email: bool = False
     # Comma-separated emails that sign in as platform admins.
     platform_admin_emails: str = ""
     session_ttl_hours: int = Field(default=12, ge=1, le=720)
@@ -443,6 +447,18 @@ class Settings(BaseSettings):
                 "WoT runtime integration requires shared auth token(s). "
                 f"Missing required setting(s): {missing_values}."
             )
+        if self.sign_in_enabled and not self.internal_api_key:
+            # Requests without a session pass the internal key check; with no
+            # key they would act for the operator.
+            raise RuntimeError(
+                "Sign-in (OIDC_ISSUER) requires INTERNAL_API_KEY, the secret the UI "
+                "server uses for its own requests."
+            )
+
+    @property
+    def sign_in_enabled(self) -> bool:
+        """Whether people sign in (OIDC); otherwise the UI acts for everyone."""
+        return bool(self.oidc_issuer and self.oidc_client_id)
 
     @property
     def llm(self) -> LlmSettings:

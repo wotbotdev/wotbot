@@ -17,9 +17,10 @@ def build_change_event(event_type: str, record: ThingRecord) -> dict[str, object
     }
 
 
-def build_remove_event(thing_id: str) -> dict[str, str]:
+def build_remove_event(thing_id: str, tenant_id: str | None = None) -> dict[str, str]:
+    """``tenant_id`` is the removed Thing's tenant (by default the current one)."""
     return {
         "eventType": "remove",
         "id": thing_id,
-        TENANT_EVENT_KEY: current_tenant_id(),
+        TENANT_EVENT_KEY: tenant_id or current_tenant_id(),
     }

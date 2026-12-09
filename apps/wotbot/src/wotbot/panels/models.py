@@ -30,6 +30,7 @@ class Panel(TenantScoped, Base):
     """
 
     __tablename__ = "panels"
+    __table_args__ = (Index("idx_panels_owner_user", "owner_user_id"),)
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     title: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -41,6 +42,10 @@ class Panel(TenantScoped, Base):
     )
     data: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict)
     source_thread_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Who made the panel (see panels/access.py). Plain IDs like a job's owner:
+    # when the user or key is gone, the panel stays for admins.
+    owner_user_id: Mapped[str | None] = mapped_column(Text)
+    owner_api_key_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

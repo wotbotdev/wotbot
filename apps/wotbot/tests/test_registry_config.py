@@ -132,3 +132,38 @@ def test_openai_temperature_is_configurable(monkeypatch):
     assert settings.OPENAI_TEMPERATURE == 0
 
     get_settings.cache_clear()
+
+
+def test_sign_in_requires_the_internal_api_key(monkeypatch):
+    # Without it, requests that carry no session would act for the operator.
+    for name in ("INTERNAL_API_KEY", "OIDC_ISSUER", "OIDC_CLIENT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    tokens = {"wot_runtime_registry_token": "rt", "wot_runtime_api_token": "api"}
+    signed_in = {"oidc_issuer": "https://id.example.org", "oidc_client_id": "wotbot-ui"}
+
+    Settings(_env_file=None, **tokens).validate_runtime_security_settings()
+    Settings(
+        _env_file=None, internal_api_key="k", **tokens, **signed_in
+    ).validate_runtime_security_settings()
+    with pytest.raises(RuntimeError, match="INTERNAL_API_KEY"):
+        Settings(_env_file=None, **tokens, **signed_in).validate_runtime_security_settings()
+
+
+def test_with_sign_in_a_missing_internal_key_refuses_requests_without_a_session():
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from wotbot.core.api_dependencies import verify_internal_api_key
+
+    def request_with(settings: Settings) -> Request:
+        app = type("App", (), {"state": type("State", (), {"settings": settings})()})()
+        return Request({"type": "http", "headers": [], "app": app})
+
+    tokens = {"wot_runtime_registry_token": "rt", "wot_runtime_api_token": "api"}
+    verify_internal_api_key(request_with(Settings(_env_file=None, **tokens)))
+    signed_in = Settings(
+        _env_file=None, oidc_issuer="https://id.example.org", oidc_client_id="ui", **tokens
+    )
+    with pytest.raises(HTTPException) as refused:
+        verify_internal_api_key(request_with(signed_in))
+    assert refused.value.status_code == 401

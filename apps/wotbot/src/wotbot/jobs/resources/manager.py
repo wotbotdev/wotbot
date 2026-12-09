@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 
+from wotbot.auth.actor import OPERATOR, actor_scope
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.jobs.records import VirtualRecordStore
 from wotbot.jobs.resources.constants import (
@@ -25,6 +26,7 @@ from wotbot.jobs.schemas import (
 )
 from wotbot.jobs.stores import JobStore, utc_now
 from wotbot.jobs.subscriptions import subscription_id_from_response
+from wotbot.tenants.context import tenant_scope
 from wotbot.virtual_things.enrichment import get_enrichment_scheduler
 
 logger = logging.getLogger(__name__)
@@ -85,49 +87,59 @@ class JobResourceManager:
         await self.sync_record_things()
 
     async def sync_record_things(self) -> int:
-        jobs = await self._repo.list_jobs()
+        # Worker startup maintenance covers every tenant; each record Thing is
+        # repaired in its job's tenant.
+        jobs = await self._repo.list_jobs_everywhere()
         repaired = 0
         for job in jobs:
             if not isinstance(job.output, StructuredRecordOutput):
                 continue
-            if not job.output.virtual_thing_id:
-                logger.warning(
-                    "Structured record job %s has no virtual Thing id during sync.",
-                    job.id,
-                )
+            tenant_id = await self._repo.get_job_tenant(job.id)
+            if tenant_id is None:
                 continue
-            exists = await asyncio.to_thread(
-                self._record_store.thing_exists,
-                job.output.virtual_thing_id,
-            )
-            if exists:
-                await mark_resource_health(
-                    self._repo,
-                    job.id,
-                    RESOURCE_VIRTUAL_RECORD_THING,
-                    "healthy",
-                )
-                continue
-            try:
-                await self._create_or_update_record_thing(job, _request=None)
-                repaired += 1
-            except Exception as exc:
-                await mark_resource_health(
-                    self._repo,
-                    job.id,
-                    RESOURCE_VIRTUAL_RECORD_THING,
-                    "degraded",
-                    str(exc),
-                )
-                logger.error(
-                    "Failed to repair structured record Thing for job %s: %s",
-                    job.id,
-                    exc,
-                )
-
+            with tenant_scope(tenant_id), actor_scope(OPERATOR):
+                repaired += await self._repair_record_thing(job)
         if repaired:
             logger.info("Repaired %d structured record Thing(s).", repaired)
         return repaired
+
+    async def _repair_record_thing(self, job: Job) -> int:
+        assert isinstance(job.output, StructuredRecordOutput)
+        if not job.output.virtual_thing_id:
+            logger.warning(
+                "Structured record job %s has no virtual Thing id during sync.",
+                job.id,
+            )
+            return 0
+        exists = await asyncio.to_thread(
+            self._record_store.thing_exists,
+            job.output.virtual_thing_id,
+        )
+        if exists:
+            await mark_resource_health(
+                self._repo,
+                job.id,
+                RESOURCE_VIRTUAL_RECORD_THING,
+                "healthy",
+            )
+            return 0
+        try:
+            await self._create_or_update_record_thing(job, _request=None)
+            return 1
+        except Exception as exc:
+            await mark_resource_health(
+                self._repo,
+                job.id,
+                RESOURCE_VIRTUAL_RECORD_THING,
+                "degraded",
+                str(exc),
+            )
+            logger.error(
+                "Failed to repair structured record Thing for job %s: %s",
+                job.id,
+                exc,
+            )
+            return 0
 
     async def sync_event_subscriptions(self) -> int:
         return await self._event_subscriptions.sync()

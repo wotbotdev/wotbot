@@ -65,6 +65,7 @@ def test_key_scope_catalog_lists_external_registry_scopes(authenticated_headers)
         "items": [
             "agent:invoke",
             "things:read",
+            "things:operate",
             "things:write",
             "things:delete",
             "search:read",

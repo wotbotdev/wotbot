@@ -93,11 +93,12 @@ def test_a_refused_call_does_nothing_and_says_why() -> None:
     call = _call("wot_invoke_action", {"thing_id": "urn:lamp", "action_name": "toggle"})
 
     with patch.object(wot_registry, "_runtime_client", return_value=runtime):
-        with actor_scope(Actor(scopes=frozenset({"agent:invoke"}))):
+        # Reading Things is not enough to operate them.
+        with actor_scope(Actor(scopes=frozenset({"agent:invoke", "things:read"}))):
             refused = asyncio.run(wot_registry.wot_invoke_action.ainvoke(call))
         runtime.invoke_action.assert_not_called()
         assert refused.status == "error"
-        assert "things:read" in refused.content
+        assert "things:operate" in refused.content
 
         with actor_scope(ADMIN):
             asyncio.run(wot_registry.wot_invoke_action.ainvoke(call))
@@ -237,3 +238,8 @@ def test_voice_sessions_act_for_the_thread_owner() -> None:
     unowned = SimpleNamespace(tenant_id="default", owner_user_id=None)
     with patch.object(worker, "get_thread_access", return_value=unowned):
         assert worker._thread_binding("t-2") == ("default", OPERATOR)
+
+    # A thread that is gone acts for nobody once people sign in.
+    with patch.object(worker, "get_thread_access", return_value=None):
+        assert worker._thread_binding("t-3", sign_in_enabled=True) == ("default", None)
+        assert worker._thread_binding("t-3") == ("default", OPERATOR)

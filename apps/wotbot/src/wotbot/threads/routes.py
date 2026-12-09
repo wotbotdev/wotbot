@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any
@@ -12,6 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from wotbot.auth.actor import actor_for_caller, bind_actor
 from wotbot.auth.models import User
+from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.sse import sse_with_heartbeat
 from wotbot.threads.access import ensure_thread_access
 from wotbot.threads.messages import checkpoint_thread_state
@@ -30,6 +32,8 @@ from wotbot.threads.store import (
 from wotbot.threads.store import (
     delete_thread as delete_thread_metadata,
 )
+
+logger = logging.getLogger(__name__)
 
 
 async def _get_thread_messages_payload(
@@ -277,9 +281,18 @@ def create_threads_router(
         # can reappear immediately after a successful DELETE response.
         await run_registry.cancel_and_wait(thread_id)
         async with run_registry.thread_lock(thread_id):
-            return await _delete_thread_record(
+            result = await _delete_thread_record(
                 get_checkpointer=get_checkpointer,
                 thread_id=thread_id,
             )
+        # The chat's code session (its variables, its worker) goes with it.
+        settings = get_settings()
+        if settings is not None:
+            try:
+                await CodeExecutorClient(settings).delete_session(thread_id)
+            except Exception as exc:
+                logger.warning("Could not end the code session of thread %s: %s", thread_id, exc)
+                result["code_session_deleted"] = False
+        return result
 
     return router

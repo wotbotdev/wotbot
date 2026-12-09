@@ -57,7 +57,7 @@ def decode_result_envelope(stdout: str, result_token: str) -> tuple[bool, Any]:
 
 # Handlers are written by people who may build virtual Things; at run time they
 # read and operate the Things their capabilities name, in their own tenant.
-VIRTUAL_THING_ACTOR = Actor(scopes=frozenset({"things:read", "things:write"}))
+VIRTUAL_THING_ACTOR = Actor(scopes=frozenset({"things:read", "things:operate", "things:write"}))
 
 
 class HandlerBinding(Protocol):

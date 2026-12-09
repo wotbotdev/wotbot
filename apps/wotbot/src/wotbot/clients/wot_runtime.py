@@ -7,8 +7,36 @@ import aiohttp
 
 from wotbot.clients._base import setting_value as _setting_value
 from wotbot.core.config import Settings
+from wotbot.auth.actor import OPERATOR, current_actor
 from wotbot.catalog.sharing import require_usable_thing
+from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.visibility import require_visible_thing
+
+
+def subscriber() -> str:
+    """Whose subscriptions the caller starts, sees and stops.
+
+    The runtime keeps one subscription per namespace and target, and anyone who
+    knows a subscription's ID could otherwise stop it or read its events. Each
+    caller therefore subscribes in their own namespace: the user (or API key) in
+    the tenant they act in. The operator's is empty and may reach every one.
+    """
+    actor = current_actor()
+    if actor == OPERATOR:
+        return ""
+    tenant = current_tenant_id()
+    if actor is not None and actor.user_id:
+        return f"user:{tenant}:{actor.user_id}"
+    if actor is not None and actor.api_key_id:
+        return f"key:{tenant}:{actor.api_key_id}"
+    return f"tenant:{tenant}"
+
+
+def _namespace(given: str | None) -> str | None:
+    owner = subscriber()
+    if not owner:
+        return given
+    return f"{owner}|{given}" if given else owner
 
 
 class WotRuntimeClient:
@@ -69,6 +97,17 @@ class WotRuntimeClient:
         return await self._request(
             "POST", "/runtime/subscription-status", {"subscription_id": subscription_id}
         )
+
+    async def owns_subscription(self, subscription_id: str) -> bool:
+        """Whether the caller started this subscription (the operator owns all)."""
+        owner = subscriber()
+        if not owner:
+            return True
+        status = await self.subscription_status(subscription_id)
+        if not isinstance(status, dict) or not status.get("exists"):
+            return False
+        namespace = str(status.get("namespace") or "")
+        return namespace == owner or namespace.startswith(owner + "|")
 
     async def describe_endpoint(self, *, url: str) -> dict[str, Any]:
         return await self._request("POST", "/runtime/describe-endpoint", {"url": url})
@@ -166,7 +205,7 @@ class WotRuntimeClient:
                 "property_name": property_name,
                 "uri_variables": uri_variables or {},
                 "form_index": form_index,
-                "subscription_namespace": subscription_namespace,
+                "subscription_namespace": _namespace(subscription_namespace),
             },
             timeout=self._subscription_timeout,
         )
@@ -195,7 +234,7 @@ class WotRuntimeClient:
                 "subscription_input_base64": subscription_input_base64,
                 "uri_variables": uri_variables or {},
                 "form_index": form_index,
-                "subscription_namespace": subscription_namespace,
+                "subscription_namespace": _namespace(subscription_namespace),
             },
             timeout=self._subscription_timeout,
         )
@@ -208,6 +247,9 @@ class WotRuntimeClient:
         cancellation_input_content_type: str | None = None,
         cancellation_input_base64: str | None = None,
     ) -> dict[str, Any]:
+        # Someone else's subscription looks the same as one that does not exist.
+        if not await self.owns_subscription(subscription_id):
+            return {"removed": False}
         return await self._request(
             "POST",
             "/runtime/remove-subscription",

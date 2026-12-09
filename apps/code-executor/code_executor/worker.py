@@ -13,7 +13,7 @@ from typing import Any
 
 from code_executor.constants import MAX_STDOUT_CHARS, RESULT_POLL_INTERVAL_SECONDS
 from code_executor.execution_environment import ExecutionEnvironment
-from code_executor.processes import terminate_pid
+from code_executor.processes import harden_worker_process, terminate_pid
 
 _PROMOTED_CURRENT_PROCESS = object()
 
@@ -236,6 +236,7 @@ def _session_response(result: dict[str, Any]) -> dict[str, Any]:
 def main(argv: list[str]) -> None:
     """Run a worker started by :func:`code_executor.processes.start_worker`."""
     fd, config = int(argv[0]), json.loads(argv[1])
+    harden_worker_process()
     worker_loop(
         Connection(fd),
         config["artifacts_dir"],

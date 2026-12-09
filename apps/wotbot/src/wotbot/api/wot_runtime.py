@@ -7,7 +7,8 @@ path. These endpoints wrap the same client so the privileged
 relays observe/subscribe deliveries from the ``wot_runtime_events`` stream.
 
 Authorization reuses the registry user scopes: reads/observes require
-``things:read``; writes/invocations require ``things:write``. Capability scoping
+``things:read``; writes/invocations require ``things:operate`` and the Thing
+shared for use (or the right to manage Things). Capability scoping
 per generated interface is enforced in the trusted parent UI before it ever
 calls these routes.
 """
@@ -126,13 +127,13 @@ async def read_property(
     )
 
 
-# Writing and acting need things:read and the Thing shared for use (or the
-# right to change Things); the runtime client checks the share.
+# Writing and acting need things:operate and the Thing shared for use (or the
+# right to manage Things); the runtime client checks the share.
 @router.post("/write-property")
 async def write_property(
     body: WritePropertyBody,
     request: Request,
-    _user: User = Depends(require_scopes(["things:read"])),
+    _user: User = Depends(require_scopes(["things:operate"])),
 ) -> dict[str, Any]:
     return await _call(
         _runtime_client(request).write_property(
@@ -151,7 +152,7 @@ async def write_property(
 async def invoke_action(
     body: InvokeActionBody,
     request: Request,
-    _user: User = Depends(require_scopes(["things:read"])),
+    _user: User = Depends(require_scopes(["things:operate"])),
 ) -> dict[str, Any]:
     result = await _call(
         _runtime_client(request).invoke_action(
@@ -338,6 +339,13 @@ async def events(
     subscription_ids = {s for s in (subscriptions or "").split(",") if s}
     if not subscription_ids:
         raise HTTPException(status_code=400, detail="No subscription ids provided")
+    # Only the caller's own; others' are skipped as if they had ended.
+    client = _runtime_client(request)
+    subscription_ids = {
+        subscription_id
+        for subscription_id in subscription_ids
+        if await _call(client.owns_subscription(subscription_id))
+    }
 
     settings = getattr(request.app.state, "settings", None) or Settings()
     generator = _event_stream(

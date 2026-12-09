@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
@@ -22,6 +24,7 @@ from wotbot.catalog.service import (
 from wotbot.core.api_dependencies import SessionDep
 from wotbot.core.llm import make_llm
 from wotbot.core.settings import Settings
+from wotbot.tenants.context import all_tenants_active, tenant_scope
 
 router = APIRouter(prefix="/api", tags=["things"])
 
@@ -237,6 +240,34 @@ def get_owned_thing(
     return ThingCatalogQueryService(session).get_owned_thing(decode_thing_id(thing_id))
 
 
+@contextmanager
+def _in_owning_tenant(session: Any, thing_id: str) -> Iterator[None]:
+    """Write a Thing in its own tenant, also for callers acting across tenants.
+
+    Internal services (the virtual servient) read every tenant; their writes
+    belong to the tenant of the existing Thing, or of the virtual Thing
+    definition that produces it, never to the default tenant by accident.
+    """
+    if not all_tenants_active():
+        yield
+        return
+    from wotbot.virtual_things.db import VirtualThing
+
+    tenant_id = session.scalar(select(Thing.tenant_id).where(Thing.id == thing_id))
+    if tenant_id is None:
+        tenant_id = session.scalar(
+            select(VirtualThing.tenant_id).where(VirtualThing.id == thing_id)
+        )
+    if tenant_id is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Acting across tenants, only existing Things or those of a virtual Thing "
+            "definition can be written",
+        )
+    with tenant_scope(tenant_id):
+        yield
+
+
 @router.post("/things", status_code=201)
 def create_owned_thing(
     session: SessionDep,
@@ -244,7 +275,8 @@ def create_owned_thing(
     _user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
     sanitized = validate_document(document)
-    record = ThingCatalogWriteService(session).create(sanitized)
+    with _in_owning_tenant(session, str(sanitized.get("id") or "")):
+        record = ThingCatalogWriteService(session).create(sanitized)
     return serialize_thing(record, include_document=True)
 
 
@@ -257,7 +289,8 @@ def update_owned_thing(
 ) -> dict[str, Any]:
     sanitized = validate_document(document)
     decoded_thing_id = decode_thing_id(thing_id)
-    record = ThingCatalogWriteService(session).update(decoded_thing_id, sanitized)
+    with _in_owning_tenant(session, decoded_thing_id):
+        record = ThingCatalogWriteService(session).update(decoded_thing_id, sanitized)
     return serialize_thing(record, include_document=True)
 
 
@@ -268,7 +301,8 @@ def delete_owned_thing(
     _user: User = Depends(require_scopes(["things:delete"])),
 ) -> dict[str, str]:
     decoded_thing_id = decode_thing_id(thing_id)
-    ThingCatalogWriteService(session).delete(decoded_thing_id)
+    with _in_owning_tenant(session, decoded_thing_id):
+        ThingCatalogWriteService(session).delete(decoded_thing_id)
     return {"id": decoded_thing_id, "status": "deleted"}
 
 

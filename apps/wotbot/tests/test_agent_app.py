@@ -239,6 +239,9 @@ class AgentAppRoutesTestCase(unittest.TestCase):
                 return_value=ThreadAccess("chat", "default", None),
             ),
             patch("wotbot.threads.routes.delete_thread_metadata", return_value=True),
+            patch(
+                "wotbot.threads.routes.CodeExecutorClient.delete_session", AsyncMock()
+            ) as delete_session,
         ):
             response = self.client.delete(
                 "/threads/thread-a",
@@ -251,6 +254,41 @@ class AgentAppRoutesTestCase(unittest.TestCase):
             {"ok": True, "thread_id": "thread-a", "deleted": True},
         )
         self.assertEqual(fake_checkpointer.deleted_threads, ["thread-a"])
+        # The chat's code session ends with it (the UI no longer reaches the executor).
+        delete_session.assert_awaited_once_with("thread-a")
+
+    def test_artifacts_reach_the_ui_through_wotbot(self) -> None:
+        class Upstream:
+            status_code = 200
+            headers = {"content-type": "image/png", "x-artifact-sha256": "abc", "server": "x"}
+
+            async def aiter_raw(self):
+                yield b"\x89PNG"
+
+        class FakeExecutor:
+            requested: list[str] = []
+
+            def __init__(self, _settings) -> None:
+                pass
+
+            @asynccontextmanager
+            async def stream_artifact_view(self, artifact_id: str):
+                FakeExecutor.requested.append(artifact_id)
+                yield Upstream()
+
+        self._set_settings(Settings(internal_api_key="test-internal-key"))
+        headers = {"Authorization": "Bearer test-internal-key"}
+        with patch("wotbot.api.artifacts.CodeExecutorClient", FakeExecutor):
+            response = self.client.get("/api/artifacts/chart-1.png", headers=headers)
+            invalid = self.client.get("/api/artifacts/..%2Fsecret", headers=headers)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"\x89PNG")
+        self.assertEqual(response.headers["content-type"], "image/png")
+        self.assertEqual(response.headers["x-artifact-sha256"], "abc")
+        self.assertNotIn("server", response.headers)
+        self.assertEqual(FakeExecutor.requested, ["chart-1.png"])
+        self.assertIn(invalid.status_code, (400, 404))
 
 
 if __name__ == "__main__":

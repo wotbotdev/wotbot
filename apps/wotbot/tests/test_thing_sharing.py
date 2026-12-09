@@ -41,7 +41,7 @@ from wotbot.search.vector_store import SearchIndexDocument, SearchVectorStore
 from wotbot.tenants import tenant_scope
 from wotbot.tenants.store import create_tenant
 from wotbot.tenants.visibility import ThingNotVisibleError, visible_thing_ids
-from wotbot.users.store import create_user
+from wotbot.users.store import create_session, create_user
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
@@ -159,6 +159,13 @@ class ThingSharingTestCase(unittest.TestCase):
             with self.sessions() as session:
                 return session.scalars(_THING_IDS).all()
 
+    def _signed_in(self, actor: Actor) -> dict[str, str]:
+        """A sign-in session of the actor's user (run tokens only reach device routes)."""
+        with tenant_scope("alpha"), self.sessions() as session:
+            token, _ = create_session(session, actor.user_id, ttl=timedelta(minutes=5))
+            session.commit()
+        return {"Authorization": f"Bearer {token}"}
+
     def _token(self, actor: Actor) -> dict[str, str]:
         token = self.tokens.issue(actor, "alpha", ttl=timedelta(minutes=5))
         return {"Authorization": f"Bearer {token}"}
@@ -260,6 +267,8 @@ class ThingSharingTestCase(unittest.TestCase):
         toggle = {"action_name": "toggle"}
         read = {"property_name": "on"}
         mia, max_ = self._token(self.mia), self._token(self.max)
+        # A key of Mia's that may only read Things.
+        reader = self._token(Actor(scopes=frozenset({"things:read"}), user_id=self.mia.user_id))
         with patch.object(WotRuntimeClient, "_request", AsyncMock(return_value=_OK)) as runtime:
             post = self.client.post
             calls = {
@@ -279,6 +288,11 @@ class ThingSharingTestCase(unittest.TestCase):
                     headers=max_,
                     json={"thing_id": HEATER, **read},
                 ),
+                "mia's read-only key invokes the heater": post(
+                    "/api/wot/runtime/invoke-action",
+                    headers=reader,
+                    json={"thing_id": HEATER, **toggle},
+                ),
                 "mia writes the safe": post(
                     "/api/wot/runtime/write-property",
                     headers=mia,
@@ -292,6 +306,7 @@ class ThingSharingTestCase(unittest.TestCase):
                 "mia invokes the lamp": 403,
                 "mia reads the lamp": 200,
                 "max reads the heater": 404,
+                "mia's read-only key invokes the heater": 403,
                 "mia writes the safe": 404,
             },
         )
@@ -299,7 +314,7 @@ class ThingSharingTestCase(unittest.TestCase):
         self.assertEqual(runtime.await_count, 2)
 
     def test_virtual_thing_routes_follow_the_shares(self) -> None:
-        mia, ada = self._token(self.mia), self._token(self.ada)
+        mia, ada = self._signed_in(self.mia), self._signed_in(self.ada)
         get = self.client.get
         # Definitions carry handler code and config: only for those who manage Things.
         self.assertEqual(get("/api/virtual-things/definitions", headers=mia).status_code, 403)
@@ -317,7 +332,7 @@ class ThingSharingTestCase(unittest.TestCase):
         self.assertEqual(dispatched.await_count, 1)
 
     def test_admins_share_things_through_the_api(self) -> None:
-        ada, max_ = self._token(self.ada), self._token(self.max)
+        ada, max_ = self._signed_in(self.ada), self._signed_in(self.max)
         url = f"/api/things/{SAFE}/shares"
         body = {"shares": [{"user_id": self.ids["max"], "level": "use"}, {"level": "view"}]}
 
@@ -356,7 +371,7 @@ class ThingSharingTestCase(unittest.TestCase):
 
     def test_listings_say_what_the_caller_may_do(self) -> None:
         def listed(actor: Actor) -> dict[str, dict]:
-            response = self.client.get("/api/things", headers=self._token(actor))
+            response = self.client.get("/api/things", headers=self._signed_in(actor))
             self.assertEqual(response.status_code, 200, response.text)
             return {item["id"]: item for item in response.json()["items"]}
 
@@ -373,7 +388,7 @@ class ThingSharingTestCase(unittest.TestCase):
                 SAFE: ("manage", {"everyone": None, "people": 0}),
             },
         )
-        detail = self.client.get(f"/api/things/{HEATER}", headers=self._token(self.mia)).json()
+        detail = self.client.get(f"/api/things/{HEATER}", headers=self._signed_in(self.mia)).json()
         self.assertEqual(detail["access"], "use")
 
     def test_shares_go_with_their_thing_or_user(self) -> None:

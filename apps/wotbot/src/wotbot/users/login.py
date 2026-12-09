@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from wotbot.core.settings import Settings
 from wotbot.core.time import utc_now
 from wotbot.tenants.context import DEFAULT_TENANT_ID, all_tenants_scope, tenant_scope
+from wotbot.users.roles import platform_admin_emails
 from wotbot.users.models import LoginAttempt, UserAccount
 from wotbot.users.oidc import OidcClient, new_secret
 from wotbot.users.store import UserConflictError, create_session, create_user
@@ -86,7 +87,9 @@ def finish_login(
 
     id_token = client.exchange_code(code, attempt.code_verifier)
     claims = client.verify_id_token(id_token, nonce=attempt.nonce)
-    account = match_account(session, claims, platform_admin_emails(settings))
+    account = match_account(
+        session, claims, platform_admin_emails(settings), trust_email=settings.oidc_trust_email
+    )
     if account is None:
         raise LoginError(
             403, "There is no account for this login. Ask an administrator to add you."
@@ -102,20 +105,17 @@ def finish_login(
     return CompletedLogin(token, expires_at, attempt.return_to, account)
 
 
-def platform_admin_emails(settings: Settings) -> frozenset[str]:
-    return frozenset(
-        email.strip().lower()
-        for email in settings.platform_admin_emails.split(",")
-        if email.strip()
-    )
-
-
 def match_account(
-    session: Session, claims: dict[str, Any], platform_admins: frozenset[str]
+    session: Session,
+    claims: dict[str, Any],
+    platform_admins: frozenset[str],
+    *,
+    trust_email: bool = False,
 ) -> UserAccount | None:
     issuer, subject = claims["iss"], claims["sub"]
     email = str(claims.get("email") or "").strip().lower()
-    verified_email = email if email and claims.get("email_verified") is True else None
+    verified = claims.get("email_verified") is True or trust_email
+    verified_email = email if email and verified else None
     name = str(claims.get("name") or claims.get("preferred_username") or "").strip()
 
     with all_tenants_scope():

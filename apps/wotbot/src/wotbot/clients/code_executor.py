@@ -128,6 +128,30 @@ class CodeExecutorClient:
         ):
             yield response
 
+    @asynccontextmanager
+    async def stream_artifact_view(self, identifier: str):
+        """An artifact as the chat shows it (Plotly figures rendered as HTML)."""
+        async with (
+            httpx.AsyncClient(timeout=self._settings.code_executor_timeout_seconds) as client,
+            client.stream(
+                "GET",
+                f"{self._base_url}/artifacts/{quote(identifier, safe='')}",
+                headers=self._headers(),
+            ) as response,
+        ):
+            yield response
+
+    async def delete_session(self, session_id: str) -> None:
+        """End a chat's code session; its variables and worker go away."""
+        async with httpx.AsyncClient(
+            timeout=self._settings.code_executor_timeout_seconds
+        ) as client:
+            response = await client.delete(
+                f"{self._base_url}/sessions/{quote(session_id, safe='')}",
+                headers=self._headers(),
+            )
+            response.raise_for_status()
+
     async def read_artifact(self, identifier: str, *, max_bytes: int) -> bytes:
         async with self.stream_artifact(identifier) as response:
             response.raise_for_status()

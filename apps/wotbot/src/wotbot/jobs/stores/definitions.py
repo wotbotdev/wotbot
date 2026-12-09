@@ -131,6 +131,15 @@ class JobDefinitionStore(_JobStoreBase):
             rows = session.scalars(statement).all()
             return [_to_job(row) for row in rows]
 
+    async def list_jobs_everywhere(self) -> list[Job]:
+        """Every job of every tenant, for worker maintenance."""
+        return await asyncio.to_thread(self._list_jobs_everywhere_sync)
+
+    def _list_jobs_everywhere_sync(self) -> list[Job]:
+        statement = select(JobRecord).order_by(JobRecord.created_at.desc())
+        with all_tenants_scope(), self._session_factory() as session:
+            return [_to_job(row) for row in session.scalars(statement).all()]
+
     async def delete_job(self, job_id: str) -> Job:
         return await asyncio.to_thread(self._delete_job_sync, job_id)
 

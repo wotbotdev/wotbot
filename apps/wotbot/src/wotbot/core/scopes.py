@@ -3,6 +3,9 @@
 API_KEY_SCOPES: tuple[str, ...] = (
     "agent:invoke",
     "things:read",
+    # Write properties and invoke actions of the Things shared with one for use
+    # (of every Thing, for those who manage Things).
+    "things:operate",
     "things:write",
     "things:delete",
     "search:read",
@@ -37,7 +40,7 @@ THING_MANAGER_SCOPES: tuple[str, ...] = (
 # Users get the scopes of their role. platform_admin is not assignable through
 # the API: it is granted from PLATFORM_ADMIN_EMAILS at login.
 ROLE_SCOPES: dict[str, tuple[str, ...]] = {
-    "member": ("agent:invoke", "things:read", "search:read"),
+    "member": ("agent:invoke", "things:read", "things:operate", "search:read"),
     "admin": tuple(scope for scope in API_KEY_SCOPES if scope != "platform:manage"),
     "platform_admin": API_KEY_SCOPES,
 }

@@ -12,6 +12,7 @@ try:
 except ImportError:  # pragma: no cover - exercised when optional dep is absent locally.
     AsyncPostgresSaver = None  # type: ignore[assignment]
 
+from wotbot.api.artifacts import router as artifacts_router
 from wotbot.agent import build_graph
 from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS
 from wotbot.api.wot_runtime import router as wot_runtime_router
@@ -209,6 +210,7 @@ app.include_router(panels_router)
 app.include_router(virtual_things_router)
 app.include_router(tenants_router)
 app.include_router(users_router)
+app.include_router(artifacts_router)
 app.include_router(auth_router)
 
 

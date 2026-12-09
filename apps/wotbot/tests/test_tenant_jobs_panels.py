@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from wotbot.api_keys.store import create_api_key
 from wotbot.core.config import get_settings
@@ -172,6 +173,58 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rendered.status_code, 200, rendered.text)
         self.assertIn("lamp", rendered.text)
+
+    async def test_panels_are_private_to_whoever_made_them_and_admins(self) -> None:
+        from wotbot.auth.actor import Actor, actor_scope
+        from wotbot.panels.service import PanelService
+        from datetime import timedelta
+
+        from wotbot.users.store import create_session, create_user
+
+        def signed_in(email: str, role: str) -> tuple[str, dict[str, str]]:
+            with tenant_scope("alpha"), self.sessions() as session:
+                user = create_user(session, email=email, role=role)
+                token, _ = create_session(session, user.id, ttl=timedelta(hours=1))
+                session.commit()
+                return user.id, {"Authorization": f"Bearer {token}"}
+
+        mia_id, mia = signed_in("mia@example.org", "member")
+        _, max_ = signed_in("max@example.org", "member")
+        _, ada = signed_in("ada@example.org", "admin")
+        # Mia's panel, made in a chat: the agent acts for her.
+        member = Actor(scopes=frozenset({"things:read"}), user_id=mia_id)
+        with tenant_scope("alpha"), actor_scope(member), self.sessions() as session:
+            mine = PanelService(session).create_panel(
+                title="Mine", html="<p>mine</p>", capabilities=[], source_thread_id=None
+            )["id"]
+        # An admin's panel, and one from before panels had owners.
+        made = self.client.post("/api/panels", headers=ada, json={"title": "A", "html": "<p>a</p>"})
+        self.assertEqual(made.status_code, 200, made.text)
+        admins = made.json()["id"]
+        with tenant_scope("alpha"), self.sessions() as session:
+            session.execute(
+                text("UPDATE panels SET owner_user_id = NULL WHERE id = :id"), {"id": admins}
+            )
+            session.commit()
+
+        def listed(headers):
+            return {
+                item["id"]
+                for item in self.client.get("/api/panels", headers=headers).json()["items"]
+            }
+
+        self.assertEqual(listed(mia), {mine})
+        self.assertEqual(listed(max_), set())
+        self.assertEqual(listed(ada), {mine, admins})
+        for path in (
+            f"/api/panels/{mine}",
+            f"/api/panels/{mine}/versions",
+            f"/api/panels/{mine}/render",
+        ):
+            with self.subTest(path):
+                self.assertEqual(self.client.get(path, headers=mia).status_code, 200)
+                self.assertEqual(self.client.get(path, headers=max_).status_code, 404)
+        self.assertEqual(self.client.get(f"/api/panels/{admins}", headers=mia).status_code, 404)
 
     async def test_virtual_things_stay_in_their_tenant(self) -> None:
         with tenant_scope("alpha"), self.sessions() as session:

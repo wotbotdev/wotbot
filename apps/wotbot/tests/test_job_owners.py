@@ -26,7 +26,9 @@ from wotbot.core.database import (
 )
 from wotbot.core.scopes import ROLE_SCOPES
 from wotbot.core.settings import Settings
+from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.jobs.executor import _OWNER_GONE, JobExecutor
+from wotbot.jobs.resources.event_subscriptions import EventSubscriptionReconciler
 from wotbot.jobs.routes import router as jobs_router
 from wotbot.jobs.schemas import CreateJobRequest, EventTrigger
 from wotbot.jobs.service import JobService
@@ -229,6 +231,47 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
         result = await executor.run_job(job.id, event)
         self.assertIn("can no longer see the Thing 'urn:alpha:door'", result["error"])
         self.assertEqual(agent_runner.run.await_count, 1)
+
+    async def test_event_jobs_resubscribe_in_their_tenant_for_their_owner_after_a_restart(
+        self,
+    ) -> None:
+        mia, _ = self._user("mia@example.org")
+        with tenant_scope("alpha"), self.sessions() as session:
+            create_thing(
+                session,
+                {
+                    "@context": "https://www.w3.org/2022/wot/td/v1.1",
+                    "id": "urn:alpha:door",
+                    "title": "Door",
+                    "securityDefinitions": {"nosec_sc": {"scheme": "nosec"}},
+                    "security": "nosec_sc",
+                },
+            )
+            replace_shares(session, "urn:alpha:door", [Share(mia.user_id, "view")], created_by=None)
+            session.commit()
+        request = _REQUEST.model_copy(
+            update={"trigger": EventTrigger(thing_id="urn:alpha:door", event_name="opened")}
+        )
+        with tenant_scope("alpha"), actor_scope(mia):
+            job = await self.store.create_job(request, next_run_at=None, subscription_id="s-old")
+        runtime = WotRuntimeClient(Settings())
+        reconciler = EventSubscriptionReconciler(repo=self.store, runtime_client=runtime)
+        answer = {"subscription": {"subscriptionId": "s-new"}}
+
+        # The worker runs for nobody in no tenant; each job subscribes in its own.
+        with patch.object(WotRuntimeClient, "_request", AsyncMock(return_value=answer)):
+            self.assertEqual(await reconciler.sync(), 1)
+        with tenant_scope("alpha"), actor_scope(mia):
+            resubscribed = await self.store.get_job(job.id)
+        self.assertEqual(resubscribed.subscription_id, "s-new")
+
+        # A Thing the owner may no longer see is not subscribed to again.
+        with tenant_scope("alpha"), self.sessions() as session:
+            replace_shares(session, "urn:alpha:door", [], created_by=None)
+            session.commit()
+        with patch.object(WotRuntimeClient, "_request", AsyncMock(return_value=answer)) as calls:
+            self.assertEqual(await reconciler.sync(), 0)
+        self.assertEqual(calls.await_count, 1)  # removing the old subscription only
 
     async def test_jobs_created_through_a_key_act_with_its_scopes_until_revoked(self) -> None:
         with self.sessions() as session:

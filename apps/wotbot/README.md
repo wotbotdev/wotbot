@@ -317,7 +317,8 @@ Several organizations can share one deployment, each in its own tenant. Tenancy 
 - A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
 - A tenant's `branding` holds white-label settings for the UI: `app_name`, `logo_url` (https only) and `primary_color` (`#rrggbb`). They are stored and validated but not rendered yet. Updating `branding` replaces the whole object; `{}` clears it.
 - Per-Thing credentials belong to the tenant of their Thing and can only be stored for a Thing the caller's tenant can see. API keys are listed and revoked within the active tenant.
-- Jobs (with their runs, events and records), panels and virtual Things belong to a tenant too. A job runs in its tenant, whichever worker picks it up; the scheduler and event triggers serve every tenant. Job events reach only subscribers in the same tenant. Panel hosts render a panel by its unguessable ID through the UI server, in any tenant. Voice sessions run in the tenant of their chat thread.
+- Jobs (with their runs, events and records), panels and virtual Things belong to a tenant too. A job runs in its tenant, whichever worker picks it up; the scheduler and event triggers serve every tenant, and after a restart each event job subscribes again in its tenant, for its owner. Job events reach only subscribers in the same tenant. Panel hosts render a panel by its unguessable ID through the UI server, in any tenant. Voice sessions run in the tenant of their chat thread. The virtual servient writes each virtual Thing into the tenant that owns it.
+- A tenant can only be deleted once it has no API keys, Things, virtual Things, discovery sources, users, jobs or panels left. Its chats go with it.
 
 Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users, jobs, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to the `wotbot_app` role, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. API keys and chat threads are tenant-scoped by the application only: keys are looked up before the tenant is known.
 
@@ -336,7 +337,7 @@ People belong to exactly one tenant and have a role, which is a bundle of the sc
 
 | Role | Scopes |
 | --- | --- |
-| `member` | `agent:invoke`, `things:read`, `search:read` |
+| `member` | `agent:invoke`, `things:read`, `things:operate`, `search:read` |
 | `admin` | every scope except `platform:manage` |
 | `platform_admin` | every scope |
 
@@ -349,7 +350,7 @@ The agent acts with the rights of whoever it works for: the signed-in user in a 
 | Tools | Scopes |
 | --- | --- |
 | Read Things and live data, observe and subscribe | `things:read` |
-| Write properties, invoke actions | `things:read`, and the Thing [shared for use](#sharing-things) |
+| Write properties, invoke actions | `things:operate`, and the Thing [shared for use](#sharing-things) |
 | Search the catalog (`things_search`, SPARQL) | `search:read` |
 | Add or change Things, virtual Things | `things:write` |
 | Delete Things or virtual Things | `things:delete` |
@@ -357,7 +358,11 @@ The agent acts with the rights of whoever it works for: the signed-in user in a 
 
 The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whichever way it arrives (chat, a job, raw MCP). Raw MCP lists only the tools the key may call. A run that has nobody to act for may use no tools at all.
 
-Code the agent runs (`run_code`, analysis jobs) reaches devices with the same rights: each execution gets a short-lived token for the person and tenant it runs for, limited to reading and operating Things, which the code executor presents to `/api/wot/runtime` ([`auth/run_tokens.py`](./src/wotbot/auth/run_tokens.py)). It is revoked when the execution returns. Virtual Thing handlers act for their virtual Thing: they read and operate Things of its own tenant.
+`things:operate` is what writing properties and invoking actions takes, over HTTP (`/api/wot/runtime`) as well as through the agent; members and admins have it. A key with only `things:read` can read and observe but not act. Keys that had `things:write` received `things:operate` with migration `0027_things_operate`.
+
+Code the agent runs (`run_code`, analysis jobs) reaches devices with the same rights: each execution gets a short-lived token for the person and tenant it runs for, limited to reading and operating Things, which the code executor presents to `/api/wot/runtime` ([`auth/run_tokens.py`](./src/wotbot/auth/run_tokens.py)). The token works for those device routes only and is revoked when the execution returns. Virtual Thing handlers act for their virtual Thing: they read and operate Things of its own tenant.
+
+Live subscriptions (observing a property, subscribing to an event) belong to whoever started them, the user or key in the tenant they act in. Only they can stop one or stream its events; for anyone else its ID behaves like one that does not exist. Jobs subscribe for their owner.
 
 So a member can ask about, search and read the Things shared with them through the agent and operate those shared for use, but not change the catalog or use discovery sources. An API key that only has `agent:invoke` can no longer use the agent's Thing tools: give it the scopes it needs, such as `things:read` and `search:read`.
 
@@ -382,16 +387,22 @@ A job belongs to the person who created it, through a chat or the jobs API, or t
 
 Jobs created without sign-in have no owner: they run for the operator and only `jobs:manage` sees them. Existing jobs took the owner of the chat or agent API conversation they were created from.
 
+### Panels belong to whoever makes them
+
+Panels are private the same way: a panel the agent generates in a chat or for an API key belongs to that user or key, and only they and people who manage Things (`things:write`, so admins) or the platform see, open or render it. Others get 404. Panels without an owner (made without sign-in, or by the panel editor's admins before migration `0028_panel_owner`) are for admins only; existing panels took the owner of the conversation they came from.
+
 ### Sign-in
 
 Sign-in uses an OpenID Connect provider and is on when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set. Register `<PUBLIC_UI_ORIGIN>/api/auth/callback` as the client's redirect URI and `<PUBLIC_UI_ORIGIN>/login` as its post-logout redirect URI. How the UI keeps and forwards the session is in the [UI README](../ui/README.md#sign-in). The UI server drives the flow through `/api/auth` (`login` and `callback` require `INTERNAL_API_KEY`, so only the UI can start or finish a sign-in):
 
 1. `POST /api/auth/login` returns the provider's authorization URL (authorization code flow with PKCE, a state and a nonce, remembered for ten minutes and usable once).
 2. The provider sends the browser back to the UI, which posts `code` and `state` to `POST /api/auth/callback`. wotbot redeems the code and verifies the ID token's signature against the provider's published keys, its issuer, audience, expiry and nonce.
-3. The login is matched to the account already bound to this identity, else to an account an admin created for the login's verified email (which it then binds), else, for an address in `PLATFORM_ADMIN_EMAILS`, to a new platform admin in the default tenant. Anyone else is refused. `PLATFORM_ADMIN_EMAILS` is authoritative: a platform admin removed from it becomes a `member` at their next sign-in.
+3. The login is matched to the account already bound to this identity, else to an account an admin created for the login's verified email (which it then binds), else, for an address in `PLATFORM_ADMIN_EMAILS`, to a new platform admin in the default tenant. Anyone else is refused. An email counts as verified when the ID token says `email_verified: true`. Microsoft Entra ID never says so: set `OIDC_TRUST_EMAIL=true` there, and only for a provider whose directory controls its users' addresses (a single-tenant Entra ID app). `PLATFORM_ADMIN_EMAILS` is authoritative: a platform admin removed from it acts as a `member` at once, with their sessions and keys, and is stored as one at their next sign-in.
 4. wotbot returns a session token, valid for `SESSION_TTL_HOURS`. `POST /api/auth/logout` ends it and returns the provider's logout URL, if it has one.
 
-`GET /api/auth/config` tells the UI whether sign-in is on. Set `OIDC_INTERNAL_ISSUER_URL` when the issuer's public URL does not resolve inside the deployment; wotbot then sends discovery, key and token requests there.
+`GET /api/auth/config` tells the UI whether sign-in is on. Set `OIDC_INTERNAL_ISSUER_URL` when the issuer's public URL does not resolve inside the deployment; wotbot then sends discovery, key and token requests there. ID tokens are checked against the issuer exactly as the provider's discovery document names it, so issuers that end in `/` (Auth0, for example) work.
+
+Sign-in needs `INTERNAL_API_KEY`: the service refuses to start with `OIDC_ISSUER` set and no key, since routes the UI calls would otherwise accept anyone as the operator.
 
 The routes the UI server calls on someone's behalf (chat threads, voice sessions, jobs, discovery downloads, the configuration report) accept either `INTERNAL_API_KEY`, as the UI's own requests always did, or a user's session token. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. Voice sessions need an existing thread of the user's own. Jobs need `agent:invoke`; the configuration report needs `platform:manage`.
 

@@ -51,7 +51,10 @@ def _close_cached_handles() -> None:
 class UserChatsTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self._saved_url = os.environ.get("REGISTRY_DATABASE_URL")
+        self._saved_admins = os.environ.get("PLATFORM_ADMIN_EMAILS")
         os.environ["REGISTRY_DATABASE_URL"] = os.environ["WOTBOT_TEST_DATABASE_URL"]
+        # Platform admins count as such only while listed here.
+        os.environ["PLATFORM_ADMIN_EMAILS"] = "root@example.org"
         get_settings.cache_clear()
         _close_cached_handles()
         init_db()
@@ -87,6 +90,10 @@ class UserChatsTestCase(unittest.TestCase):
             os.environ.pop("REGISTRY_DATABASE_URL", None)
         else:
             os.environ["REGISTRY_DATABASE_URL"] = self._saved_url
+        if self._saved_admins is None:
+            os.environ.pop("PLATFORM_ADMIN_EMAILS", None)
+        else:
+            os.environ["PLATFORM_ADMIN_EMAILS"] = self._saved_admins
         get_settings.cache_clear()
 
     def _signed_in(self, tenant_id: str, email: str, role: str = "member") -> dict[str, str]:

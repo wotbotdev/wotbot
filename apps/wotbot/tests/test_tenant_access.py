@@ -10,8 +10,9 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 
+from wotbot.virtual_things.db import VirtualThing
 from wotbot.agent_api.runtime import AgentRuntime
 from wotbot.api_keys.router import router as api_keys_router
 from wotbot.api_keys.service import ApiKeyManagementService
@@ -55,8 +56,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 _SERVICE_TOKEN = "test-runtime-registry-token"
+_SERVIENT_TOKEN = "test-servient-registry-token"
 _ENV = {
     "WOT_RUNTIME_REGISTRY_TOKEN": _SERVICE_TOKEN,
+    "VIRTUAL_SERVIENT_REGISTRY_TOKEN": _SERVIENT_TOKEN,
 }
 
 
@@ -92,7 +95,8 @@ class TenantAccessTestCase(unittest.TestCase):
         with get_connection_pool().connection() as connection:
             connection.execute(
                 "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
-                "search_index_chunks, thing_credentials, users CASCADE"
+                "search_index_chunks, thing_credentials, users, virtual_things, "
+                "thing_event_outbox, threads CASCADE"
             )
             connection.execute("DELETE FROM tenants WHERE id <> 'default'")
             connection.commit()
@@ -164,6 +168,39 @@ class TenantAccessTestCase(unittest.TestCase):
             self.assertFalse(delete_tenant(session, "beta"))
             session.commit()
             self.assertIsNone(get_tenant(session, "beta"))
+
+    def test_tenants_with_jobs_panels_or_virtual_things_are_kept_and_chats_go_with_them(
+        self,
+    ) -> None:
+        from wotbot.jobs.db import JobRecord
+        from wotbot.panels.models import Panel
+        from wotbot.threads.models import Thread
+
+        with tenant_scope("beta"), self.sessions() as session:
+            session.add(VirtualThing(id="urn:virtual:beta", title="V", abstract_td={}))
+            session.add(
+                Thread(
+                    id="beta-chat", title="Chat", created_at="2026-01-01", updated_at="2026-01-01"
+                )
+            )
+            session.commit()
+        with self.sessions() as session:
+            with self.assertRaisesRegex(TenantNotEmptyError, "1 virtual Things"):
+                delete_tenant(session, "beta")
+        with tenant_scope("beta"), self.sessions() as session:
+            session.execute(text("DELETE FROM virtual_things"))
+            session.commit()
+        # Jobs and panels are counted the same way.
+        with self.sessions() as session, all_tenants_scope():
+            for model in (JobRecord, Panel):
+                count = session.scalar(
+                    select(func.count()).select_from(model).where(model.tenant_id == "beta")
+                )
+                self.assertEqual(count, 0)
+
+            self.assertTrue(delete_tenant(session, "beta"))
+            session.commit()
+            self.assertIsNone(session.get(Thread, "beta-chat"))
 
     # -- key creation rules --------------------------------------------------
 
@@ -238,6 +275,36 @@ class TenantAccessTestCase(unittest.TestCase):
         with all_tenants_scope(), self.sessions() as session:
             stored = session.scalar(select(Thing).where(Thing.id == "urn:test:new"))
             self.assertEqual(stored.tenant_id, "alpha")
+
+    def test_the_servient_writes_virtual_things_in_their_own_tenant(self) -> None:
+        # The servient reads every tenant; what it writes belongs to the tenant
+        # of the virtual Thing definition, not to the default tenant.
+        thing_id = "urn:virtual:alpha-lamp"
+        with tenant_scope("alpha"), self.sessions() as session:
+            session.add(VirtualThing(id=thing_id, title="Lamp", abstract_td={"title": "Lamp"}))
+            session.commit()
+        client = self._client()
+        servient = {
+            "X-Registry-Service": "virtual_servient",
+            "X-Registry-Service-Token": _SERVIENT_TOKEN,
+        }
+
+        response = client.put(f"/api/things/{thing_id}", headers=servient, json=_td(thing_id))
+        self.assertEqual(response.status_code, 200, response.text)
+        stray = client.put("/api/things/urn:nowhere", headers=servient, json=_td("urn:nowhere"))
+        self.assertEqual(stray.status_code, 422, stray.text)
+        self.assertEqual(
+            client.delete(f"/api/things/{thing_id}", headers=servient).status_code, 200
+        )
+
+        with all_tenants_scope(), self.sessions() as session:
+            events = session.execute(
+                text("SELECT payload_json FROM thing_event_outbox ORDER BY id")
+            ).scalars()
+            self.assertEqual(
+                [(e["eventType"], e["tenantId"]) for e in events],
+                [("create", "alpha"), ("remove", "alpha")],
+            )
 
     def test_me_reports_the_tenant(self) -> None:
         client = self._client()
@@ -456,7 +523,7 @@ class TenantAccessTestCase(unittest.TestCase):
         app = FastAPI()
         app.include_router(runtime_router)
         client = TestClient(app)
-        alpha = self._bearer(self._key("alpha", ["things:read", "things:write"]))
+        alpha = self._bearer(self._key("alpha", ["things:read", "things:operate", "things:write"]))
         runtime = AsyncMock(return_value={"success": True})
 
         def read(thing_id: str):
@@ -481,6 +548,77 @@ class TenantAccessTestCase(unittest.TestCase):
         sent = [call.args[2]["thing_id"] for call in runtime.await_args_list]
         self.assertEqual(sent, ["urn:test:alpha-lamp"])
 
+    def test_subscriptions_belong_to_whoever_started_them(self) -> None:
+        from unittest.mock import patch
+
+        import wotbot.api.wot_runtime as runtime_api
+        from wotbot.clients.wot_runtime import WotRuntimeClient
+
+        with tenant_scope("alpha"), self.sessions() as session:
+            create_thing(session, _td("urn:test:alpha-lamp"))
+            session.commit()
+        app = FastAPI()
+        app.include_router(runtime_api.router)
+        client = TestClient(app)
+        scopes = ["things:read", "things:operate", "things:write"]
+        ann, bob = (
+            self._bearer(self._key("alpha", scopes)),
+            self._bearer(self._key("alpha", scopes)),
+        )
+
+        namespaces: dict[str, str] = {}
+        removed: list[str] = []
+
+        async def runtime(_self, method, path, payload=None, **_kwargs):
+            if path == "/runtime/subscribe-event":
+                subscription_id = f"sub-{len(namespaces)}"
+                namespaces[subscription_id] = payload["subscription_namespace"]
+                return {"subscription": {"subscriptionId": subscription_id}}
+            if path == "/runtime/subscription-status":
+                namespace = namespaces.get(payload["subscription_id"])
+                return {"exists": namespace is not None, "namespace": namespace}
+            if path == "/runtime/remove-subscription":
+                removed.append(payload["subscription_id"])
+                return {"removed": True}
+            raise AssertionError(path)
+
+        streamed: list[set[str]] = []
+
+        async def stream(_request, *, subscription_ids, **_kwargs):
+            streamed.append(subscription_ids)
+            yield ": ok\n\n"
+
+        def subscribe(headers):
+            response = client.post(
+                "/api/wot/runtime/subscribe-event",
+                headers=headers,
+                json={"thing_id": "urn:test:alpha-lamp", "event_name": "toggled"},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["subscription"]["subscriptionId"]
+
+        def remove(headers, subscription_id):
+            return client.post(
+                "/api/wot/runtime/remove-subscription",
+                headers=headers,
+                json={"subscription_id": subscription_id},
+            ).json()
+
+        with (
+            patch.object(WotRuntimeClient, "_request", runtime),
+            patch.object(runtime_api, "_event_stream", stream),
+        ):
+            anns, bobs = subscribe(ann), subscribe(bob)
+            self.assertNotEqual(namespaces[anns], namespaces[bobs])
+            self.assertTrue(namespaces[anns].startswith("key:alpha:"))
+
+            self.assertEqual(remove(bob, anns), {"removed": False})
+            client.get(f"/api/wot/runtime/events?subscriptions={anns},{bobs}", headers=bob)
+            self.assertEqual(remove(ann, anns), {"removed": True})
+
+        self.assertEqual(removed, [anns])
+        self.assertEqual(streamed, [{bobs}])
+
     # -- tenant selection by the web UI ------------------------------------
 
     def _things_with_header(self, client, headers, tenant_id):
@@ -500,6 +638,22 @@ class TenantAccessTestCase(unittest.TestCase):
         self.assertEqual(self._thing_ids(client, manager), [])
         profile = client.get("/api/tenant", headers={**manager, "X-WoTBot-Tenant": "beta"})
         self.assertEqual(profile.json()["id"], "beta")
+
+    def test_keys_are_made_in_the_tenant_the_manager_picked(self) -> None:
+        client = self._client()
+        manager = self._bearer(
+            self._key("default", ["keys:manage", "platform:manage", "things:read"])
+        )
+        in_alpha = {**manager, "X-WoTBot-Tenant": "alpha"}
+
+        created = client.post(
+            "/api/keys", headers=in_alpha, json={"name": "ops", "scopes": ["things:read"]}
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        key = created.json()["key"]
+        self.assertEqual(key["tenant_id"], "alpha")
+        listed = client.get("/api/keys", headers=in_alpha).json()["items"]
+        self.assertIn(key["id"], [item["id"] for item in listed])
 
     def test_picking_a_tenant_is_refused_without_the_platform_scope(self) -> None:
         client = self._client()

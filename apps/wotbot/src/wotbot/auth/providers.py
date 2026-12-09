@@ -4,12 +4,13 @@ from fastapi import Request
 
 from wotbot.api_keys import hash_api_key, lookup_api_key_by_hash, touch_last_used
 from wotbot.auth.models import User
-from wotbot.auth.run_tokens import RUN_TOKEN_PREFIX, resolve_run_token
+from wotbot.auth.run_tokens import RUN_TOKEN_PREFIX, RUN_TOKEN_ROUTES, resolve_run_token
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
 from wotbot.core.scopes import ROLE_SCOPES, SERVICE_SCOPES
 from wotbot.core.time import utc_now
 from wotbot.users.models import UserAccount
+from wotbot.users.roles import current_role
 from wotbot.users.store import SESSION_TOKEN_PREFIX, get_account, resolve_session
 
 SERVICE_NAME_HEADER = "X-Registry-Service"
@@ -58,21 +59,24 @@ def get_api_key_user(request: Request) -> User | None:
     if token.startswith(SESSION_TOKEN_PREFIX):
         return get_session_user_from_token(token, session_factory=session_factory)
     if token.startswith(RUN_TOKEN_PREFIX):
+        if not request.url.path.startswith(RUN_TOKEN_ROUTES):
+            return None
         with (session_factory or get_session_factory())() as session:
             return resolve_run_token(session, token)
     return get_api_key_user_from_token(token, session_factory=session_factory)
 
 
 def principal_for_account(account: UserAccount) -> User:
+    role = current_role(account)
     return User(
         user_id=account.id,
         email=account.email,
         preferred_username=account.display_name or account.email,
-        scopes=list(ROLE_SCOPES[account.role]),
+        scopes=list(ROLE_SCOPES[role]),
         auth_type="session",
         tenant_id=account.tenant_id,
         account_id=account.id,
-        role=account.role,
+        role=role,
     )
 
 
@@ -98,7 +102,7 @@ def _owner_scopes(session, owner_user_id: str | None, scopes: list[str]) -> list
     owner = get_account(session, owner_user_id)
     if owner is None or not owner.is_active:
         return None
-    allowed = set(ROLE_SCOPES[owner.role])
+    allowed = set(ROLE_SCOPES[current_role(owner)])
     return [scope for scope in scopes if scope in allowed]
 
 

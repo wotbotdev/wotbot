@@ -75,6 +75,7 @@ def test_api_me_returns_authenticated_identity(authenticated_headers):
         "scopes": [
             "agent:invoke",
             "things:read",
+            "things:operate",
             "things:write",
             "things:delete",
             "search:read",

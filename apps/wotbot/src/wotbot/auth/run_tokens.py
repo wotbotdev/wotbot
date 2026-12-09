@@ -29,7 +29,10 @@ from wotbot.core.time import utc_now
 
 RUN_TOKEN_PREFIX = "wbr_"
 # What code may do with a token, at most: read and operate Things.
-RUN_TOKEN_SCOPES = frozenset({"things:read", "things:write"})
+RUN_TOKEN_SCOPES = frozenset({"things:read", "things:operate", "things:write"})
+# Run tokens let executed code call devices and nothing else: they are refused
+# everywhere but on these routes, whatever their scopes would allow there.
+RUN_TOKEN_ROUTES = "/api/wot/runtime/"
 
 
 class RunToken(Base):

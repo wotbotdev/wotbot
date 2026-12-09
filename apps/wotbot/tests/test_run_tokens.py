@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from wotbot.api.wot_runtime import router as runtime_router
+from wotbot.catalog.router import router as catalog_router
 from wotbot.auth.actor import OPERATOR, Actor
 from wotbot.auth.run_tokens import RunToken, RunTokens, resolve_run_token
 from wotbot.catalog.sharing import Share, replace_shares
@@ -111,12 +112,12 @@ class RunTokensTestCase(unittest.TestCase):
             principal = resolve_run_token(session, token)
         self.assertEqual(principal.tenant_id, "alpha")
         # Not the operator's other rights (credentials, keys, platform management).
-        self.assertEqual(set(principal.scopes), {"things:read", "things:write"})
+        self.assertEqual(set(principal.scopes), {"things:read", "things:operate", "things:write"})
 
         member = self.tokens.issue(MEMBER, "alpha", ttl=timedelta(minutes=5))
         with self.sessions() as session:
             principal = resolve_run_token(session, member)
-        self.assertEqual(principal.scopes, ["things:read"])
+        self.assertEqual(principal.scopes, ["things:operate", "things:read"])
         self.assertEqual(principal.account_id, MEMBER.user_id)
 
     def test_device_calls_follow_the_tenant_and_rights_of_the_token(self) -> None:
@@ -131,6 +132,24 @@ class RunTokensTestCase(unittest.TestCase):
         # Another tenant's Thing does not exist for this code.
         other = {"thing_id": "urn:beta:lamp", "action_name": "toggle"}
         self.assertEqual(self._post(admin, "invoke-action", other), 404)
+
+    def test_tokens_work_only_for_device_calls(self) -> None:
+        # Code run for an admin may operate devices, not change the catalog or its sharing.
+        admin = self.tokens.issue(ADMIN, "alpha", ttl=timedelta(minutes=5))
+        headers = {"Authorization": f"Bearer {admin}"}
+        app = FastAPI()
+        app.include_router(runtime_router)
+        app.include_router(catalog_router)
+        client = TestClient(app)
+        shares = client.put(
+            "/api/things/urn:alpha:lamp/shares",
+            headers=headers,
+            json={"shares": [{"level": "use"}]},
+        )
+        self.assertEqual(shares.status_code, 401)
+        self.assertEqual(client.get("/api/things", headers=headers).status_code, 401)
+        read = {"thing_id": "urn:alpha:lamp", "property_name": "on"}
+        self.assertEqual(self._post(admin, "read-property", read), 200)
 
     def test_tokens_stop_working_when_revoked_or_expired(self) -> None:
         read = {"thing_id": "urn:alpha:lamp", "property_name": "on"}

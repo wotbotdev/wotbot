@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -104,14 +104,25 @@ def update_tenant(
 
 
 def _dependents(session: Session, tenant_id: str) -> dict[str, int]:
+    # What admins manage keeps a tenant from being deleted: its rows would
+    # otherwise outlive it (jobs would even keep running) and pass to a new
+    # tenant of the same ID. Rows that belong to these go with them. Chats are
+    # deleted with the tenant instead (see delete_tenant).
+    from wotbot.jobs.db import JobRecord
+    from wotbot.panels.models import Panel
+    from wotbot.virtual_things.db import VirtualThing
+
     counts: dict[str, int] = {}
     # The caller acts in another tenant (usually the default one).
     with all_tenants_scope():
         for label, model in (
             ("API keys", ApiKey),
             ("Things", Thing),
+            ("virtual Things", VirtualThing),
             ("discovery sources", DiscoverySource),
             ("users", UserAccount),
+            ("jobs", JobRecord),
+            ("panels", Panel),
         ):
             count = session.scalar(
                 select(func.count()).select_from(model).where(model.tenant_id == tenant_id)
@@ -132,6 +143,12 @@ def delete_tenant(session: Session, tenant_id: str) -> bool:
     if dependents:
         summary = ", ".join(f"{count} {label}" for label, count in dependents.items())
         raise TenantNotEmptyError(f"Tenant '{tenant_id}' still owns {summary}")
+    # Chats are private: nobody else can delete them, and those of deleted
+    # users belong to nobody. They go with the tenant, so a later tenant of the
+    # same ID never sees them.
+    from wotbot.threads.models import Thread
+
+    session.execute(delete(Thread).where(Thread.tenant_id == tenant_id))
     session.delete(row)
     session.flush()
     return True

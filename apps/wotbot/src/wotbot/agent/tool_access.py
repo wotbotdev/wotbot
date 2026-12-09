@@ -49,8 +49,8 @@ TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     "describe_rdf_schema": ("search:read",),
     # Operating devices.
     # Also need the Thing shared for use; the runtime client checks that.
-    "wot_write_property": ("things:read",),
-    "wot_invoke_action": ("things:read",),
+    "wot_write_property": ("things:operate",),
+    "wot_invoke_action": ("things:operate",),
     # Changing the catalog.
     "things_validate": ("things:write",),
     "things_upsert": ("things:write",),
@@ -74,6 +74,7 @@ TOOL_SCOPES: dict[str, tuple[str, ...]] = {
 _SCOPE_ABILITIES: dict[str, str] = {
     "things:read": "read Things or their live data",
     "search:read": "search the Thing catalog",
+    "things:operate": "write properties of Things or invoke their actions",
     "things:write": (
         "add, change or share Things, build virtual Things, or operate Things that "
         "are not shared with them for use"

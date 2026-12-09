@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest.mock import patch
 from datetime import timedelta
 
 import pytest
@@ -133,11 +134,44 @@ class UsersTestCase(unittest.TestCase):
         selected = self.client.get("/api/things", headers={**member, "X-WoTBot-Tenant": "beta"})
         self.assertEqual(selected.status_code, 403)
 
+    def _platform_admins(self, emails: str):
+        get_settings.cache_clear()
+        return patch.dict(os.environ, {"PLATFORM_ADMIN_EMAILS": emails})
+
     def test_platform_admins_may_act_in_any_tenant(self) -> None:
-        admin = self._login(self._user("default", "root@example.org", "platform_admin"))
-        self.assertEqual(
-            self._thing_ids({**admin, "X-WoTBot-Tenant": "beta"}), ["urn:test:beta-lamp"]
-        )
+        with self._platform_admins("root@example.org"):
+            get_settings.cache_clear()
+            admin = self._login(self._user("default", "root@example.org", "platform_admin"))
+            self.assertEqual(
+                self._thing_ids({**admin, "X-WoTBot-Tenant": "beta"}), ["urn:test:beta-lamp"]
+            )
+        get_settings.cache_clear()
+
+    def test_platform_admins_lose_their_rights_once_unlisted(self) -> None:
+        # Without waiting for their next sign-in: their sessions and keys at once.
+        with self._platform_admins("root@example.org"):
+            get_settings.cache_clear()
+            root = self._login(self._user("default", "root@example.org", "platform_admin"))
+            created = self.client.post(
+                "/api/keys", headers=root, json={"name": "ops", "scopes": ["platform:manage"]}
+            )
+            self.assertEqual(created.status_code, 201, created.text)
+            key = {"Authorization": f"Bearer {created.json()['raw_key']}"}
+            self.assertIn(
+                "platform:manage", self.client.get("/api/me", headers=key).json()["scopes"]
+            )
+        with self._platform_admins(""):
+            get_settings.cache_clear()
+            for caller in (root, key):
+                me = self.client.get("/api/me", headers=caller).json()
+                self.assertNotIn("platform:manage", me["scopes"])
+            self.assertEqual(
+                self.client.get(
+                    "/api/things", headers={**root, "X-WoTBot-Tenant": "beta"}
+                ).status_code,
+                403,
+            )
+        get_settings.cache_clear()
 
     def test_sessions_end_on_logout_expiry_and_deactivation(self) -> None:
         user_id = self._user("alpha", "mia@example.org")

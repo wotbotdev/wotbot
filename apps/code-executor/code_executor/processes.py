@@ -74,13 +74,29 @@ def harden_server_process() -> None:
     other processes of that user. As a subreaper, the server adopts workers'
     successors when a retired worker exits; :func:`reap_children` collects them.
     """
+    _prctl(_PR_SET_DUMPABLE, 0)
+    _prctl(_PR_SET_CHILD_SUBREAPER, 1)
+
+
+def harden_worker_process() -> None:
+    """Keep code of other sessions away from this worker.
+
+    All workers run as the same user, and a worker holds its session's run
+    token while code runs. Non-dumpable, the worker's /proc entries (memory,
+    environment) are unreadable to other processes of that user, so code in
+    one session cannot take another session's token. Code still reaches its
+    own process through Python.
+    """
+    _prctl(_PR_SET_DUMPABLE, 0)
+
+
+def _prctl(option: int, value: int) -> None:
     if not sys.platform.startswith("linux"):
         return
     libc = ctypes.CDLL(None, use_errno=True)
-    for option in ((_PR_SET_DUMPABLE, 0), (_PR_SET_CHILD_SUBREAPER, 1)):
-        if libc.prctl(*option, 0, 0, 0) != 0:
-            error = ctypes.get_errno()
-            raise OSError(error, f"prctl{option} failed: {os.strerror(error)}")
+    if libc.prctl(option, value, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, f"prctl({option}, {value}) failed: {os.strerror(error)}")
 
 
 def reap_children() -> int:

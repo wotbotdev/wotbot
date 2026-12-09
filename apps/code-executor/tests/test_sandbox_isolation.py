@@ -33,11 +33,9 @@ def test_code_sees_only_an_allowlisted_environment():
 def test_workers_start_fresh_without_the_server_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
     monkeypatch.setenv("INTERNAL_API_KEY", "server-only-secret")
-    probe = (
-        "import os\n"
-        "print(sorted(os.environ))\n"
-        "print(open('/proc/self/environ', 'rb').read())"
-    )
+    # The worker's environment as it was started (its /proc/self/environ is
+    # unreadable: workers are not dumpable).
+    probe = "import os\nprint(sorted(os.environ), list(os.environ.values()))"
 
     async def run():
         pool = SessionPool(
@@ -116,3 +114,34 @@ def test_code_cannot_read_the_hardened_server_and_retired_workers_are_reaped(
     assert "mem PermissionError" in out
     assert "server-only-secret" not in out
     assert "zombies []" in out
+
+
+@linux_only
+def test_code_cannot_read_the_worker_of_another_session(tmp_path, monkeypatch):
+    # Each worker holds its session's run token while code runs; code of
+    # another session (same user) must not reach its memory or environment.
+    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
+
+    async def run():
+        pool = SessionPool(
+            Settings(_env_file=None, artifacts_dir=str(tmp_path / "artifacts"))
+        )
+        try:
+            victim = await pool.execute("victim", "import os\nprint(os.getpid())")
+            pid = int(victim["stdout"].strip())
+            return await pool.execute(
+                "attacker",
+                f"for part in ('environ', 'mem'):\n"
+                f"    try:\n"
+                f"        open('/proc/{pid}/' + part, 'rb').read(64)\n"
+                f"        print(part, 'readable')\n"
+                f"    except OSError as exc:\n"
+                f"        print(part, type(exc).__name__)",
+            )
+        finally:
+            await pool.shutdown_all()
+
+    probe = asyncio.run(run())
+    assert probe["ok"], probe
+    assert "environ PermissionError" in probe["stdout"]
+    assert "mem PermissionError" in probe["stdout"]

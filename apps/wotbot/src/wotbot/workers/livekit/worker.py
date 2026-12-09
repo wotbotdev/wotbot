@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 from typing import Any
 
 try:
@@ -257,16 +258,18 @@ async def _run_livekit_session(ctx: Any, settings: Settings) -> None:
             await asyncio.to_thread(touch_thread, thread_id)
 
 
-def _thread_binding(thread_id: str) -> tuple[str, Actor | None]:
+def _thread_binding(thread_id: str, *, sign_in_enabled: bool = False) -> tuple[str, Actor | None]:
     """The tenant of a voice session's thread, and whom the agent acts for.
 
     That is the thread's owner, with their current role; None if the owner has
     been deactivated or deleted. Threads without an owner can only be reached
     with the UI server's internal key (no-login mode), so they act for the operator.
+    With sign-in on, a thread that no longer exists (deleted after the session
+    was requested) gets no session: nobody vouched for it.
     """
     access = get_thread_access(thread_id)
     if access is None:
-        return DEFAULT_TENANT_ID, OPERATOR
+        return DEFAULT_TENANT_ID, None if sign_in_enabled else OPERATOR
     if access.owner_user_id is None:
         return access.tenant_id, OPERATOR
     owner = get_account_principal(access.owner_user_id)
@@ -285,9 +288,13 @@ async def wotbot(ctx: Any) -> None:
     """
     settings = Settings()
     thread_id = _thread_id_from_context(ctx, settings)
-    tenant_id, actor = await asyncio.to_thread(_thread_binding, thread_id)
+    tenant_id, actor = await asyncio.to_thread(
+        partial(_thread_binding, thread_id, sign_in_enabled=settings.sign_in_enabled)
+    )
     if actor is None:
-        logger.warning("Voice session refused: the owner of thread %s is inactive", thread_id)
+        logger.warning(
+            "Voice session refused: thread %s is gone or its owner is inactive", thread_id
+        )
         return
     with tenant_scope(tenant_id), actor_scope(actor):
         await _run_livekit_session(ctx, settings)

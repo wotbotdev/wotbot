@@ -227,6 +227,7 @@ class ThingCatalogWriteService:
 
     def _delete(self, thing_id: str) -> None:
         try:
+            current = get_thing(self._session, thing_id)
             deleted = delete_thing(self._session, thing_id)
             if not deleted:
                 self._session.rollback()
@@ -234,7 +235,10 @@ class ThingCatalogWriteService:
 
             delete_credentials_for_thing(self._session, thing_id)
 
-            enqueue_thing_event(self._session, build_remove_event(thing_id))
+            enqueue_thing_event(
+                self._session,
+                build_remove_event(thing_id, current.tenant_id if current else None),
+            )
             self._session.commit()
         except HTTPException:
             raise
