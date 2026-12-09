@@ -358,7 +358,7 @@ The agent acts with the rights of whoever it works for: the signed-in user in a 
 
 The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whichever way it arrives (chat, a job, raw MCP). Raw MCP lists only the tools the key may call. A run that has nobody to act for may use no tools at all.
 
-`things:operate` is what writing properties and invoking actions takes, over HTTP (`/api/wot/runtime`) as well as through the agent; members and admins have it. A key with only `things:read` can read and observe but not act. Keys that had `things:write` received `things:operate` with migration `0027_things_operate`.
+`things:operate` is what writing properties and invoking actions takes, over HTTP (`/api/wot/runtime`) as well as through the agent; members and admins have it. A key with only `things:read` can read and observe but not act. Keys that had `things:write` received `things:operate` when it was introduced.
 
 Code the agent runs (`run_code`, analysis jobs) reaches devices with the same rights: each execution gets a short-lived token for the person and tenant it runs for, limited to reading and operating Things, which the code executor presents to `/api/wot/runtime` ([`auth/run_tokens.py`](./src/wotbot/auth/run_tokens.py)). The token works for those device routes only and is revoked when the execution returns. Virtual Thing handlers act for their virtual Thing: they read and operate Things of its own tenant.
 
@@ -379,7 +379,7 @@ A new Thing is shared with nobody. Admins share it from the Thing's page in the 
 
 Thing listings and details say what the caller may do: `access` is `manage`, `use` or `view`. Managers also get `sharing`, with the level shared with everyone in the tenant (or `null`) and how many people have a share of their own; members do not learn who else has access. Virtual Thing definitions (handler code, config, capability grants) are for those who may change Things; reading a virtual Thing's property needs the Thing to be visible.
 
-Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wotbot/catalog/sharing.py), migration `0026_thing_shares`): each transaction carries whether the caller manages Things and who they are, and policies on `things`, the search index and Thing credentials admit only what the caller may see. Raw SQL, search, SPARQL, agent tools and code all see the same Things. Only Thing managers can write Things, shares or credentials, and only they see credentials. Writing a property or invoking an action is checked against the share before WoTBot forwards it to the WoT runtime (`403` for a Thing shared to view). Code that acts for nobody sees only Things shared with the whole tenant; background services that need every Thing, such as the search indexer, act for the operator. An event-triggered job runs only while its owner may still see the Thing whose event triggers it.
+Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wotbot/catalog/sharing.py), migration `0012_multi_tenancy`): each transaction carries whether the caller manages Things and who they are, and policies on `things`, the search index and Thing credentials admit only what the caller may see. Raw SQL, search, SPARQL, agent tools and code all see the same Things. Only Thing managers can write Things, shares or credentials, and only they see credentials. Writing a property or invoking an action is checked against the share before WoTBot forwards it to the WoT runtime (`403` for a Thing shared to view). Code that acts for nobody sees only Things shared with the whole tenant; background services that need every Thing, such as the search indexer, act for the operator. An event-triggered job runs only while its owner may still see the Thing whose event triggers it.
 
 ### Jobs belong to whoever creates them
 
@@ -389,7 +389,7 @@ Jobs created without sign-in have no owner: they run for the operator and only `
 
 ### Panels belong to whoever makes them
 
-Panels are private the same way: a panel the agent generates in a chat or for an API key belongs to that user or key, and only they and people who manage Things (`things:write`, so admins) or the platform see, open or render it. Others get 404. Panels without an owner (made without sign-in, or by the panel editor's admins before migration `0028_panel_owner`) are for admins only; existing panels took the owner of the conversation they came from.
+Panels are private the same way: a panel the agent generates in a chat or for an API key belongs to that user or key, and only they and people who manage Things (`things:write`, so admins) or the platform see, open or render it. Others get 404. Panels without an owner (made without sign-in, or before panels had owners) are for admins only; existing panels took the owner of the conversation they came from.
 
 ### Sign-in
 

@@ -4,7 +4,7 @@ The ORM filter in ``orm`` keeps ordinary queries inside the active tenant. This
 module makes Postgres enforce the same boundary, so raw SQL, Core statements and
 any query the filter does not see are limited as well:
 
-* Migration ``0019_tenant_row_security`` creates ``APP_ROLE``, a role without
+* Migration ``0012_multi_tenancy`` creates ``APP_ROLE``, a role without
   superuser or BYPASSRLS rights, and a policy on every table in
   ``TENANT_TABLES`` that admits only rows of the tenant named by the
   transaction setting ``wotbot.tenant_id`` (or any tenant while

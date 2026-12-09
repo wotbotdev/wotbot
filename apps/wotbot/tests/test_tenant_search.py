@@ -6,11 +6,8 @@ import asyncio
 import hashlib
 import os
 import unittest
-from importlib.resources import files
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from langchain_core.embeddings import Embeddings
 from sqlalchemy import select
 
@@ -154,34 +151,6 @@ class TenantSearchTestCase(unittest.TestCase):
 
         thing_ids = sorted(thing_id for thing_id, _ in _load_all_things())
         self.assertEqual(thing_ids, ["urn:test:alpha-lamp", "urn:test:default-lamp"])
-
-    def test_migration_moves_existing_chunks_to_their_thing_tenant(self) -> None:
-        # The Thing is created first: below 0019 the runtime role has no rights.
-        with tenant_scope("alpha"), self.sessions() as session:
-            create_thing(session, _td("urn:test:alpha-lamp"))
-            session.commit()
-        config = Config(str(files("wotbot") / "alembic.ini"))
-        command.downgrade(config, "0013_tenant_registry")
-        embedding = "[" + ",".join(["1"] + ["0"] * (self.dimensions - 1)) + "]"
-        with get_connection_pool().connection() as connection:
-            for chunk_id, thing_id in (("c1", "urn:test:alpha-lamp"), ("c2", "urn:test:gone")):
-                connection.execute(
-                    "INSERT INTO search_index_chunks (chunk_id, thing_id, page_content, embedding)"
-                    " VALUES (%s, %s, 'lamp', %s::vector)",
-                    (chunk_id, thing_id, embedding),
-                )
-            connection.commit()
-
-        command.upgrade(config, "head")
-
-        with all_tenants_scope(), self.sessions() as session:
-            rows = session.scalars(
-                select(SearchIndexChunk).order_by(SearchIndexChunk.chunk_id)
-            ).all()
-            self.assertEqual(
-                [(row.chunk_id, row.tenant_id) for row in rows],
-                [("c1", "alpha"), ("c2", "default")],
-            )
 
     def _create_things(self, *tenant_ids: str) -> None:
         for tenant_id in tenant_ids:

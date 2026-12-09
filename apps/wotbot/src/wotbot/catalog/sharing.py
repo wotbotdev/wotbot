@@ -9,7 +9,7 @@ admin shares it with them or with the whole tenant, at one of two levels:
 * ``use``: also write its properties and invoke its actions through WoTBot,
   which applies the credentials stored for it without showing them.
 
-Postgres enforces who sees what (migration ``0026_thing_shares``): the
+Postgres enforces who sees what (migration ``0012_multi_tenancy``): the
 policies on ``things``, the search index and credentials admit only Things
 shared with the person in ``wotbot.user_id`` or with the tenant, unless
 ``wotbot.thing_access`` is ``all``. :func:`thing_access` decides those settings
