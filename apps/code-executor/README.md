@@ -32,7 +32,7 @@ Executed code reaches devices through the `wot` module (`read_property`, `write_
 
 ## Session Model
 
-Each session has its own Python worker process. On POSIX systems, execution happens in a forked child of the current good state:
+Each session has its own Python worker process, started as a fresh interpreter (not a fork of the server). On POSIX systems, execution happens in a forked child of the worker's current good state:
 
 - successful execution promotes the child to the new live worker
 - failed execution keeps the previous good worker state
@@ -125,9 +125,17 @@ required by `save_artifact`.
 
 This service is safer than running code in the main agent process, but it is not a strong sandbox or micro-VM.
 
-Current protections include per-session worker processes, rollback on failure, selected secret removal from the execution environment, a non-root production image, read-only Compose configuration, dropped Linux capabilities, `no-new-privileges`, and CPU, memory, and PID limits.
+Current protections include per-session worker processes, rollback on failure, a non-root production image, read-only Compose configuration, dropped Linux capabilities, `no-new-privileges`, and CPU, memory, and PID limits.
 
-Keep it on an internal network. User code still runs through Python `exec(...)`, can import installed packages, and can make network requests if the container network allows them.
+Executed code runs as the same Unix user as the server, so the server keeps its secrets out of reach:
+
+- Workers start as fresh interpreters, holding none of the server's memory, with only an allowlist of environment variables (`PATH`, `HOME`, locale, a few Python and Matplotlib settings; see `SANDBOX_ENV_NAMES` in [`constants.py`](./code_executor/constants.py)).
+- The server marks itself non-dumpable, so its `/proc` entries (environment with `INTERNAL_API_KEY`, memory) are unreadable to other processes of that user.
+- The container has no init process holding the environment; the server adopts and reaps the worker processes it retires. Start it with `python -m code_executor`, which also covers the `--reload` supervisor.
+- Compose gives the container only the settings it needs (no `env_file`) and puts it on its own internal `sandbox` network, which only its callers (wotbot, job-worker, livekit-agent, ui) share. Code cannot reach the database, Valkey or the WoT runtime.
+- Device access goes through WoTBot with a per-execution token (see [Device Access](#device-access)).
+
+User code still runs through Python `exec(...)`, can import installed packages, and can call the services on the `sandbox` network, which require their own credentials.
 
 ## Development
 
@@ -137,14 +145,14 @@ Keep it on an internal network. User code still runs through Python `exec(...)`,
 docker compose up -d code-executor
 ```
 
-The dev override builds the `builder` stage, bind-mounts the package, exposes port `8888`, and runs Uvicorn with reload.
+The dev override builds the `builder` stage, bind-mounts the package, exposes port `8888`, and runs `python -m code_executor --reload`.
 
 ### Directly
 
 ```bash
 cd apps/code-executor
 pip install -e .
-uvicorn code_executor.api.app:app --host 0.0.0.0 --port 8888 --reload
+python -m code_executor --reload
 ```
 
 ## Environment

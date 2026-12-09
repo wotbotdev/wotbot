@@ -17,4 +17,4 @@ COPY code_executor/ code_executor/
 RUN useradd -m appuser && mkdir -p /tmp/code-executor-artifacts && chown appuser:appuser /tmp/code-executor-artifacts
 USER appuser
 
-ENTRYPOINT ["uvicorn", "code_executor.api.app:app", "--host", "0.0.0.0", "--port", "8888"]
+ENTRYPOINT ["python", "-m", "code_executor"]

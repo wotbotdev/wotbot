@@ -1,9 +1,7 @@
 """Successful worker promotion must preserve resources used by its successor."""
 
 import asyncio
-import multiprocessing as mp
 import os
-from unittest.mock import patch
 
 import pytest
 
@@ -15,8 +13,9 @@ from code_executor.session_pool import SessionPool
 def test_spawned_worker_handoff_does_not_run_inherited_exit_cleanup(
     tmp_path, monkeypatch
 ):
-    # Uvicorn's reload process uses spawn. Its workers leave through Python's
-    # normal exit path, including inherited atexit callbacks, on each promotion.
+    # Workers are fresh processes. Without care they would leave through
+    # Python's normal exit path, including inherited atexit callbacks, on each
+    # promotion.
     monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
     marker = tmp_path / "resource-used-by-live-worker"
 
@@ -47,5 +46,4 @@ def test_spawned_worker_handoff_does_not_run_inherited_exit_cleanup(
         finally:
             await pool.shutdown_all()
 
-    with patch("code_executor.session_pool.mp", mp.get_context("spawn")):
-        asyncio.run(exercise())
+    asyncio.run(exercise())

@@ -14,8 +14,7 @@ from uuid import uuid4
 from code_executor.constants import SESSION_WATCHDOG_GRACE_SECONDS
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import Settings
-from code_executor.processes import pid_is_alive, terminate_pid
-from code_executor.worker import worker_loop
+from code_executor.processes import pid_is_alive, start_worker, terminate_pid
 
 logger = logging.getLogger(__name__)
 
@@ -47,15 +46,12 @@ class SessionPool:
 
         logger.info("Creating isolated process session for %s", session_id)
 
-        parent_conn, child_conn = mp.Pipe()
-        process = mp.Process(
-            target=worker_loop,
-            args=(
-                child_conn,
-                self._artifacts_dir,
-                self._settings.wotbot_url,
-                self._settings.execution_timeout_seconds,
-                self._settings.model_dump(
+        parent_conn, worker_pid = start_worker(
+            {
+                "artifacts_dir": self._artifacts_dir,
+                "wotbot_url": self._settings.wotbot_url,
+                "execution_timeout_seconds": self._settings.execution_timeout_seconds,
+                "file_settings": self._settings.model_dump(
                     include={
                         "artifacts_ttl_seconds",
                         "file_artifacts_ttl_seconds",
@@ -64,13 +60,10 @@ class SessionPool:
                         "artifact_max_execution_bytes",
                     }
                 ),
-            ),
-            daemon=True,
+            }
         )
-        process.start()
-        child_conn.close()
 
-        entry = _SessionEntry(worker_pid=process.pid or -1, parent_conn=parent_conn)
+        entry = _SessionEntry(worker_pid=worker_pid, parent_conn=parent_conn)
         self._sessions[session_id] = entry
         return entry
 

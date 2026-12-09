@@ -112,7 +112,7 @@ services:
     environment:
       LOG_LEVEL: "DEBUG"
       IDLE_TIMEOUT_SECONDS: "600"
-    entrypoint: ["uvicorn", "code_executor.api.app:app", "--host", "0.0.0.0", "--port", "8888", "--reload", "--reload-dir", "code_executor"]
+    entrypoint: ["python", "-m", "code_executor", "--reload"]
 
   wot-runtime:
     build:

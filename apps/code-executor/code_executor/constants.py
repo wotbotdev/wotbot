@@ -4,11 +4,20 @@ RESULT_POLL_INTERVAL_SECONDS = 0.1
 SESSION_WATCHDOG_GRACE_SECONDS = 5
 MAX_STDOUT_CHARS = 2000
 
-SENSITIVE_ENV_VARS = (
-    "INIT_ADMIN_TOKEN",
-    "INTERNAL_API_KEY",
-    "OPENAI_EMBEDDING_API_KEY",
-    "WOT_RUNTIME_API_TOKEN",
-    "WOT_RUNTIME_REGISTRY_TOKEN",
-    "OPENAI_API_KEY",
+# The only environment variables executed code sees. Everything else the
+# executor was started with, in particular INTERNAL_API_KEY, stays out.
+SANDBOX_ENV_NAMES = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LANGUAGE",
+        "TZ",
+        "TMPDIR",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONUNBUFFERED",
+        "PYTHONIOENCODING",
+        "MPLCONFIGDIR",
+    }
 )
+SANDBOX_ENV_PREFIXES = ("LC_",)

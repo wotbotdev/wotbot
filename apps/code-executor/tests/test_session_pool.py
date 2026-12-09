@@ -31,9 +31,8 @@ class SessionConcurrencyTest(unittest.IsolatedAsyncioTestCase):
                 "code_executor.session_pool.pid_is_alive",
                 side_effect=lambda pid: pid == 22 or not started.is_set(),
             ),
-            patch("code_executor.session_pool.mp.Pipe", return_value=(Mock(), Mock())),
             patch(
-                "code_executor.session_pool.mp.Process",
+                "code_executor.session_pool.start_worker",
                 side_effect=AssertionError(
                     "The promoted worker is still handling this session"
                 ),

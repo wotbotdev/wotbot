@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing as mp
 import os
+import sys
 import time
 import traceback
+from multiprocessing.connection import Connection
 from typing import Any
 
 from code_executor.constants import MAX_STDOUT_CHARS, RESULT_POLL_INTERVAL_SECONDS
@@ -228,3 +231,22 @@ def _session_response(result: dict[str, Any]) -> dict[str, Any]:
         "records": result.get("records", []) if result["ok"] else [],
         "reports": result.get("reports", []) if result["ok"] else [],
     }
+
+
+def main(argv: list[str]) -> None:
+    """Run a worker started by :func:`code_executor.processes.start_worker`."""
+    fd, config = int(argv[0]), json.loads(argv[1])
+    worker_loop(
+        Connection(fd),
+        config["artifacts_dir"],
+        config["wotbot_url"],
+        config["execution_timeout_seconds"],
+        config["file_settings"],
+    )
+
+
+if __name__ == "__main__":
+    # Run the imported module, not this __main__ copy of it.
+    from code_executor.worker import main as _main
+
+    _main(sys.argv[1:])

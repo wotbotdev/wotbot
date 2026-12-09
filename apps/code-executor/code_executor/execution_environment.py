@@ -15,10 +15,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from code_executor.constants import MAX_STDOUT_CHARS, SENSITIVE_ENV_VARS
+from code_executor.constants import MAX_STDOUT_CHARS
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models.schemas import StoredRecord
 from code_executor.models.settings import Settings
+from code_executor.processes import sandbox_environment
 from code_executor.wot_client import SandboxWotClient
 
 _LAST_EXPR_GLOBAL = "__code_executor_last_expr__"
@@ -175,8 +176,12 @@ class ExecutionEnvironment:
 
     @staticmethod
     def _prepare_process_environment() -> None:
-        for key in SENSITIVE_ENV_VARS:
-            os.environ.pop(key, None)
+        # Workers already start with only these; this keeps it so wherever
+        # an environment is created.
+        allowed = sandbox_environment(os.environ)
+        for key in list(os.environ):
+            if key not in allowed:
+                del os.environ[key]
 
         os.environ["MPLBACKEND"] = "Agg"
 
