@@ -18,28 +18,22 @@ _PROMOTED_CURRENT_PROCESS = object()
 def worker_loop(
     conn: mp.connection.Connection,
     artifacts_dir: str,
-    runtime_url: str,
-    runtime_api_token: str,
+    wotbot_url: str,
     execution_timeout_seconds: int,
     file_settings: dict[str, Any] | None = None,
 ) -> None:
     """The entry point for the isolated background process."""
-    environment = ExecutionEnvironment(
-        artifacts_dir,
-        runtime_url,
-        runtime_api_token,
-        file_settings,
-    )
+    environment = ExecutionEnvironment(artifacts_dir, wotbot_url, file_settings)
 
     while True:
         try:
             message = conn.recv()
             if message is None:
                 break
-            code, execution_id = message
+            code, execution_id, wot_token = message
 
             if not hasattr(os, "fork"):
-                result = environment.execute_code(code, execution_id)
+                result = environment.execute_code(code, execution_id, wot_token)
                 conn.send(_session_response(result))
                 continue
 
@@ -48,6 +42,7 @@ def worker_loop(
                 code,
                 execution_timeout_seconds,
                 execution_id,
+                wot_token,
             )
             if outcome is _PROMOTED_CURRENT_PROCESS:
                 continue
@@ -73,13 +68,16 @@ def _execute_with_rollback(
     code: str,
     execution_timeout_seconds: int,
     execution_id: str,
+    wot_token: str | None = None,
 ) -> tuple[dict[str, Any], bool] | object:
     result_reader, result_writer = mp.Pipe(duplex=False)
     child_pid = os.fork()
 
     if child_pid == 0:
         result_reader.close()
-        result = _run_child_code(environment, code, result_writer, execution_id)
+        result = _run_child_code(
+            environment, code, result_writer, execution_id, wot_token
+        )
         result_writer.close()
 
         if result.get("ok"):
@@ -102,6 +100,7 @@ def _run_child_code(
     code: str,
     result_writer: mp.connection.Connection,
     execution_id: str | None = None,
+    wot_token: str | None = None,
 ) -> dict[str, Any]:
     result = {
         "ok": False,
@@ -110,7 +109,7 @@ def _run_child_code(
         "plotly": [],
     }
     try:
-        result = environment.execute_code(code, execution_id)
+        result = environment.execute_code(code, execution_id, wot_token)
         result_writer.send(result)
     except BaseException as exc:
         result = {

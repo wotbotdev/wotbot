@@ -6,6 +6,9 @@ from pydantic import BaseModel, Field
 class ExecuteRequest(BaseModel):
     session_id: str
     code: str
+    # Lets this execution's ``wot`` calls act for whoever runs it; without one
+    # the code cannot reach devices.
+    wot_token: str | None = None
 
 
 class WotCall(BaseModel):

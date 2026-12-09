@@ -26,8 +26,7 @@ def test_failed_run_keeps_status_actions_and_previous_session_state(
         _env_file=None,
         artifacts_dir=str(tmp_path / "artifacts"),
         internal_api_key="test-execution",
-        wot_runtime_url="http://runtime.invalid",
-        wot_runtime_api_token="",
+        wotbot_url="http://wotbot.invalid",
         execution_timeout_seconds=20,
     )
     headers = {"Authorization": "Bearer test-execution"}

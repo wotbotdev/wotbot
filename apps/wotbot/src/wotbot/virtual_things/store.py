@@ -13,6 +13,7 @@ from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
 from wotbot.jobs.records.td import build_virtual_record_td
 from wotbot.virtual_things.db import VirtualThing, VirtualThingBinding
+from wotbot.tenants.context import DEFAULT_TENANT_ID
 from wotbot.virtual_things.schemas import (
     DefineVirtualThingRequest,
     VirtualThingBindingSpec,
@@ -42,6 +43,8 @@ class VirtualThingRuntimeBinding:
     cache_ttl_seconds: int
     shared_state: dict[str, Any]
     shared_state_version: int
+    # The virtual Thing's tenant: its handlers run there.
+    tenant_id: str = DEFAULT_TENANT_ID
 
 
 class VirtualThingStore:
@@ -458,6 +461,7 @@ def _runtime_binding_from_rows(
         cache_ttl_seconds=binding.cache_ttl_seconds,
         shared_state=dict(thing.shared_state or {}),
         shared_state_version=thing.shared_state_version or 1,
+        tenant_id=thing.tenant_id,
     )
 
 

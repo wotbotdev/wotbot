@@ -31,8 +31,7 @@ class ExecutionEnvironment:
     def __init__(
         self,
         artifacts_dir: str,
-        runtime_url: str,
-        runtime_api_token: str,
+        wotbot_url: str,
         file_settings: dict[str, Any] | None = None,
     ) -> None:
         self.artifacts_dir = artifacts_dir
@@ -52,15 +51,21 @@ class ExecutionEnvironment:
         self._load_runtime_modules()
         self._install_plotly_renderer()
 
-        self.wot = SandboxWotClient(
-            runtime_url,
-            runtime_api_token,
-            self.wot_calls.append,
-        )
+        self.wot = SandboxWotClient(wotbot_url, self.wot_calls.append)
         self._register_wot_module()
         self.user_globals = self._build_user_globals()
 
     def execute_code(
+        self, code: str, execution_id: str | None = None, wot_token: str | None = None
+    ) -> dict[str, Any]:
+        # Device calls act for whoever runs this execution, and only during it.
+        self.wot.set_token(wot_token)
+        try:
+            return self._execute_code(code, execution_id)
+        finally:
+            self.wot.set_token(None)
+
+    def _execute_code(
         self, code: str, execution_id: str | None = None
     ) -> dict[str, Any]:
         self.execution_id = execution_id or uuid.uuid4().hex

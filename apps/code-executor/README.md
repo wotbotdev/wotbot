@@ -26,6 +26,10 @@ wotbot run_code / jobs / virtual Thing dispatcher
 
 Chat turns use the thread id as the code-executor session id so analysis state follows the conversation. Jobs and virtual Thing bindings use their own stable session ids.
 
+## Device Access
+
+Executed code reaches devices through the `wot` module (`read_property`, `write_property`, `invoke_action`). It holds no service credential. Each `POST /execute` carries a `wot_token` that `wotbot` issues for that execution: it acts for whoever runs the code (the chat user, a job's owner, a virtual Thing) in their tenant, and allows at most reading and operating Things, within that person's rights. The `wot` client sends its calls with this token to `wotbot`'s runtime routes (`WOTBOT_URL` + `/api/wot/runtime/...`), which check it like any other credential. The token is only set while its execution runs, and `wotbot` revokes it as soon as the execution returns. Without a token, device calls fail.
+
 ## Session Model
 
 Each session has its own Python worker process. On POSIX systems, execution happens in a forked child of the current good state:
@@ -145,7 +149,7 @@ uvicorn code_executor.api.app:app --host 0.0.0.0 --port 8888 --reload
 
 ## Environment
 
-Settings are defined in [`code_executor/models/settings.py`](./code_executor/models/settings.py). The main groups are session limits, execution timeout, artifact storage and TTL, logging, internal auth, and WoT runtime access.
+Settings are defined in [`code_executor/models/settings.py`](./code_executor/models/settings.py). The main groups are session limits, execution timeout, artifact storage and TTL, logging, internal auth, and `WOTBOT_URL` for device access.
 
 ## Important Files
 

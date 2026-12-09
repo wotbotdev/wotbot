@@ -28,7 +28,7 @@ from code_executor.utils import plotly_json_to_html
 async def execute(req: ExecuteRequest, request: Request):
     pool = request.app.state.pool
     try:
-        result = await pool.execute(req.session_id, req.code)
+        result = await pool.execute(req.session_id, req.code, wot_token=req.wot_token)
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
     return ExecuteResponse(**result)

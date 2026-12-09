@@ -4,8 +4,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from wotbot.auth.actor import current_actor
 from wotbot.clients.code_executor import CodeExecutionUncertainError
+from wotbot.tenants.context import all_tenants_active, all_tenants_scope, current_tenant_id
 from wotbot.virtual_things.handler import (
+    VIRTUAL_THING_ACTOR,
     RESULT_PREFIX,
     HandlerContext,
     VirtualThingHandlerError,
@@ -163,6 +166,22 @@ class VirtualThingExecutionStatusTestCase(unittest.IsolatedAsyncioTestCase):
                 input_value=None,
                 state={},
             )
+
+    async def test_handlers_act_for_their_virtual_thing_in_its_tenant(self) -> None:
+        seen = []
+
+        async def execute(**_kwargs):
+            seen.append((current_tenant_id(), all_tenants_active(), current_actor()))
+            return {"ok": False, "error": "stop here", "stdout": ""}
+
+        binding = SimpleNamespace(**vars(self.binding), tenant_id="alpha")
+        # The servient calls in with a context that spans every tenant.
+        with all_tenants_scope(), self.assertRaises(VirtualThingHandlerError):
+            await VirtualThingHandlerRunner(SimpleNamespace(execute=execute)).run_handler(
+                binding, input_value=None, state={}
+            )
+        self.assertEqual(seen, [("alpha", False, VIRTUAL_THING_ACTOR)])
+        self.assertEqual(VIRTUAL_THING_ACTOR.scopes, {"things:read", "things:write"})
 
     async def test_uncertain_execution_preserves_recovery_guidance(self) -> None:
         executor = AsyncMock()

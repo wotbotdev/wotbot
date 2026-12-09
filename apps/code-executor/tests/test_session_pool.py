@@ -17,7 +17,7 @@ class SessionConcurrencyTest(unittest.IsolatedAsyncioTestCase):
     async def test_request_during_worker_handoff_keeps_the_same_session(self):
         started, release = asyncio.Event(), asyncio.Event()
 
-        async def communicate(entry, code, execution_id):
+        async def communicate(entry, code, execution_id, wot_token=None):
             if code == "first":
                 started.set()
                 await release.wait()
@@ -53,7 +53,7 @@ class SessionConcurrencyTest(unittest.IsolatedAsyncioTestCase):
         started, release = asyncio.Event(), asyncio.Event()
         communication_cancelled = []
 
-        async def communicate(entry, code, execution_id):
+        async def communicate(entry, code, execution_id, wot_token=None):
             if code == "first":
                 file = self.pool._file_store.save(
                     execution_id, "partial", filename="data.txt"

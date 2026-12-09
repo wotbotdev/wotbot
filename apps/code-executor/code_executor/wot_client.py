@@ -10,19 +10,24 @@ from typing import Any
 
 
 class SandboxWotClient:
-    """Synchronous client for direct WoT device interactions from the sandbox."""
+    """Synchronous client for WoT device interactions from the sandbox.
+
+    Calls go through WoTBot's runtime routes with the token of the current
+    execution, so they act for whoever runs the code: in their tenant, with
+    their rights. Outside an execution, or without a token, there is no access.
+    """
 
     def __init__(
         self,
-        base_url: str,
-        token: str,
+        wotbot_url: str,
         record_call: Callable[[dict[str, Any]], None],
     ) -> None:
-        self._base_url = base_url.rstrip("/")
-        self._headers = {"Content-Type": "application/json"}
+        self._base_url = wotbot_url.rstrip("/") + "/api/wot"
+        self._token: str | None = None
         self._record_call = record_call
-        if token:
-            self._headers["Authorization"] = f"Bearer {token}"
+
+    def set_token(self, token: str | None) -> None:
+        self._token = token or None
 
     def read_property(
         self,
@@ -94,10 +99,15 @@ class SandboxWotClient:
     def _post(self, path: str, body: dict[str, Any]) -> Any:
         import requests as _req
 
+        if self._token is None:
+            raise RuntimeError("This code has no access to devices.")
         resp = _req.post(
             f"{self._base_url}{path}",
             json=body,
-            headers=self._headers,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._token}",
+            },
             timeout=120,
         )
         if not resp.ok:

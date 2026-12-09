@@ -23,6 +23,7 @@ def _import_models_for_metadata() -> None:
     """Register all SQLAlchemy models on Base.metadata for autogenerate."""
     import wotbot.agent_api.models
     import wotbot.api_keys.models
+    import wotbot.auth.run_tokens
     import wotbot.catalog.credentials.models
     import wotbot.catalog.events.models
     import wotbot.catalog.models

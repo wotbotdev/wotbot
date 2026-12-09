@@ -53,8 +53,7 @@ class SessionPool:
             args=(
                 child_conn,
                 self._artifacts_dir,
-                self._settings.wot_runtime_url,
-                self._settings.wot_runtime_api_token,
+                self._settings.wotbot_url,
                 self._settings.execution_timeout_seconds,
                 self._settings.model_dump(
                     include={
@@ -87,7 +86,9 @@ class SessionPool:
         del self._sessions[session_id]
         return False
 
-    async def execute(self, session_id: str, code: str) -> dict[str, Any]:
+    async def execute(
+        self, session_id: str, code: str, *, wot_token: str | None = None
+    ) -> dict[str, Any]:
         """Execute code in the isolated session process, return artifacts and stdout."""
         while True:
             async with self._lock:
@@ -100,13 +101,15 @@ class SessionPool:
                         continue
                     if not self._worker_is_available(session_id, entry):
                         continue
-                return await self._execute_entry(entry, code)
+                return await self._execute_entry(entry, code, wot_token)
 
-    async def _execute_entry(self, entry: _SessionEntry, code: str) -> dict[str, Any]:
+    async def _execute_entry(
+        self, entry: _SessionEntry, code: str, wot_token: str | None = None
+    ) -> dict[str, Any]:
         entry.last_used = time.time()
         execution_id = uuid4().hex
         communication = asyncio.create_task(
-            self._communicate(entry, code, execution_id)
+            self._communicate(entry, code, execution_id, wot_token)
         )
         try:
             cancellation = None
@@ -149,13 +152,14 @@ class SessionPool:
         entry: _SessionEntry,
         code: str,
         execution_id: str,
+        wot_token: str | None = None,
     ) -> dict[str, Any]:
         timeout = self._settings.execution_timeout_seconds
         watchdog_timeout = timeout + SESSION_WATCHDOG_GRACE_SECONDS
         loop = asyncio.get_event_loop()
 
         def _send_and_receive() -> dict[str, Any]:
-            entry.parent_conn.send((code, execution_id))
+            entry.parent_conn.send((code, execution_id, wot_token))
             if not entry.parent_conn.poll(watchdog_timeout):
                 raise TimeoutError(
                     "Code execution session became unresponsive while waiting "

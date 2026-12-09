@@ -1,13 +1,36 @@
 """Execution retries must not replay programs after an ambiguous response."""
 
 import asyncio
+import json
 from unittest.mock import patch
 
 import httpx
 import pytest
 
+from wotbot.auth import actor as actor_module
+from wotbot.auth.actor import Actor, actor_scope
 from wotbot.clients.code_executor import CodeExecutionUncertainError, CodeExecutorClient
 from wotbot.core.settings import Settings
+from wotbot.tenants.context import all_tenants_scope, tenant_scope
+
+
+class _RunTokens:
+    """Records the tokens a client issues and revokes, without a database."""
+
+    def __init__(self) -> None:
+        self.issued: list[tuple[Actor, str]] = []
+        self.revoked: list[str] = []
+
+    def issue(self, actor: Actor, tenant_id: str, *, ttl) -> str:
+        self.issued.append((actor, tenant_id))
+        return f"wbr_test{len(self.issued)}"
+
+    def revoke(self, token: str) -> None:
+        self.revoked.append(token)
+
+
+def _client(run_tokens: _RunTokens | None = None) -> CodeExecutorClient:
+    return CodeExecutorClient(settings(), run_tokens=run_tokens or _RunTokens())
 
 
 def settings():
@@ -55,7 +78,7 @@ def test_uncertain_execution_is_never_replayed(failure):
         pytest.raises(CodeExecutionUncertainError, match="may already have applied"),
     ):
         asyncio.run(
-            CodeExecutorClient(settings()).execute(
+            _client().execute(
                 session_id="test",
                 code="wot.invoke_action('urn:test:device', 'toggle')",
             )
@@ -81,7 +104,7 @@ def test_failures_before_sending_can_retry(failure):
         "wotbot.clients.code_executor.httpx.AsyncClient",
         side_effect=lambda **kw: real_client(transport=httpx.MockTransport(execute), **kw),
     ):
-        result = asyncio.run(CodeExecutorClient(settings()).execute(session_id="test", code="pass"))
+        result = asyncio.run(_client().execute(session_id="test", code="pass"))
     assert result["ok"] is True
     assert attempts == 2
     assert len(applied) == 1
@@ -102,7 +125,7 @@ def test_http_rejection_is_not_retried():
         ),
         pytest.raises(httpx.HTTPStatusError),
     ):
-        asyncio.run(CodeExecutorClient(settings()).execute(session_id="test", code="pass"))
+        asyncio.run(_client().execute(session_id="test", code="pass"))
     assert len(attempts) == 1
 
 
@@ -122,7 +145,7 @@ def test_invalid_response_is_uncertain_and_not_retried(body):
         ),
         pytest.raises(CodeExecutionUncertainError),
     ):
-        asyncio.run(CodeExecutorClient(settings()).execute(session_id="test", code="pass"))
+        asyncio.run(_client().execute(session_id="test", code="pass"))
     assert len(attempts) == 1
 
 
@@ -151,7 +174,7 @@ def test_artifact_read_enforces_actual_size_and_closes_stream(limit):
         "wotbot.clients.code_executor.httpx.AsyncClient",
         side_effect=lambda **kw: real_client(transport=httpx.MockTransport(download), **kw),
     ):
-        read = CodeExecutorClient(settings()).read_artifact("chart name.png", max_bytes=limit)
+        read = _client().read_artifact("chart name.png", max_bytes=limit)
         if limit < 6:
             with pytest.raises(ValueError, match="size limit"):
                 asyncio.run(read)
@@ -184,9 +207,7 @@ def test_cancelled_artifact_read_closes_upstream():
                 **kw,
             ),
         ):
-            task = asyncio.create_task(
-                CodeExecutorClient(settings()).read_artifact("image.png", max_bytes=100)
-            )
+            task = asyncio.create_task(_client().read_artifact("image.png", max_bytes=100))
             await asyncio.wait_for(started.wait(), timeout=1)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -194,3 +215,62 @@ def test_cancelled_artifact_read_closes_upstream():
         assert content.closed
 
     asyncio.run(run())
+
+
+def _run(client: CodeExecutorClient, respond) -> list[dict]:
+    sent = []
+
+    def execute(request):
+        sent.append(json.loads(request.content))
+        return respond(request)
+
+    real_client = httpx.AsyncClient
+    with patch(
+        "wotbot.clients.code_executor.httpx.AsyncClient",
+        side_effect=lambda **kw: real_client(transport=httpx.MockTransport(execute), **kw),
+    ):
+        try:
+            asyncio.run(client.execute(session_id="chat-1", code="wot.read_property('a', 'b')"))
+        except Exception:
+            pass
+    return sent
+
+
+def test_code_reaches_devices_with_a_token_for_the_current_actor_only_while_it_runs():
+    member = Actor(scopes=frozenset({"agent:invoke", "things:read"}), user_id="u-1")
+    tokens = _RunTokens()
+    with tenant_scope("alpha"), actor_scope(member):
+        sent = _run(_client(tokens), lambda request: httpx.Response(200, json={"ok": True}))
+    assert tokens.issued == [(member, "alpha")]
+    assert [body["wot_token"] for body in sent] == ["wbr_test1"]
+    assert tokens.revoked == ["wbr_test1"]
+
+    # Also when the execution fails.
+    tokens = _RunTokens()
+    with tenant_scope("alpha"), actor_scope(member):
+        _run(_client(tokens), lambda request: httpx.Response(500, json={"detail": "boom"}))
+    assert tokens.revoked == ["wbr_test1"]
+
+
+def test_device_access_lasts_through_every_attempt_of_one_execution():
+    client = CodeExecutorClient(
+        Settings(
+            _env_file=None,
+            code_executor_retry_attempts=3,
+            code_executor_retry_backoff_seconds=1.0,
+        )
+    )
+    # Three attempts of up to 60 s, 1 s and 2 s of backoff, and a margin.
+    assert client._run_token_ttl(60).total_seconds() == 3 * 60 + 1 + 2 + 30
+
+
+def test_code_gets_no_device_access_without_an_actor_or_a_single_tenant(monkeypatch):
+    tokens = _RunTokens()
+    with all_tenants_scope():
+        sent = _run(_client(tokens), lambda request: httpx.Response(200, json={"ok": True}))
+    assert sent[0]["wot_token"] is None
+
+    monkeypatch.setattr(actor_module, "_unbound", None)
+    sent = _run(_client(tokens), lambda request: httpx.Response(200, json={"ok": True}))
+    assert sent[0]["wot_token"] is None
+    assert tokens.issued == []

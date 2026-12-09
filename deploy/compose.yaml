@@ -245,7 +245,8 @@ services:
       IDLE_TIMEOUT_SECONDS: "1800"
       MAX_SESSIONS: "50"
       LOG_LEVEL: "INFO"
-      WOT_RUNTIME_URL: "http://wot-runtime:3003"
+      # Code reaches devices through WoTBot, with a token per execution.
+      WOTBOT_URL: "http://wotbot:8123"
       ARTIFACTS_DIR: "/tmp/code-executor-artifacts"
     restart: unless-stopped
 
