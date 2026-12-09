@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Text, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -35,6 +35,8 @@ class Thing(TenantScoped, Base):
             unique=True,
             postgresql_where=text("origin_kind = 'discovery'"),
         ),
+        # Target of tenant-consistent foreign keys (thing_shares).
+        UniqueConstraint("tenant_id", "id", name="uq_things_tenant_id_id"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)

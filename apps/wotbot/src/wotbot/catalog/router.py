@@ -1,6 +1,8 @@
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from wotbot.auth import User, require_scopes
 from wotbot.catalog import serialize_thing, validate_document
@@ -11,6 +13,8 @@ from wotbot.catalog.enrichment import (
     load_enrichment_config,
 )
 from wotbot.catalog.ids import decode_thing_id
+from wotbot.catalog.models import Thing
+from wotbot.catalog.sharing import Share, ThingShare, list_shares, replace_shares
 from wotbot.catalog.service import (
     ThingCatalogQueryService,
     ThingCatalogWriteService,
@@ -20,6 +24,30 @@ from wotbot.core.llm import make_llm
 from wotbot.core.settings import Settings
 
 router = APIRouter(prefix="/api", tags=["things"])
+
+
+class ShareBody(BaseModel):
+    # None shares the Thing with everyone in the tenant.
+    user_id: str | None = None
+    level: Literal["view", "use"]
+
+
+class SharesBody(BaseModel):
+    shares: list[ShareBody] = Field(default_factory=list)
+
+
+def _share_view(share: ThingShare) -> dict[str, Any]:
+    return {
+        "user_id": share.user_id,
+        "level": share.level,
+        "created_by": share.created_by,
+        "created_at": share.created_at.isoformat() if share.created_at else None,
+    }
+
+
+def _require_thing(session: Any, thing_id: str) -> None:
+    if session.scalar(select(Thing.id).where(Thing.id == thing_id)) is None:
+        raise HTTPException(status_code=404, detail=f"Thing '{thing_id}' was not found")
 
 
 @router.get("/things/{thing_id}/properties")
@@ -115,6 +143,51 @@ def list_owned_things(
         per_page=per_page,
         origin_kind=origin_kind.strip() or None,
     )
+
+
+# Declared before /things/{thing_id:path}, which would otherwise match.
+@router.get("/things/{thing_id:path}/shares")
+def get_thing_shares(
+    thing_id: str,
+    session: SessionDep,
+    _user: User = Depends(require_scopes(["things:write"])),
+) -> dict[str, Any]:
+    """Who may view or use the Thing, besides those who may change Things."""
+    decoded = decode_thing_id(thing_id)
+    _require_thing(session, decoded)
+    return {"thing_id": decoded, "shares": [_share_view(s) for s in list_shares(session, decoded)]}
+
+
+@router.put("/things/{thing_id:path}/shares")
+def put_thing_shares(
+    thing_id: str,
+    body: SharesBody,
+    session: SessionDep,
+    user: User = Depends(require_scopes(["things:write"])),
+) -> dict[str, Any]:
+    """Replace the Thing's shares: a user, or everyone (no user), to view or use it."""
+    from wotbot.users.models import UserAccount
+
+    decoded = decode_thing_id(thing_id)
+    _require_thing(session, decoded)
+    grantees = [share.user_id for share in body.shares]
+    if len(set(grantees)) != len(grantees):
+        raise HTTPException(status_code=422, detail="Each user, and everyone, may appear once")
+    named = {grantee for grantee in grantees if grantee is not None}
+    known = set(session.scalars(select(UserAccount.id).where(UserAccount.id.in_(named))))
+    if named - known:
+        raise HTTPException(
+            status_code=422,
+            detail="Unknown users in this tenant: " + ", ".join(sorted(named - known)),
+        )
+    shares = replace_shares(
+        session,
+        decoded,
+        [Share(user_id=share.user_id, level=share.level) for share in body.shares],
+        created_by=user.account_id or user.user_id,
+    )
+    session.commit()
+    return {"thing_id": decoded, "shares": [_share_view(s) for s in shares]}
 
 
 @router.post("/things/{thing_id:path}/enrich")

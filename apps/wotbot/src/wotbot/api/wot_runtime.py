@@ -101,6 +101,8 @@ async def _call(coro) -> dict[str, Any]:
         return await coro
     except LookupError as exc:  # Thing not visible in the caller's tenant
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:  # Thing shared with the caller only to view
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except Exception as exc:  # pragma: no cover - transport/connection failures
@@ -124,11 +126,13 @@ async def read_property(
     )
 
 
+# Writing and acting need things:read and the Thing shared for use (or the
+# right to change Things); the runtime client checks the share.
 @router.post("/write-property")
 async def write_property(
     body: WritePropertyBody,
     request: Request,
-    _user: User = Depends(require_scopes(["things:write"])),
+    _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
     return await _call(
         _runtime_client(request).write_property(
@@ -147,7 +151,7 @@ async def write_property(
 async def invoke_action(
     body: InvokeActionBody,
     request: Request,
-    _user: User = Depends(require_scopes(["things:write"])),
+    _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
     result = await _call(
         _runtime_client(request).invoke_action(

@@ -15,6 +15,9 @@ any query the filter does not see are limited as well:
 * Sessions copy the active tenant (``context``) into those settings for each
   transaction and whenever it changes mid-transaction. Without them, a
   connection sees no tenant rows at all.
+* The same goes for who may see which Things inside the tenant
+  (``wotbot.thing_access`` and ``wotbot.user_id``, see ``catalog.sharing``).
+  Without them, a connection sees only Things shared with the whole tenant.
 * ``verify_tenant_isolation`` refuses to start the service when any of this is
   not in effect.
 """
@@ -33,6 +36,8 @@ from wotbot.tenants.context import all_tenants_active, current_tenant_id
 APP_ROLE = "wotbot_app"
 TENANT_SETTING = "wotbot.tenant_id"
 ALL_TENANTS_SETTING = "wotbot.all_tenants"
+THING_ACCESS_SETTING = "wotbot.thing_access"
+USER_SETTING = "wotbot.user_id"
 
 # Tables whose rows belong to one tenant and carry a row-level security policy.
 # Must list the table of every TenantScoped model (a test checks this).
@@ -54,12 +59,15 @@ TENANT_TABLES: tuple[str, ...] = (
     "panel_validation_reports",
     "virtual_things",
     "virtual_thing_bindings",
+    "thing_shares",
 )
 
 _APPLIED = "wotbot_tenant_settings"
 _SET_SETTINGS = text(
     "SELECT set_config(:tenant_setting, :tenant_id, true), "
-    "set_config(:all_setting, :all_tenants, true)"
+    "set_config(:all_setting, :all_tenants, true), "
+    "set_config(:access_setting, :thing_access, true), "
+    "set_config(:user_setting, :user_id, true)"
 )
 _ENGINE_MARKER = "_wotbot_app_role_installed"
 _SESSION_MARKER = "_wotbot_tenant_settings_installed"
@@ -94,12 +102,14 @@ def install_app_role(engine: Engine) -> None:
 # -- per-transaction tenant settings ------------------------------------------------
 
 
-def _desired() -> tuple[str, bool]:
-    return current_tenant_id(), all_tenants_active()
+def _desired() -> tuple[str, bool, str, str]:
+    from wotbot.catalog.sharing import thing_access
+
+    return current_tenant_id(), all_tenants_active(), *thing_access()
 
 
-def _apply(connection: Connection, desired: tuple[str, bool]) -> None:
-    tenant_id, all_tenants = desired
+def _apply(connection: Connection, desired: tuple[str, bool, str, str]) -> None:
+    tenant_id, all_tenants, access, user_id = desired
     connection.execute(
         _SET_SETTINGS,
         {
@@ -107,6 +117,10 @@ def _apply(connection: Connection, desired: tuple[str, bool]) -> None:
             "tenant_id": tenant_id,
             "all_setting": ALL_TENANTS_SETTING,
             "all_tenants": "on" if all_tenants else "off",
+            "access_setting": THING_ACCESS_SETTING,
+            "thing_access": access,
+            "user_setting": USER_SETTING,
+            "user_id": user_id,
         },
     )
 
@@ -144,7 +158,7 @@ def _after_transaction_end(session: Session, _transaction: SessionTransaction) -
 
 
 def install_tenant_settings(target: Any) -> None:
-    """Keep ``wotbot.tenant_id``/``wotbot.all_tenants`` in step with the active tenant.
+    """Keep the ``wotbot.*`` settings in step with the active tenant and actor.
 
     ``target`` is a ``sessionmaker`` or ``Session`` bound to Postgres (idempotent).
     """

@@ -15,6 +15,7 @@ from wotbot.api_keys.models import ApiKey
 from wotbot.api_keys.router import router as api_keys_router
 from wotbot.auth.router import router as me_router
 from wotbot.catalog.router import router as things_router
+from wotbot.catalog.sharing import Share, replace_shares
 from wotbot.catalog.store import create_thing
 from wotbot.core.config import get_settings
 from wotbot.core.database import (
@@ -79,6 +80,10 @@ class UsersTestCase(unittest.TestCase):
         for tenant_id in ("alpha", "beta"):
             with tenant_scope(tenant_id), self.sessions() as session:
                 create_thing(session, _td(f"urn:test:{tenant_id}-lamp"))
+                # Readable by everyone in the tenant (members need a share).
+                replace_shares(
+                    session, f"urn:test:{tenant_id}-lamp", [Share(None, "view")], created_by=None
+                )
                 session.commit()
         app = FastAPI()
         for router in (things_router, me_router, tenants_router, api_keys_router, users_router):

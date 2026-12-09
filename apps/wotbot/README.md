@@ -349,8 +349,9 @@ The agent acts with the rights of whoever it works for: the signed-in user in a 
 | Tools | Scopes |
 | --- | --- |
 | Read Things and live data, observe and subscribe | `things:read` |
+| Write properties, invoke actions | `things:read`, and the Thing [shared for use](#sharing-things) |
 | Search the catalog (`things_search`, SPARQL) | `search:read` |
-| Write properties, invoke actions, add or change Things, virtual Things | `things:write` |
+| Add or change Things, virtual Things | `things:write` |
 | Delete Things or virtual Things | `things:delete` |
 | Search external sources and onboard from them | `sources:manage` (onboarding also `things:write`) |
 
@@ -358,7 +359,20 @@ The model is only offered the tools the person may use and is told what they may
 
 Code the agent runs (`run_code`, analysis jobs) reaches devices with the same rights: each execution gets a short-lived token for the person and tenant it runs for, limited to reading and operating Things, which the code executor presents to `/api/wot/runtime` ([`auth/run_tokens.py`](./src/wotbot/auth/run_tokens.py)). It is revoked when the execution returns. Virtual Thing handlers act for their virtual Thing: they read and operate Things of its own tenant.
 
-So a member can ask about, search and read Things through the agent, but not operate devices, change the catalog or use discovery sources. An API key that only has `agent:invoke` can no longer use the agent's Thing tools: give it the scopes it needs, such as `things:read` and `search:read`.
+So a member can ask about, search and read the Things shared with them through the agent and operate those shared for use, but not change the catalog or use discovery sources. An API key that only has `agent:invoke` can no longer use the agent's Thing tools: give it the scopes it needs, such as `things:read` and `search:read`.
+
+### Sharing Things
+
+Things (devices, datasets, APIs, dataspace assets, MCP tools) are managed by the tenant's admins. Whoever may change or delete Things or their credentials, or manage the platform (`things:write`, `things:delete`, `credentials:read`, `credentials:write`, `platform:manage`), sees and operates every Thing of the tenant. Everyone else, members and keys without those scopes, sees a Thing only once it is shared with them or with the whole tenant, at one of two levels:
+
+| Level | May |
+| --- | --- |
+| `view` | see the Thing, find it in search, read its properties, observe and subscribe |
+| `use` | also write its properties and invoke its actions, with the credentials stored for it, which they never see |
+
+A new Thing is shared with nobody. `GET /api/things/{id}/shares` lists a Thing's shares and `PUT /api/things/{id}/shares` replaces them (both need `things:write`), with a body like `{"shares": [{"user_id": "<user id>", "level": "use"}, {"level": "view"}]}`; a share without `user_id` is for everyone in the tenant. Shares go away with their Thing or user. When the migration introduced sharing, every existing Thing was shared with its whole tenant to view.
+
+Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wotbot/catalog/sharing.py), migration `0026_thing_shares`): each transaction carries whether the caller manages Things and who they are, and policies on `things`, the search index and Thing credentials admit only what the caller may see. Raw SQL, search, SPARQL, agent tools and code all see the same Things. Only Thing managers can write Things, shares or credentials, and only they see credentials. Writing a property or invoking an action is checked against the share before WoTBot forwards it to the WoT runtime (`403` for a Thing shared to view). Code that acts for nobody sees only Things shared with the whole tenant; background services that need every Thing, such as the search indexer, act for the operator. An event-triggered job runs only while its owner may still see the Thing whose event triggers it.
 
 ### Jobs belong to whoever creates them
 

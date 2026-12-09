@@ -7,9 +7,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
 
+from wotbot.agent.builder import _tool_error_message
 from wotbot.agent.nodes import _active_tools_for_config, _with_caller_context
 from wotbot.agent.tool_access import TOOL_SCOPES, rights_note, tool_allowed
 from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS, wot_registry
@@ -22,6 +25,8 @@ from wotbot.agent_api.raw import build_raw_graph
 from wotbot.auth import actor as actor_module
 from wotbot.auth.actor import OPERATOR, Actor, actor_for, actor_for_caller, actor_scope
 from wotbot.auth.models import User
+from wotbot.catalog.sharing import ThingNotUsableError
+from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.scopes import API_KEY_SCOPES, ROLE_SCOPES
 from wotbot.mcp.server import MCPToolRuntime, profile_tools
 from wotbot.workers.livekit import worker
@@ -35,11 +40,11 @@ ALL_TOOLS = [
     submit_job_record,
     make_route_to_tool(),
 ]
+# Offered to members; each call needs the Thing shared with them for use.
+OPERATE = {"wot_invoke_action", "wot_write_property"}
 CHANGES = {
     "things_upsert",
     "things_delete",
-    "wot_invoke_action",
-    "wot_write_property",
     "create_virtual_thing",
     "delete_virtual_thing",
     "sources_search",
@@ -67,6 +72,7 @@ def test_members_may_read_and_search_but_not_change_things_or_use_sources() -> N
         "wot_read_property",
         "run_code",
         "create_prompt_job",
+        *OPERATE,
     } <= allowed
     assert allowed & CHANGES == set()
     assert all(tool_allowed(tool.name, ADMIN) for tool in ALL_TOOLS)
@@ -87,15 +93,46 @@ def test_a_refused_call_does_nothing_and_says_why() -> None:
     call = _call("wot_invoke_action", {"thing_id": "urn:lamp", "action_name": "toggle"})
 
     with patch.object(wot_registry, "_runtime_client", return_value=runtime):
-        with actor_scope(MEMBER):
+        with actor_scope(Actor(scopes=frozenset({"agent:invoke"}))):
             refused = asyncio.run(wot_registry.wot_invoke_action.ainvoke(call))
         runtime.invoke_action.assert_not_called()
         assert refused.status == "error"
-        assert "things:write" in refused.content
+        assert "things:read" in refused.content
 
         with actor_scope(ADMIN):
             asyncio.run(wot_registry.wot_invoke_action.ainvoke(call))
         runtime.invoke_action.assert_awaited_once()
+
+
+def test_operating_a_thing_shared_only_to_view_is_refused_before_the_runtime() -> None:
+    client = WotRuntimeClient(SimpleNamespace(wot_runtime_url="http://runtime.test"))
+    view_only = ThingNotUsableError(
+        "Thing 'urn:lamp' is shared with the person you act for to view"
+    )
+    # The agent's tool node, which hands tool errors to the model.
+    graph = StateGraph(MessagesState)
+    graph.add_node(
+        "tools", ToolNode([wot_registry.wot_invoke_action], handle_tool_errors=_tool_error_message)
+    )
+    graph.add_edge(START, "tools")
+    node = graph.compile()
+    call = {
+        "id": "call-1",
+        "name": "wot_invoke_action",
+        "args": {"thing_id": "urn:lamp", "action_name": "toggle"},
+    }
+
+    with (
+        patch.object(wot_registry, "_runtime_client", return_value=client),
+        patch.object(client, "_request", AsyncMock(return_value={"ok": True})) as request,
+        patch("wotbot.clients.wot_runtime.require_usable_thing", side_effect=view_only),
+        actor_scope(MEMBER),
+    ):
+        result = asyncio.run(node.ainvoke({"messages": [AIMessage(content="", tool_calls=[call])]}))
+    request.assert_not_called()
+    refused = result["messages"][-1]
+    assert refused.status == "error"
+    assert "to view" in refused.content
 
 
 def test_the_model_is_only_offered_what_the_person_may_use() -> None:
@@ -116,7 +153,7 @@ def test_the_model_is_told_what_the_person_may_not_do() -> None:
     with actor_scope(MEMBER):
         noted = asyncio.run(_with_caller_context(messages))
     assert noted[0] is messages[0]
-    assert "operate devices" in noted[1].content
+    assert "shared with them for use" in noted[1].content
     assert noted[2:] == messages[1:]
 
     with actor_scope(ADMIN):

@@ -15,6 +15,8 @@ from wotbot.api_keys.models import ApiKey
 from wotbot.api_keys.store import create_api_key
 from wotbot.auth import actor as actor_module
 from wotbot.auth.actor import Actor, actor_scope, current_actor
+from wotbot.catalog.sharing import Share, replace_shares
+from wotbot.catalog.store import create_thing
 from wotbot.core.config import get_settings
 from wotbot.core.database import (
     get_connection_pool,
@@ -26,7 +28,7 @@ from wotbot.core.scopes import ROLE_SCOPES
 from wotbot.core.settings import Settings
 from wotbot.jobs.executor import _OWNER_GONE, JobExecutor
 from wotbot.jobs.routes import router as jobs_router
-from wotbot.jobs.schemas import CreateJobRequest
+from wotbot.jobs.schemas import CreateJobRequest, EventTrigger
 from wotbot.jobs.service import JobService
 from wotbot.jobs.stores import JobStore
 from wotbot.tenants import tenant_scope
@@ -57,7 +59,7 @@ def _close_cached_handles() -> None:
 
 def _truncate() -> None:
     with get_connection_pool().connection() as connection:
-        connection.execute("TRUNCATE api_keys, users, threads, jobs CASCADE")
+        connection.execute("TRUNCATE api_keys, users, threads, jobs, things CASCADE")
         connection.execute("DELETE FROM tenants WHERE id <> 'default'")
         connection.commit()
 
@@ -192,6 +194,41 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
         with tenant_scope("alpha"):
             runs = await self.store.list_job_runs(job.id)
         self.assertEqual([run.error for run in runs if run.error], [_OWNER_GONE])
+
+    async def test_event_jobs_stop_when_their_owner_loses_sight_of_the_thing(self) -> None:
+        mia, _ = self._user("mia@example.org")
+        with tenant_scope("alpha"), self.sessions() as session:
+            create_thing(
+                session,
+                {
+                    "@context": "https://www.w3.org/2022/wot/td/v1.1",
+                    "id": "urn:alpha:door",
+                    "title": "Door",
+                    "securityDefinitions": {"nosec_sc": {"scheme": "nosec"}},
+                    "security": "nosec_sc",
+                },
+            )
+            replace_shares(session, "urn:alpha:door", [Share(mia.user_id, "view")], created_by=None)
+            session.commit()
+        request = _REQUEST.model_copy(
+            update={"trigger": EventTrigger(thing_id="urn:alpha:door", event_name="opened")}
+        )
+        with tenant_scope("alpha"), actor_scope(mia):
+            job = await self.store.create_job(request, next_run_at=None, subscription_id="s-1")
+        agent_runner = Mock(run=AsyncMock(return_value={"ok": True, "assistant": "Door opened"}))
+        executor = JobExecutor(
+            Settings(), repo=self.store, agent_runner=agent_runner, event_publisher=_Publisher()
+        )
+        event = {"source": "event", "data": {"opened_by": "someone"}}
+
+        self.assertTrue((await executor.run_job(job.id, event))["ok"])
+        # The event's data no longer reaches Mia once the door is unshared.
+        with tenant_scope("alpha"), self.sessions() as session:
+            replace_shares(session, "urn:alpha:door", [], created_by=None)
+            session.commit()
+        result = await executor.run_job(job.id, event)
+        self.assertIn("can no longer see the Thing 'urn:alpha:door'", result["error"])
+        self.assertEqual(agent_runner.run.await_count, 1)
 
     async def test_jobs_created_through_a_key_act_with_its_scopes_until_revoked(self) -> None:
         with self.sessions() as session:

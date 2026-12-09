@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from wotbot.api.wot_runtime import router as runtime_router
 from wotbot.auth.actor import OPERATOR, Actor
 from wotbot.auth.run_tokens import RunToken, RunTokens, resolve_run_token
+from wotbot.catalog.sharing import Share, replace_shares
 from wotbot.catalog.store import create_thing
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.config import get_settings
@@ -80,6 +81,8 @@ class RunTokensTestCase(unittest.TestCase):
                         "security": "nosec_sc",
                     },
                 )
+                # Readable by everyone in the tenant (members need a share).
+                replace_shares(session, thing_id, [Share(None, "view")], created_by=None)
                 session.commit()
         self.tokens = RunTokens(self.sessions)
         app = FastAPI()

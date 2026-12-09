@@ -37,16 +37,41 @@ from wotbot.jobs.graph_results import (
 from wotbot.jobs.record_summary import submitted_record_summary
 from wotbot.jobs.records import VirtualRecordStore
 from wotbot.jobs.results import JobRunEventPublisher
-from wotbot.jobs.schemas import AnalysisAction, Job, JobRun, StructuredRecordOutput
+from wotbot.jobs.schemas import (
+    AnalysisAction,
+    EventTrigger,
+    Job,
+    JobRun,
+    StructuredRecordOutput,
+)
 from wotbot.jobs.stores import JobStore, utc_now
 from wotbot.search import ThingSearchService, set_active_search_service
 from wotbot.tenants.context import tenant_scope
+from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 
 logger = logging.getLogger(__name__)
 
 _OWNER_GONE = (
     "The job did not run: its owner was deactivated or deleted, or its API key was revoked."
 )
+
+
+def _trigger_hidden(thing_id: str) -> str:
+    return (
+        f"The job did not run: its owner can no longer see the Thing '{thing_id}' "
+        "whose event triggers it. An administrator can share it with them again."
+    )
+
+
+async def _owner_sees_trigger(job: Job) -> bool:
+    """Event jobs only run while their owner may see the Thing that triggers them."""
+    if not isinstance(job.trigger, EventTrigger):
+        return True
+    try:
+        await asyncio.to_thread(require_visible_thing, job.trigger.thing_id)
+    except ThingNotVisibleError:
+        return False
+    return True
 
 
 class BackgroundAgentRunner:
@@ -210,7 +235,14 @@ class JobExecutor:
             result = {"ok": False, "error": _OWNER_GONE, "metadata": {"trigger": trigger}}
         else:
             with actor_scope(actor):
-                if isinstance(job.action, AnalysisAction):
+                if not await _owner_sees_trigger(job):
+                    # The event's data would reach someone no longer allowed to see it.
+                    result = {
+                        "ok": False,
+                        "error": _trigger_hidden(job.trigger.thing_id),
+                        "metadata": {"trigger": trigger},
+                    }
+                elif isinstance(job.action, AnalysisAction):
                     result = await self._run_analysis_job(job, run=run, trigger=trigger)
                 else:
                     result = await self._run_prompt_job(job, run=run, trigger=trigger)

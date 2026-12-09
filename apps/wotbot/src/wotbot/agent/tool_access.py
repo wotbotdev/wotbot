@@ -48,8 +48,9 @@ TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     "things_sparql": ("search:read",),
     "describe_rdf_schema": ("search:read",),
     # Operating devices.
-    "wot_write_property": ("things:write",),
-    "wot_invoke_action": ("things:write",),
+    # Also need the Thing shared for use; the runtime client checks that.
+    "wot_write_property": ("things:read",),
+    "wot_invoke_action": ("things:read",),
     # Changing the catalog.
     "things_validate": ("things:write",),
     "things_upsert": ("things:write",),
@@ -74,8 +75,8 @@ _SCOPE_ABILITIES: dict[str, str] = {
     "things:read": "read Things or their live data",
     "search:read": "search the Thing catalog",
     "things:write": (
-        "operate devices (write properties, invoke actions), add or change Things, "
-        "or build virtual Things"
+        "add, change or share Things, build virtual Things, or operate Things that "
+        "are not shared with them for use"
     ),
     "things:delete": "delete Things",
     "sources:manage": "search external sources or add Things from them",
@@ -112,10 +113,19 @@ def rights_note() -> str | None:
     missing = [ability for scope, ability in _SCOPE_ABILITIES.items() if scope not in actor.scopes]
     if not missing:
         return None
-    return (
+    note = (
         "The person you act for may not "
         + "; ".join(missing)
         + ". Tools for that are not available to you. If asked to do it, say so and that "
         "an administrator can do it for them; do not attempt it another way, for example "
         "with run_code."
     )
+    from wotbot.catalog.sharing import manages_things
+
+    if not manages_things(actor):
+        note += (
+            " You see only the Things shared with them. They may write properties and "
+            "invoke actions only of Things shared with them for use; for the others, "
+            "such calls are refused."
+        )
+    return note

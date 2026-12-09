@@ -33,6 +33,8 @@ class UserAccount(TenantScoped, Base):
     __table_args__ = (
         CheckConstraint("role IN ('member', 'admin', 'platform_admin')", name="ck_users_role"),
         UniqueConstraint("oidc_issuer", "oidc_subject", name="uq_users_oidc_identity"),
+        # Target of tenant-consistent foreign keys (thing_shares).
+        UniqueConstraint("tenant_id", "id", name="uq_users_tenant_id_id"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)

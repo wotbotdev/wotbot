@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from wotbot.auth.actor import OPERATOR, actor_scope
 from wotbot.core.config import Settings
 from wotbot.search.embeddings import (
     create_openai_client,
@@ -81,8 +82,12 @@ class ThingIndexerService:
 
         try:
             # Index into the tenant the Thing belongs to. Events published
-            # before tenants existed carry no tenant and stay in default.
-            with tenant_scope(str(event.get("tenantId") or DEFAULT_TENANT_ID)):
+            # before tenants existed carry no tenant and stay in default. The
+            # indexer works for nobody in particular, so it sees every Thing.
+            with (
+                tenant_scope(str(event.get("tenantId") or DEFAULT_TENANT_ID)),
+                actor_scope(OPERATOR),
+            ):
                 if event_type == "remove":
                     await self._remove_index_entry(thing_id)
                     return

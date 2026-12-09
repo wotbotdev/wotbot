@@ -138,9 +138,11 @@ PUBLIC_UI_ORIGIN=http://localhost:3000
 Use backend and UI URLs reachable by your client. Create an API key with
 `agent:invoke` and send it as `Authorization: Bearer <api-key>`. The agent then
 acts with the key's scopes: add `things:read` and `search:read` to let it read
-and search Things, `things:write` for device actions and catalog changes, and
+and search the Things shared with it (or its owner) and operate those shared for
+use, `things:write` to see and operate every Thing and change the catalog, and
 `sources:manage` for discovery sources (see
-[what the agent may do](apps/wotbot/README.md#what-the-agent-may-do-for-someone)).
+[what the agent may do](apps/wotbot/README.md#what-the-agent-may-do-for-someone)
+and [sharing Things](apps/wotbot/README.md#sharing-things)).
 
 | Connection | URL on the backend | Use it for |
 | --- | --- | --- |

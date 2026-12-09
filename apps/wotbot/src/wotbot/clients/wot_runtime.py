@@ -7,6 +7,7 @@ import aiohttp
 
 from wotbot.clients._base import setting_value as _setting_value
 from wotbot.core.config import Settings
+from wotbot.catalog.sharing import require_usable_thing
 from wotbot.tenants.visibility import require_visible_thing
 
 
@@ -59,6 +60,11 @@ class WotRuntimeClient:
         # The runtime itself sees every tenant, so check the caller's first.
         await asyncio.to_thread(require_visible_thing, thing_id)
 
+    @staticmethod
+    async def _require_usable(thing_id: str) -> None:
+        # Writing and acting need the Thing shared for use (or managing it).
+        await asyncio.to_thread(require_usable_thing, thing_id)
+
     async def subscription_status(self, subscription_id):
         return await self._request(
             "POST", "/runtime/subscription-status", {"subscription_id": subscription_id}
@@ -98,7 +104,7 @@ class WotRuntimeClient:
         uri_variables: dict[str, Any] | None = None,
         form_index: int | None = None,
     ) -> dict[str, Any]:
-        await self._require_visible(thing_id)
+        await self._require_usable(thing_id)
         return await self._request(
             "POST",
             "/runtime/write-property",
@@ -125,7 +131,7 @@ class WotRuntimeClient:
         form_index: int | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        await self._require_visible(thing_id)
+        await self._require_usable(thing_id)
         return await self._request(
             "POST",
             "/runtime/invoke-action",

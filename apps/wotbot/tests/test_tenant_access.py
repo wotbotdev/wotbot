@@ -24,6 +24,7 @@ from wotbot.catalog.credentials.router import router as credentials_router
 from wotbot.catalog.credentials.service import CredentialService
 from wotbot.catalog.models import Thing
 from wotbot.catalog.router import router as things_router
+from wotbot.catalog.sharing import Share, replace_shares
 from wotbot.catalog.store import create_thing
 from wotbot.core.config import get_settings
 from wotbot.core.database import (
@@ -208,6 +209,10 @@ class TenantAccessTestCase(unittest.TestCase):
         for tenant_id in ("default", "alpha", "beta"):
             with tenant_scope(tenant_id), self.sessions() as session:
                 create_thing(session, _td(f"urn:test:{tenant_id}-lamp"))
+                # Readable by every key of the tenant (read-only keys need a share).
+                replace_shares(
+                    session, f"urn:test:{tenant_id}-lamp", [Share(None, "view")], created_by=None
+                )
                 session.commit()
 
         client = self._client()

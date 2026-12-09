@@ -1,5 +1,8 @@
 """Which Things the current context may see, for services outside the database.
 
+Postgres decides what a session sees: the active tenant's Things, and within
+it those shared with the caller unless they manage Things (``catalog.sharing``).
+
 The RDF service keeps every tenant's Things in one store (one named graph
 per Thing). Callers pass it the IDs returned here, and it limits each query to
 those graphs.
@@ -13,7 +16,7 @@ from wotbot.tenants.context import all_tenants_active, current_tenant_id
 
 
 class ThingNotVisibleError(LookupError):
-    """The Thing does not exist in the caller's tenant."""
+    """The Thing does not exist for the caller (other tenant, or not shared)."""
 
 
 def require_visible_thing(thing_id: str) -> None:
@@ -37,7 +40,7 @@ def require_visible_thing(thing_id: str) -> None:
 
 
 def visible_thing_ids() -> list[str] | None:
-    """Thing IDs of the active tenant, or None when nothing is restricted."""
+    """IDs of the Things the caller sees, or None when nothing is restricted."""
     if all_tenants_active():
         return None
 

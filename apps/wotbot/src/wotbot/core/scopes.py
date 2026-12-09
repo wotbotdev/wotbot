@@ -23,6 +23,17 @@ API_KEY_SCOPES: tuple[str, ...] = (
 
 VALID_SCOPES = frozenset(API_KEY_SCOPES)
 
+# Whoever may change or delete Things, manage their credentials, or run the
+# platform sees and operates every Thing of the tenant; everyone else only the
+# Things shared with them (wotbot.catalog.sharing).
+THING_MANAGER_SCOPES: tuple[str, ...] = (
+    "things:write",
+    "things:delete",
+    "credentials:read",
+    "credentials:write",
+    "platform:manage",
+)
+
 # Users get the scopes of their role. platform_admin is not assignable through
 # the API: it is granted from PLATFORM_ADMIN_EMAILS at login.
 ROLE_SCOPES: dict[str, tuple[str, ...]] = {
