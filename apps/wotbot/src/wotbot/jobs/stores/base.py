@@ -93,6 +93,8 @@ def _to_job(row: JobRecord) -> Job:
         name=row.name,
         created_from_thread_id=row.created_from_thread_id,
         job_thread_id=row.job_thread_id,
+        owner_user_id=row.owner_user_id,
+        owner_api_key_id=row.owner_api_key_id,
         interaction_mode=JobInteractionMode(row.interaction_mode),
         action=row.action,
         trigger=row.trigger,

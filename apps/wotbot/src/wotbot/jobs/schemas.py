@@ -230,6 +230,9 @@ class Job(JobDefinition):
     name: str
     created_from_thread_id: str
     job_thread_id: str
+    # The user or API key the job belongs to and acts for; both None for the operator.
+    owner_user_id: str | None = None
+    owner_api_key_id: str | None = None
     enabled: bool
     next_run_at: datetime | None = None
     subscription_id: str | None = None

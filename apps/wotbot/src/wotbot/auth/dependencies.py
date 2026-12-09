@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable
 
 from fastapi import Depends, HTTPException, Request, status
 
+from wotbot.auth.actor import OPERATOR, actor_for, bind_actor
 from wotbot.auth.models import User
 from wotbot.auth.providers import get_current_user, get_session_user_from_token
 from wotbot.users.store import SESSION_TOKEN_PREFIX
@@ -19,8 +20,8 @@ from wotbot.tenants.context import InvalidTenantIdError
 async def require_user(
     request: Request, current_user: User | None = Depends(get_current_user)
 ) -> User:
-    # Async on purpose: FastAPI runs it in the request task, so the tenant
-    # bound here is inherited by the endpoint and by any thread it starts.
+    # Async on purpose: FastAPI runs it in the request task, so the tenant and
+    # actor bound here are inherited by the endpoint and by any thread it starts.
     # A sync dependency would run in a worker thread whose context is discarded.
     if current_user is None:
         raise HTTPException(
@@ -28,6 +29,7 @@ async def require_user(
             detail="Authentication required",
         )
     bind_principal_tenant(current_user)
+    bind_actor(actor_for(current_user))
     selected = request.headers.get(TENANT_HEADER, "").strip()
     if selected:
         await _bind_selected(current_user, selected)
@@ -96,6 +98,7 @@ async def authorize_ui_caller(request: Request, scope: str) -> User | None:
     token = header[7:] if header.startswith("Bearer ") else ""
     if not token.startswith(SESSION_TOKEN_PREFIX):
         verify_internal_api_key_in_tenant(request)
+        bind_actor(OPERATOR)
         return None
 
     session_factory = getattr(request.app.state, "orm_session_factory", None)
@@ -109,6 +112,7 @@ async def authorize_ui_caller(request: Request, scope: str) -> User | None:
             status_code=status.HTTP_403_FORBIDDEN, detail=f"Missing required scopes: {scope}"
         )
     bind_principal_tenant(user)
+    bind_actor(actor_for(user))
     selected = request.headers.get(TENANT_HEADER, "").strip()
     if selected:
         await _bind_selected(user, selected)

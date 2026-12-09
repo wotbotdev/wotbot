@@ -358,6 +358,12 @@ The model is only offered the tools the person may use and is told what they may
 
 So a member can ask about, search and read Things through the agent, but not operate devices, change the catalog or use discovery sources. An API key that only has `agent:invoke` can no longer use the agent's Thing tools: give it the scopes it needs, such as `things:read` and `search:read`.
 
+### Jobs belong to whoever creates them
+
+A job belongs to the person who created it, through a chat or the jobs API, or to the API key whose agent run created it (a key a user created counts as that user). Only the owner, and keys or users with `jobs:manage` (admins), see the job, its runs and its events, change, run or delete it. To everyone else it does not exist (404). A run acts for the owner with the rights they have when it runs, so a job never does more than its owner could do now. If the owner has been deactivated or deleted, or the key revoked, each due run fails with a message saying so; an admin can delete the job.
+
+Jobs created without sign-in have no owner: they run for the operator and only `jobs:manage` sees them. Existing jobs took the owner of the chat or agent API conversation they were created from.
+
 ### Sign-in
 
 Sign-in uses an OpenID Connect provider and is on when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set. Register `<PUBLIC_UI_ORIGIN>/api/auth/callback` as the client's redirect URI and `<PUBLIC_UI_ORIGIN>/login` as its post-logout redirect URI. How the UI keeps and forwards the session is in the [UI README](../ui/README.md#sign-in). The UI server drives the flow through `/api/auth` (`login` and `callback` require `INTERNAL_API_KEY`, so only the UI can start or finish a sign-in):

@@ -8,7 +8,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from wotbot.auth.actor import current_actor
 from wotbot.auth.dependencies import ui_caller
+from wotbot.jobs.access import may_see_job
 from wotbot.jobs.enums import JobRunEventType
 from wotbot.jobs.record_summary import submitted_record_event_message
 from wotbot.jobs.schemas import (
@@ -24,7 +26,9 @@ from wotbot.tenants.context import all_tenants_active, current_tenant_id
 
 router = APIRouter()
 
-# Jobs belong to the tenant; anyone who may use the agent may use them.
+# Anyone who may use the agent may create jobs. Each job is private to its
+# creator and to people with jobs:manage; the service enforces that for the
+# caller, whom authorization binds as the current actor.
 _authorize = ui_caller("agent:invoke")
 
 
@@ -58,6 +62,7 @@ async def stream_job_events(request: Request):
     service = request.app.state.service
     last_event_id = request.headers.get("last-event-id")
     tenant_id, every_tenant = current_tenant_id(), all_tenants_active()
+    actor = current_actor()
 
     async def event_stream():
         yield ": connected\n\n"
@@ -65,6 +70,8 @@ async def stream_job_events(request: Request):
             if await request.is_disconnected():
                 break
             if not every_tenant and event.get("tenant_id") != tenant_id:
+                continue
+            if not may_see_job(event.get("job") or {}, actor):
                 continue
             payload = json.dumps(event, ensure_ascii=True)
             yield f"id: {event_id}\ndata: {payload}\n\n"

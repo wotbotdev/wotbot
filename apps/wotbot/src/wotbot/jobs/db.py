@@ -67,12 +67,17 @@ class JobRecord(TenantScoped, Base):
         ),
         Index("idx_jobs_due", "trigger_kind", "enabled", "next_run_at"),
         Index("idx_jobs_created_from_thread", "created_from_thread_id"),
+        Index("idx_jobs_owner_user", "owner_user_id"),
         Index("idx_jobs_subscription", "subscription_id", "enabled"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     created_from_thread_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # Who created the job (see jobs/access.py). Plain IDs, no foreign keys: when
+    # the user or key is gone the job stays for an admin to see, but no longer runs.
+    owner_user_id: Mapped[str | None] = mapped_column(Text)
+    owner_api_key_id: Mapped[str | None] = mapped_column(Text)
     job_thread_id: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     action_kind: Mapped[str] = mapped_column(
         Text,

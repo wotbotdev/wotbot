@@ -1,0 +1,234 @@
+"""Jobs are private to whoever created them and run with that person's rights."""
+
+from __future__ import annotations
+
+import os
+import unittest
+from datetime import timedelta
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from wotbot.api_keys.models import ApiKey
+from wotbot.api_keys.store import create_api_key
+from wotbot.auth import actor as actor_module
+from wotbot.auth.actor import Actor, actor_scope, current_actor
+from wotbot.core.config import get_settings
+from wotbot.core.database import (
+    get_connection_pool,
+    get_session_factory,
+    get_sqlalchemy_engine,
+    init_db,
+)
+from wotbot.core.scopes import ROLE_SCOPES
+from wotbot.core.settings import Settings
+from wotbot.jobs.executor import _OWNER_GONE, JobExecutor
+from wotbot.jobs.routes import router as jobs_router
+from wotbot.jobs.schemas import CreateJobRequest
+from wotbot.jobs.service import JobService
+from wotbot.jobs.stores import JobStore
+from wotbot.tenants import tenant_scope
+from wotbot.tenants.store import create_tenant
+from wotbot.users.store import create_session, create_user, get_account
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv("WOTBOT_TEST_DATABASE_URL"),
+    reason="WOTBOT_TEST_DATABASE_URL is required for Postgres job tests",
+)
+
+_REQUEST = CreateJobRequest(
+    name="Lamp report",
+    action={"kind": "prompt", "prompt": "Report on the lamp"},
+    trigger={"kind": "time", "schedule": {"kind": "interval", "interval_seconds": 60}},
+)
+
+
+def _close_cached_handles() -> None:
+    if get_connection_pool.cache_info().currsize:
+        get_connection_pool().close()
+    get_connection_pool.cache_clear()
+    get_session_factory.cache_clear()
+    if get_sqlalchemy_engine.cache_info().currsize:
+        get_sqlalchemy_engine().dispose()
+    get_sqlalchemy_engine.cache_clear()
+
+
+def _truncate() -> None:
+    with get_connection_pool().connection() as connection:
+        connection.execute("TRUNCATE api_keys, users, threads, jobs CASCADE")
+        connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+        connection.commit()
+
+
+class _Publisher:
+    async def publish_job_run(self, job_id: str, *, run_id: str | None = None) -> None:
+        return None
+
+
+class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._saved_url = os.environ.get("REGISTRY_DATABASE_URL")
+        os.environ["REGISTRY_DATABASE_URL"] = os.environ["WOTBOT_TEST_DATABASE_URL"]
+        get_settings.cache_clear()
+        _close_cached_handles()
+        init_db()
+        _truncate()
+        self.sessions = get_session_factory()
+        with self.sessions() as session:
+            create_tenant(session, tenant_id="alpha", title="Alpha")
+            session.commit()
+        self.store = JobStore()
+        self.service = JobService(
+            Settings(),
+            repo=self.store,
+            runtime_client=AsyncMock(),
+            schedule_manager=AsyncMock(),
+            record_store=Mock(),
+        )
+        app = FastAPI()
+        app.state.service = self.service
+        app.include_router(jobs_router)
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        _truncate()
+        _close_cached_handles()
+        if self._saved_url is None:
+            os.environ.pop("REGISTRY_DATABASE_URL", None)
+        else:
+            os.environ["REGISTRY_DATABASE_URL"] = self._saved_url
+        get_settings.cache_clear()
+
+    def _user(self, email: str, role: str = "member") -> tuple[Actor, dict[str, str]]:
+        with tenant_scope("alpha"), self.sessions() as session:
+            account = create_user(session, email=email, role=role)
+            token, _ = create_session(session, account.id, ttl=timedelta(hours=1))
+            session.commit()
+        actor = Actor(scopes=frozenset(ROLE_SCOPES[role]), user_id=account.id)
+        return actor, {"Authorization": f"Bearer {token}"}
+
+    async def _job_of(self, actor: Actor):
+        with tenant_scope("alpha"), actor_scope(actor):
+            return await self.store.create_job(_REQUEST, next_run_at=None, subscription_id=None)
+
+    def _listed(self, headers: dict[str, str]) -> list[str]:
+        response = self.client.get("/jobs", headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        return [job["id"] for job in response.json()["jobs"]]
+
+    async def test_jobs_are_private_to_their_creator(self) -> None:
+        mia, mia_headers = self._user("mia@example.org")
+        _, noah_headers = self._user("noah@example.org")
+        _, ada_headers = self._user("ada@example.org", "admin")
+        job = await self._job_of(mia)
+        self.assertEqual(job.owner_user_id, mia.user_id)
+
+        self.assertEqual(self._listed(mia_headers), [job.id])
+        self.assertEqual(self._listed(noah_headers), [])
+        for method, path, body in (
+            ("GET", f"/jobs/{job.id}", None),
+            ("PATCH", f"/jobs/{job.id}", {"name": "Mine now"}),
+            ("GET", f"/jobs/{job.id}/runs", None),
+            ("GET", f"/jobs/{job.id}/run-events", None),
+            ("GET", f"/jobs/{job.id}/thread", None),
+            ("POST", f"/jobs/{job.id}/run", None),
+            ("POST", f"/jobs/{job.id}/cancel", None),
+            ("POST", f"/jobs/{job.id}/reply", {"message": "yes"}),
+            ("DELETE", f"/jobs/{job.id}", None),
+        ):
+            with self.subTest(f"{method} {path}"):
+                response = self.client.request(method, path, headers=noah_headers, json=body)
+                self.assertEqual(response.status_code, 404, response.text)
+
+        # Admins, and the UI server without sign-in, see every job of the tenant.
+        self.assertEqual(self._listed(ada_headers), [job.id])
+        self.assertEqual(self._listed({"X-WoTBot-Tenant": "alpha"}), [job.id])
+
+        response = self.client.delete(f"/jobs/{job.id}", headers=mia_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+
+    async def test_job_events_only_reach_people_who_may_see_the_job(self) -> None:
+        mia, mia_headers = self._user("mia@example.org")
+        noah, _ = self._user("noah@example.org")
+        mine, theirs = await self._job_of(mia), await self._job_of(noah)
+
+        async def events(*, last_event_id=None):
+            for index, job in enumerate((mine, theirs)):
+                yield f"{index}-0", {"job": job.model_dump(mode="json"), "tenant_id": "alpha"}
+
+        self.service.subscribe_run_events = events
+        response = self.client.get("/jobs/events", headers=mia_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn(mine.id, response.text)
+        self.assertNotIn(theirs.id, response.text)
+
+    async def test_a_job_acts_for_its_owner_with_their_current_rights(self) -> None:
+        mia, _ = self._user("mia@example.org")
+        job = await self._job_of(mia)
+        seen: list[Actor | None] = []
+
+        async def run(job, *, run, trigger):
+            seen.append(current_actor())
+            return {"ok": True, "assistant": "All lamps fine"}
+
+        agent_runner = Mock(run=AsyncMock(side_effect=run))
+        executor = JobExecutor(
+            Settings(), repo=self.store, agent_runner=agent_runner, event_publisher=_Publisher()
+        )
+
+        result = await executor.run_job(job.id, {"source": "manual"})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(seen, [mia])
+
+        # Once the owner is deactivated the job no longer runs, and says why.
+        with tenant_scope("alpha"), self.sessions() as session:
+            get_account(session, mia.user_id).is_active = False
+            session.commit()
+        result = await executor.run_job(job.id, {"source": "manual"})
+        self.assertEqual(result["error"], _OWNER_GONE)
+        self.assertEqual(len(seen), 1)
+        with tenant_scope("alpha"):
+            runs = await self.store.list_job_runs(job.id)
+        self.assertEqual([run.error for run in runs if run.error], [_OWNER_GONE])
+
+    async def test_jobs_created_through_a_key_act_with_its_scopes_until_revoked(self) -> None:
+        with self.sessions() as session:
+            key, _ = create_api_key(
+                session,
+                user_id="integration",
+                name="integration",
+                scopes=["agent:invoke", "things:read"],
+                tenant_id="alpha",
+            )
+        job = await self._job_of(
+            Actor(scopes=frozenset({"agent:invoke", "things:read"}), api_key_id=key.id)
+        )
+        self.assertEqual((job.owner_user_id, job.owner_api_key_id), (None, key.id))
+        seen: list[Actor | None] = []
+
+        async def run(job, *, run, trigger):
+            seen.append(current_actor())
+            return {"ok": True, "assistant": "done"}
+
+        executor = JobExecutor(
+            Settings(),
+            repo=self.store,
+            agent_runner=Mock(run=AsyncMock(side_effect=run)),
+            event_publisher=_Publisher(),
+        )
+        await executor.run_job(job.id, {"source": "manual"})
+        self.assertEqual(seen[0].scopes, {"agent:invoke", "things:read"})
+        self.assertEqual(seen[0].api_key_id, key.id)
+
+        with self.sessions() as session:
+            session.get(ApiKey, key.id).is_active = False
+            session.commit()
+        result = await executor.run_job(job.id, {"source": "manual"})
+        self.assertEqual(result["error"], _OWNER_GONE)
+
+    async def test_jobs_cannot_be_created_on_nobodys_behalf(self) -> None:
+        with patch.object(actor_module, "_unbound", None):
+            with tenant_scope("alpha"), self.assertRaises(PermissionError):
+                await self.store.create_job(_REQUEST, next_run_at=None, subscription_id=None)

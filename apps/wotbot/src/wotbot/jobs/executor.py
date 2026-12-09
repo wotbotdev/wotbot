@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - dependency is installed in the app ima
 from wotbot.agent import build_background_job_graph
 from wotbot.agent.tools.ask_job_user import ask_job_user
 from wotbot.agent.tools.get_current_time import get_current_time
-from wotbot.auth.actor import OPERATOR, actor_scope
+from wotbot.auth.actor import actor_scope
 from wotbot.agent.tools.run_code import run_code
 from wotbot.agent.tools.submit_job_record import submit_job_record
 from wotbot.agent.tools.wot_registry import REGISTRY_TOOLS
@@ -26,6 +26,7 @@ from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.database import init_db, psycopg_conninfo
 from wotbot.core.llm import make_llm
 from wotbot.core.settings import Settings
+from wotbot.jobs.access import job_actor
 from wotbot.jobs.enums import JobRunSource, JobRunStatus
 from wotbot.jobs.graph_results import (
     graph_config_for_run,
@@ -42,6 +43,10 @@ from wotbot.search import ThingSearchService, set_active_search_service
 from wotbot.tenants.context import tenant_scope
 
 logger = logging.getLogger(__name__)
+
+_OWNER_GONE = (
+    "The job did not run: its owner was deactivated or deleted, or its API key was revoked."
+)
 
 
 class BackgroundAgentRunner:
@@ -156,8 +161,7 @@ class JobExecutor:
         tenant_id = await self._repo.get_job_tenant(job_id)
         if tenant_id is None:
             return {"ok": False, "error": "Job not found."}
-        # Jobs have no owner yet, so they act for the operator, as before.
-        with tenant_scope(tenant_id), actor_scope(OPERATOR):
+        with tenant_scope(tenant_id):
             return await self._run_job(job_id, trigger)
 
     async def _run_job(self, job_id: str, trigger: dict[str, Any]) -> dict[str, Any]:
@@ -200,10 +204,16 @@ class JobExecutor:
 
         job = await self._repo.get_job(job_id)
 
-        if isinstance(job.action, AnalysisAction):
-            result = await self._run_analysis_job(job, run=run, trigger=trigger)
+        # The run acts for the job's owner, with the rights they have now.
+        actor = await asyncio.to_thread(job_actor, job)
+        if actor is None:
+            result = {"ok": False, "error": _OWNER_GONE, "metadata": {"trigger": trigger}}
         else:
-            result = await self._run_prompt_job(job, run=run, trigger=trigger)
+            with actor_scope(actor):
+                if isinstance(job.action, AnalysisAction):
+                    result = await self._run_analysis_job(job, run=run, trigger=trigger)
+                else:
+                    result = await self._run_prompt_job(job, run=run, trigger=trigger)
 
         now = utc_now()
         is_scheduled_time_run = run_source == JobRunSource.TIME

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from wotbot.auth.actor import current_actor
 from wotbot.tenants.context import all_tenants_scope
 
 from wotbot.jobs.db import JobRecord
@@ -43,6 +44,10 @@ class JobDefinitionStore(_JobStoreBase):
         next_run_at: datetime | None,
         subscription_id: str | None,
     ) -> Job:
+        # A job belongs to, and later acts for, whoever creates it.
+        owner = current_actor()
+        if owner is None:
+            raise PermissionError("Jobs can only be created on someone's behalf")
         now = utc_now()
         job_id = str(uuid4())
         job_thread_id = job_thread_id_for_job(job_id)
@@ -53,6 +58,8 @@ class JobDefinitionStore(_JobStoreBase):
                 name=request.name,
                 created_from_thread_id=created_from_thread_id,
                 job_thread_id=job_thread_id,
+                owner_user_id=owner.user_id,
+                owner_api_key_id=owner.api_key_id,
                 action_kind=request.action_kind.value,
                 interaction_mode=request.interaction_mode.value,
                 output_kind=request.output_kind.value,

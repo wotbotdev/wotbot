@@ -7,8 +7,10 @@ from typing import Any
 
 from taskiq.exceptions import TaskiqResultTimeoutError
 
+from wotbot.auth.actor import current_actor
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.settings import Settings
+from wotbot.jobs.access import may_see_job
 from wotbot.jobs.enums import JobRunStatus
 from wotbot.jobs.records import VirtualRecordStore
 from wotbot.jobs.resources import JobResourceManager
@@ -22,7 +24,12 @@ logger = logging.getLogger(__name__)
 
 
 class JobService:
-    """Application facade for job validation, persistence, resources, and runs."""
+    """Application facade for job validation, persistence, resources, and runs.
+
+    Every call acts for the current actor (see ``wotbot.auth.actor``): it only
+    finds the jobs that person may see (``jobs/access.py``), and a job it
+    creates belongs to them. Jobs others may not see answer as missing.
+    """
 
     def __init__(
         self,
@@ -73,15 +80,26 @@ class JobService:
         return await self._resources.create_job(request)
 
     async def get_job(self, job_id: str) -> Job:
-        return await self._repo.get_job(job_id)
+        return await self._visible_job(job_id)
+
+    async def _visible_job(self, job_id: str) -> Job:
+        job = await self._repo.get_job(job_id)
+        if not may_see_job(job, current_actor()):
+            raise KeyError(job_id)
+        return job
 
     async def get_job_by_thread_id(self, job_thread_id: str) -> Job:
-        return await self._repo.get_job_by_thread_id_any(job_thread_id)
+        job = await self._repo.get_job_by_thread_id_any(job_thread_id)
+        if not may_see_job(job, current_actor()):
+            raise KeyError(job_thread_id)
+        return job
 
     async def get_active_or_last_job_run(self, job_id: str) -> JobRun:
+        await self._visible_job(job_id)
         return await self._repo.get_active_or_last_job_run(job_id)
 
     async def get_latest_job_run(self, job_id: str) -> JobRun | None:
+        await self._visible_job(job_id)
         return await self._repo.get_latest_job_run(job_id)
 
     async def subscribe_run_events(
@@ -95,7 +113,9 @@ class JobService:
             yield event_id, event
 
     async def list_jobs(self, created_from_thread_id: str | None = None) -> list[Job]:
-        return await self._repo.list_jobs(created_from_thread_id)
+        actor = current_actor()
+        jobs = await self._repo.list_jobs(created_from_thread_id)
+        return [job for job in jobs if may_see_job(job, actor)]
 
     async def list_job_runs(
         self,
@@ -104,7 +124,7 @@ class JobService:
         limit: int | None = None,
         offset: int = 0,
     ) -> list[JobRun]:
-        await self._repo.get_job(job_id)
+        await self._visible_job(job_id)
         return await self._repo.list_job_runs(job_id, limit=limit, offset=offset)
 
     async def list_job_run_page(
@@ -114,17 +134,17 @@ class JobService:
         limit: int,
         offset: int,
     ) -> tuple[list[JobRun], int]:
-        await self._repo.get_job(job_id)
+        await self._visible_job(job_id)
         total = await self._repo.count_job_runs(job_id)
         runs = await self._repo.list_job_runs(job_id, limit=limit, offset=offset)
         return runs, total
 
     async def list_job_run_events(self, job_id: str) -> list[JobRunEvent]:
-        await self._repo.get_job(job_id)
+        await self._visible_job(job_id)
         return await self._repo.list_job_run_events(job_id)
 
     async def update_job(self, job_id: str, request: UpdateJobRequest) -> Job:
-        previous = await self._repo.get_job(job_id)
+        previous = await self._visible_job(job_id)
         updated = previous
 
         metadata_fields: dict[str, Any] = {}
@@ -160,13 +180,15 @@ class JobService:
         return await self._resources.update_job_resources(previous, updated)
 
     async def cancel_job_run(self, job_id: str) -> Job:
+        await self._visible_job(job_id)
         return await self._repo.cancel_active_run(job_id)
 
     async def delete_job(self, job_id: str) -> Job:
+        await self._visible_job(job_id)
         return await self._resources.delete_job(job_id)
 
     async def run_job_now(self, job_id: str) -> dict[str, Any]:
-        await self._repo.get_job(job_id)
+        await self._visible_job(job_id)
         try:
             task = await self._enqueue_manual_run(job_id)
             task_result = await task.wait_result(
@@ -194,7 +216,7 @@ class JobService:
         *,
         client_reply_id: str | None = None,
     ) -> dict[str, Any]:
-        job = await self._repo.get_job(job_id)
+        job = await self._visible_job(job_id)
         client_reply_id = _normalize_client_reply_id(client_reply_id)
         if job.last_run_status != JobRunStatus.WAITING_FOR_INPUT:
             if client_reply_id:
@@ -244,7 +266,7 @@ class JobService:
         message: str,
     ) -> dict[str, Any] | None:
         try:
-            job = await self._repo.get_job_by_thread_id_any(thread_id)
+            job = await self.get_job_by_thread_id(thread_id)
         except KeyError:
             return None
 
@@ -253,7 +275,7 @@ class JobService:
         return await self.reply_to_job(job.id, message)
 
     async def trigger_job_now(self, job_id: str) -> dict[str, Any]:
-        await self._repo.get_job(job_id)
+        await self._visible_job(job_id)
         try:
             task = await self._enqueue_manual_run(job_id)
         except Exception as exc:

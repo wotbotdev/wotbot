@@ -10,6 +10,8 @@ API_KEY_SCOPES: tuple[str, ...] = (
     "credentials:write",
     "sources:manage",
     "keys:manage",
+    # See and manage every job of the key's tenant, not only one's own.
+    "jobs:manage",
     # Invite, change and remove the users of the key's own tenant.
     "users:manage",
     # Change the title, description and agent guidance of the key's own tenant.
