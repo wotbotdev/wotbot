@@ -342,6 +342,22 @@ People belong to exactly one tenant and have a role, which is a bundle of the sc
 
 Keys with `users:manage` add, change and remove the users of their tenant through `/api/users` (`email`, `role` of `member` or `admin`, `display_name`, `is_active`). Email addresses are unique across the platform. Nobody can change their own role, deactivate or delete themselves, and only platform admins can change platform admin accounts. Deactivating or deleting a user ends their sessions.
 
+### What the agent may do for someone
+
+The agent acts with the rights of whoever it works for: the signed-in user in a chat or voice session (a voice session uses the chat's owner), the API key that invoked it over A2A or MCP (its scopes, capped by its owner's role), or the user editing a panel. Without sign-in (`OIDC_ISSUER` empty) the UI acts for the operator, with every scope. The agent's tools run inside this service, so the scope checks of the HTTP routes don't cover them; instead each tool needs the same scopes as the matching route ([`agent/tool_access.py`](./src/wotbot/agent/tool_access.py)):
+
+| Tools | Scopes |
+| --- | --- |
+| Read Things and live data, observe and subscribe | `things:read` |
+| Search the catalog (`things_search`, SPARQL) | `search:read` |
+| Write properties, invoke actions, add or change Things, virtual Things | `things:write` |
+| Delete Things or virtual Things | `things:delete` |
+| Search external sources and onboard from them | `sources:manage` (onboarding also `things:write`) |
+
+The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whichever way it arrives (chat, a job, raw MCP). Raw MCP lists only the tools the key may call. A run that has nobody to act for may use no tools at all.
+
+So a member can ask about, search and read Things through the agent, but not operate devices, change the catalog or use discovery sources. An API key that only has `agent:invoke` can no longer use the agent's Thing tools: give it the scopes it needs, such as `things:read` and `search:read`.
+
 ### Sign-in
 
 Sign-in uses an OpenID Connect provider and is on when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set. Register `<PUBLIC_UI_ORIGIN>/api/auth/callback` as the client's redirect URI and `<PUBLIC_UI_ORIGIN>/login` as its post-logout redirect URI. How the UI keeps and forwards the session is in the [UI README](../ui/README.md#sign-in). The UI server drives the flow through `/api/auth` (`login` and `callback` require `INTERNAL_API_KEY`, so only the UI can start or finish a sign-in):

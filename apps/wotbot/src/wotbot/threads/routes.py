@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from wotbot.auth.actor import actor_for_caller, bind_actor
 from wotbot.auth.models import User
 from wotbot.core.sse import sse_with_heartbeat
 from wotbot.threads.access import ensure_thread_access
@@ -195,6 +196,8 @@ def create_threads_router(
         """
         caller = await authorize(request)
         await ensure_thread_access(caller, thread_id)
+        # The agent acts with the caller's rights; the run's task inherits this.
+        bind_actor(actor_for_caller(caller))
 
         graph = get_graph()
         if graph is None:

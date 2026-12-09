@@ -6,6 +6,7 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from wotbot.auth import User, require_scopes
+from wotbot.auth.actor import actor_for, bind_actor
 from wotbot.core.api_dependencies import SessionDep
 from wotbot.panels.edit import run_panel_edit
 from wotbot.panels.render import wrap_panel_document
@@ -162,10 +163,12 @@ async def edit_panel(
     request: Request,
     session: SessionDep,
     body: EditPanelBody = Body(...),
-    _user: User = Depends(require_scopes(["things:write"])),
+    user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
     if not body.instruction.strip():
         raise HTTPException(status_code=422, detail="instruction must not be empty")
+    # The edit runs the agent, which acts with the caller's rights.
+    bind_actor(actor_for(user))
 
     service = PanelService(session)
     panel = service.get_panel(panel_id, include_html=True)

@@ -10,9 +10,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import START, MessagesState, StateGraph
+
+from wotbot.auth.actor import OPERATOR, Actor, current_actor
 from wotbot.auth.dependencies import ui_caller
 from wotbot.core.config import get_settings
 from wotbot.core.config_router import router as config_router
+from wotbot.core.scopes import ROLE_SCOPES
 from wotbot.core.database import (
     get_connection_pool,
     get_session_factory,
@@ -120,6 +126,42 @@ class UserChatsTestCase(unittest.TestCase):
 
         # The UI server acting without sign-in still sees every chat of a tenant.
         self.assertEqual(self._thread_ids({"X-WoTBot-Tenant": "alpha"}), [thread_id])
+
+    def test_the_agent_acts_with_the_rights_of_the_signed_in_user(self) -> None:
+        seen: list[Actor | None] = []
+
+        async def respond(state: MessagesState) -> dict:
+            seen.append(current_actor())
+            return {"messages": [AIMessage(content="ok")]}
+
+        builder = StateGraph(MessagesState)
+        builder.add_node("respond", respond)
+        builder.add_edge(START, "respond")
+        graph = builder.compile(checkpointer=InMemorySaver())
+        app = FastAPI()
+        app.include_router(
+            create_threads_router(
+                get_checkpointer=lambda: None,
+                authorize=ui_caller("agent:invoke"),
+                get_graph=lambda: graph,
+                get_settings=lambda: None,
+            )
+        )
+        client = TestClient(app)
+
+        for headers, scopes in (
+            (self._signed_in("alpha", "mia@example.org"), ROLE_SCOPES["member"]),
+            (self._signed_in("alpha", "ada@example.org", "admin"), ROLE_SCOPES["admin"]),
+            ({"X-WoTBot-Tenant": "alpha"}, OPERATOR.scopes),
+        ):
+            thread_id = client.post("/threads", headers=headers, json={}).json()["id"]
+            response = client.post(
+                f"/threads/{thread_id}/runs/stream",
+                headers=headers,
+                json={"input": {"messages": [{"type": "human", "content": "hi"}]}},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(seen[-1].scopes, frozenset(scopes))
 
     def test_chats_stay_in_their_tenant(self) -> None:
         root = self._signed_in("default", "root@example.org", "platform_admin")

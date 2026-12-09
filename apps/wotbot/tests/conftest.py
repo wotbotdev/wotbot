@@ -26,6 +26,19 @@ def _disable_auto_enrichment(monkeypatch):
     monkeypatch.setattr(enrichment, "_scheduler", _NoopEnrichmentScheduler())
 
 
+@pytest.fixture(autouse=True)
+def _act_as_operator(monkeypatch):
+    """Let tests that call agent tools directly act with full rights.
+
+    In the service an agent run without a bound actor has no rights at all.
+    Tests of that rule, and of who a run acts for, bind an actor explicitly or
+    reset this to None.
+    """
+    from wotbot.auth import actor
+
+    monkeypatch.setattr(actor, "_unbound", actor.OPERATOR)
+
+
 @pytest.fixture
 def no_tenant_guidance(monkeypatch):
     """Run agent nodes without loading the tenant's guidance from Postgres.

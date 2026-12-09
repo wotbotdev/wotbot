@@ -72,6 +72,15 @@ def principal_for_account(account: UserAccount) -> User:
     )
 
 
+def get_account_principal(user_id: str, *, session_factory=None) -> User | None:
+    """A user account's current principal; None if it was deleted or deactivated."""
+    with (session_factory or get_session_factory())() as session:
+        account = get_account(session, user_id)
+        if account is None or not account.is_active:
+            return None
+        return principal_for_account(account)
+
+
 def get_session_user_from_token(token: str, *, session_factory=None) -> User | None:
     with (session_factory or get_session_factory())() as session:
         account = resolve_session(session, token)
@@ -118,7 +127,11 @@ def get_api_key_user_from_token(token: str, *, session_factory=None) -> User | N
 
 
 def get_agent_principal(owner: str, *, session_factory=None, auth_type="api_key") -> User | None:
-    """Recheck a stored invoking key without the original token or a last-used write."""
+    """Recheck a stored invoking key without the original token or a last-used write.
+
+    The principal carries the key's current scopes (capped by its owner's role):
+    the agent acts with them when the key invokes it.
+    """
     from wotbot.api_keys.models import ApiKey
 
     with (session_factory or get_session_factory())() as session:
@@ -134,7 +147,7 @@ def get_agent_principal(owner: str, *, session_factory=None, auth_type="api_key"
             user_id=key.user_id,
             api_key_id=owner,
             auth_type=auth_type,
-            scopes=["agent:invoke"],
+            scopes=scopes,
             tenant_id=key.tenant_id,
             account_id=key.owner_user_id,
         )

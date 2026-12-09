@@ -14,6 +14,7 @@ except ImportError:  # pragma: no cover - dependency is installed in the app ima
 from wotbot.agent import build_background_job_graph
 from wotbot.agent.tools.ask_job_user import ask_job_user
 from wotbot.agent.tools.get_current_time import get_current_time
+from wotbot.auth.actor import OPERATOR, actor_scope
 from wotbot.agent.tools.run_code import run_code
 from wotbot.agent.tools.submit_job_record import submit_job_record
 from wotbot.agent.tools.wot_registry import REGISTRY_TOOLS
@@ -155,7 +156,8 @@ class JobExecutor:
         tenant_id = await self._repo.get_job_tenant(job_id)
         if tenant_id is None:
             return {"ok": False, "error": "Job not found."}
-        with tenant_scope(tenant_id):
+        # Jobs have no owner yet, so they act for the operator, as before.
+        with tenant_scope(tenant_id), actor_scope(OPERATOR):
             return await self._run_job(job_id, trigger)
 
     async def _run_job(self, job_id: str, trigger: dict[str, Any]) -> dict[str, Any]:

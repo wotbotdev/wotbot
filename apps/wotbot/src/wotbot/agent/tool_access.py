@@ -1,0 +1,121 @@
+"""Which rights each agent tool needs.
+
+The agent acts for someone (see ``wotbot.auth.actor``) and may only use the
+tools that person's scopes allow. This table is the single place that says
+which: tools whose scopes the actor lacks are not offered to the model, and
+calling one anyway is refused (``ContractTool`` checks every call). A tool
+missing from the table is refused to everyone, so a new tool must be added
+here; a unit test checks that every tool is.
+
+The scopes mirror the HTTP API's, so a member can do the same through the
+agent as through the UI: read and search Things, but not change them, manage
+sources or build virtual Things.
+"""
+
+from __future__ import annotations
+
+from wotbot.auth.actor import Actor, current_actor
+
+TOOL_SCOPES: dict[str, tuple[str, ...]] = {
+    # Always available: they reach no data the person could not see anyway.
+    "get_current_time": (),
+    "registry_health": (),
+    "wot_get_runtime_health": (),
+    "route_to": (),
+    # Code runs in a sandbox; the device calls it makes are checked one by one.
+    "run_code": (),
+    "create_web_interface": (),
+    # Jobs belong to whoever creates them and run with that person's rights.
+    "create_prompt_job": (),
+    "create_analysis_job": (),
+    "create_record_prompt_job": (),
+    "list_jobs": (),
+    "run_job_now": (),
+    "delete_job": (),
+    "ask_job_user": (),
+    "submit_job_record": (),
+    # Reading the catalog and live data.
+    "things_list": ("things:read",),
+    "things_get": ("things:read",),
+    "wot_get_property": ("things:read",),
+    "wot_get_action": ("things:read",),
+    "wot_get_event": ("things:read",),
+    "wot_read_property": ("things:read",),
+    "wot_observe_property": ("things:read",),
+    "wot_subscribe_event": ("things:read",),
+    "wot_remove_subscription": ("things:read",),
+    "things_search": ("search:read",),
+    "things_sparql": ("search:read",),
+    "describe_rdf_schema": ("search:read",),
+    # Operating devices.
+    "wot_write_property": ("things:write",),
+    "wot_invoke_action": ("things:write",),
+    # Changing the catalog.
+    "things_validate": ("things:write",),
+    "things_upsert": ("things:write",),
+    "things_delete": ("things:delete",),
+    "create_virtual_thing": ("things:write",),
+    "add_virtual_property": ("things:write",),
+    "add_virtual_action": ("things:write",),
+    "add_virtual_event": ("things:write",),
+    "activate_virtual_thing": ("things:write",),
+    "emit_virtual_thing_event": ("things:write",),
+    "delete_virtual_thing": ("things:delete",),
+    # External sources.
+    "sources_search": ("sources:manage",),
+    "discover_external": ("sources:manage",),
+    "register_external_source": ("sources:manage",),
+    "onboard_candidate": ("sources:manage", "things:write"),
+}
+
+# What the person cannot do without a scope, for telling the model why tools
+# are missing. Only scopes some tool needs are listed.
+_SCOPE_ABILITIES: dict[str, str] = {
+    "things:read": "read Things or their live data",
+    "search:read": "search the Thing catalog",
+    "things:write": (
+        "operate devices (write properties, invoke actions), add or change Things, "
+        "or build virtual Things"
+    ),
+    "things:delete": "delete Things",
+    "sources:manage": "search external sources or add Things from them",
+}
+
+
+def tool_allowed(name: str, actor: Actor | None = None) -> bool:
+    """Whether the actor (the current one by default) may use the named tool."""
+    actor = actor if actor is not None else current_actor()
+    required = TOOL_SCOPES.get(name)
+    return actor is not None and required is not None and actor.can(*required)
+
+
+def refusal(name: str) -> str:
+    """Why the current actor may not use the named tool (for the model)."""
+    actor = current_actor()
+    if actor is None:
+        return "This request is not authorized to use tools; nothing was done."
+    required = TOOL_SCOPES.get(name)
+    if required is None:
+        return f"The tool {name} is not available; nothing was done."
+    missing = ", ".join(scope for scope in required if scope not in actor.scopes)
+    return (
+        f"The person you act for lacks the rights for {name} ({missing}); nothing was done. "
+        "An administrator can do this for them."
+    )
+
+
+def rights_note() -> str | None:
+    """A note for the model listing what the current actor may not do, if anything."""
+    actor = current_actor()
+    if actor is None:
+        return None
+    missing = [ability for scope, ability in _SCOPE_ABILITIES.items() if scope not in actor.scopes]
+    if not missing:
+        return None
+    return (
+        "The person you act for may not "
+        + "; ".join(missing)
+        + ". Tools for that are not available to you. If asked to do it, say so and that "
+        "an administrator can do it for them; do not attempt it another way, for example "
+        "with run_code."
+    )

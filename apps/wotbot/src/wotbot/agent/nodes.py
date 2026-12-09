@@ -28,6 +28,7 @@ from wotbot.agent.device_interactions import (
     without_device_interaction_summary_messages,
 )
 from wotbot.agent.intents import IntentId
+from wotbot.agent.tool_access import rights_note, tool_allowed
 from wotbot.agent.prompts import (
     ANALYSIS_PROMPT,
     CONTROL_PROMPT,
@@ -382,6 +383,8 @@ def _active_tools_for_config(tools: list[Any], config: RunnableConfig | None) ->
             getattr(tool, "name", None) != "submit_job_record"
             or configurable.get("job_output_kind") == JobOutputKind.STRUCTURED_RECORD.value
         )
+        # The model is only offered what the person it acts for may use.
+        and tool_allowed(getattr(tool, "name", ""))
     ]
 
 
@@ -411,13 +414,16 @@ def _merge_leading_system_messages(messages: list[BaseMessage]) -> list[BaseMess
     return [SystemMessage(content=merged), *messages[leading:]]
 
 
-async def _with_tenant_guidance(messages: list[BaseMessage]) -> list[BaseMessage]:
-    # Placed right after the static node prompt, which stays byte-identical
-    # across tenants so provider prompt-prefix caching keeps working.
+async def _with_caller_context(messages: list[BaseMessage]) -> list[BaseMessage]:
+    # The tenant's use-case guidance and what the person the agent acts for may
+    # not do. Placed right after the static node prompt, which stays
+    # byte-identical across tenants and people so provider prompt-prefix caching
+    # keeps working.
     guidance = await asyncio.to_thread(tenant_guidance)
-    if not guidance or not messages:
+    notes = [SystemMessage(content=text) for text in (guidance, rights_note()) if text]
+    if not notes or not messages:
         return messages
-    return [messages[0], SystemMessage(content=guidance), *messages[1:]]
+    return [messages[0], *notes, *messages[1:]]
 
 
 async def _with_camera_context(
@@ -427,8 +433,8 @@ async def _with_camera_context(
     camera_frames_enabled: bool,
 ) -> list[BaseMessage]:
     # Every user-facing branch builds its per-call context here, so this is
-    # also where the active tenant's use-case guidance is added.
-    messages = await _with_tenant_guidance(messages)
+    # also where the active tenant's guidance and the caller's limits are added.
+    messages = await _with_caller_context(messages)
     if config and (
         config.get("configurable", {}).get("external_agent")
         or config.get("configurable", {}).get("a2a")
@@ -844,7 +850,7 @@ def make_background_job_node(
             reasoning_effort=None,
         )
         messages = _merge_leading_system_messages(
-            await _with_tenant_guidance([system_message, *trimmed])
+            await _with_caller_context([system_message, *trimmed])
         )
         response = await runnable.ainvoke(messages)
         return {"messages": [response]}

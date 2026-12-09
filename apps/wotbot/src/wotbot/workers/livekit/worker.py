@@ -15,6 +15,8 @@ except ImportError:  # pragma: no cover - optional dependency guard.
     AsyncPostgresSaver = None  # type: ignore[assignment]
 
 from wotbot.agent.camera_context import clear_frozen_camera_frame
+from wotbot.auth.actor import OPERATOR, Actor, actor_for, actor_scope
+from wotbot.auth.providers import get_account_principal
 from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.database import init_db, psycopg_conninfo
 from wotbot.core.settings import Settings
@@ -255,9 +257,20 @@ async def _run_livekit_session(ctx: Any, settings: Settings) -> None:
             await asyncio.to_thread(touch_thread, thread_id)
 
 
-def _thread_tenant(thread_id: str) -> str:
+def _thread_binding(thread_id: str) -> tuple[str, Actor | None]:
+    """The tenant of a voice session's thread, and whom the agent acts for.
+
+    That is the thread's owner, with their current role; None if the owner has
+    been deactivated or deleted. Threads without an owner can only be reached
+    with the UI server's internal key (no-login mode), so they act for the operator.
+    """
     access = get_thread_access(thread_id)
-    return access.tenant_id if access is not None else DEFAULT_TENANT_ID
+    if access is None:
+        return DEFAULT_TENANT_ID, OPERATOR
+    if access.owner_user_id is None:
+        return access.tenant_id, OPERATOR
+    owner = get_account_principal(access.owner_user_id)
+    return access.tenant_id, actor_for(owner) if owner is not None else None
 
 
 async def wotbot(ctx: Any) -> None:
@@ -267,12 +280,16 @@ async def wotbot(ctx: Any) -> None:
     callbacks must be importable module-level functions.
 
     The session runs in the tenant of its chat thread, so the agent only sees
-    that tenant's Things. (Signed-in users can only start voice sessions on
-    their own existing threads.)
+    that tenant's Things, and acts with the rights of the thread's owner.
+    (Signed-in users can only start voice sessions on their own existing threads.)
     """
     settings = Settings()
-    tenant_id = await asyncio.to_thread(_thread_tenant, _thread_id_from_context(ctx, settings))
-    with tenant_scope(tenant_id):
+    thread_id = _thread_id_from_context(ctx, settings)
+    tenant_id, actor = await asyncio.to_thread(_thread_binding, thread_id)
+    if actor is None:
+        logger.warning("Voice session refused: the owner of thread %s is inactive", thread_id)
+        return
+    with tenant_scope(tenant_id), actor_scope(actor):
         await _run_livekit_session(ctx, settings)
 
 

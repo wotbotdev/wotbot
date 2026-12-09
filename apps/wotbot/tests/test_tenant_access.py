@@ -17,6 +17,7 @@ from wotbot.api_keys.router import router as api_keys_router
 from wotbot.api_keys.service import ApiKeyManagementService
 from wotbot.api_keys.store import create_api_key
 from wotbot.auth.models import User
+from wotbot.auth.actor import Actor, current_actor
 from wotbot.auth.providers import get_agent_principal, get_api_key_user_from_token
 from wotbot.auth.router import router as me_router
 from wotbot.catalog.credentials.router import router as credentials_router
@@ -259,16 +260,19 @@ class TenantAccessTestCase(unittest.TestCase):
 
     # -- agent runs (A2A and MCP) -------------------------------------------
 
-    def test_agent_runs_bind_the_invoking_key_tenant(self) -> None:
-        raw_key = self._key("beta", ["agent:invoke"])
+    def test_agent_runs_bind_the_invoking_key_tenant_and_rights(self) -> None:
+        raw_key = self._key("beta", ["agent:invoke", "things:read"])
         owner = get_api_key_user_from_token(raw_key, session_factory=self.sessions).api_key_id
         runtime = SimpleNamespace(store=SimpleNamespace(session_factory=self.sessions))
 
-        async def run(task_owner: str) -> str:
-            await AgentRuntime._bind_owner_tenant(runtime, task_owner)
-            return current_tenant_id()
+        async def run(task_owner: str) -> tuple[str, Actor | None]:
+            await AgentRuntime._bind_owner(runtime, task_owner)
+            return current_tenant_id(), current_actor()
 
-        self.assertEqual(asyncio.run(run(owner)), "beta")
+        tenant_id, actor = asyncio.run(run(owner))
+        self.assertEqual(tenant_id, "beta")
+        self.assertEqual(actor.scopes, {"agent:invoke", "things:read"})
+        self.assertEqual(actor.api_key_id, owner)
         with self.assertRaises(PermissionError):
             asyncio.run(run("revoked-or-unknown-key"))
 
