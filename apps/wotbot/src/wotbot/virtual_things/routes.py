@@ -10,6 +10,7 @@ from wotbot.catalog.ids import decode_thing_id
 from wotbot.core.time import utc_now
 from wotbot.jobs.records.http import virtual_record_http_error
 from wotbot.jobs.records.ids import is_virtual_record_thing_id
+from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 from wotbot.virtual_things.dispatcher import VirtualThingDispatcher
 from wotbot.virtual_things.handler import VirtualThingHandlerError
 from wotbot.virtual_things.schemas import (
@@ -34,11 +35,14 @@ def get_virtual_thing_validator() -> VirtualThingValidator:
     return VirtualThingValidator()
 
 
+# Definitions hold handler code, config and capability grants: they are for
+# whoever may change Things (and the virtual servient), not for everyone who
+# may see the Thing a definition produces.
 @router.get("/api/virtual-things/definitions")
 def list_virtual_thing_definitions(
     include_disabled: bool = False,
     store: VirtualThingStore = Depends(get_virtual_thing_store),
-    _user: User = Depends(require_scopes(["things:read"])),
+    _user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
     definitions = store.list_definitions(include_disabled=include_disabled)
     return {
@@ -52,7 +56,7 @@ def list_virtual_thing_definitions(
 def list_servient_definitions(
     include_disabled: bool = False,
     store: VirtualThingStore = Depends(get_virtual_thing_store),
-    _user: User = Depends(require_scopes(["things:read"])),
+    _user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
     """Narrow definition view consumed by virtual-servient.
 
@@ -74,7 +78,7 @@ def get_servient_definition(
     thing_id: str,
     include_disabled: bool = False,
     store: VirtualThingStore = Depends(get_virtual_thing_store),
-    _user: User = Depends(require_scopes(["things:read"])),
+    _user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
     try:
         decoded_thing_id = decode_thing_id(thing_id)
@@ -89,7 +93,7 @@ def get_virtual_thing_definition(
     thing_id: str,
     include_disabled: bool = False,
     store: VirtualThingStore = Depends(get_virtual_thing_store),
-    _user: User = Depends(require_scopes(["things:read"])),
+    _user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
     try:
         decoded_thing_id = decode_thing_id(thing_id)
@@ -111,6 +115,7 @@ async def read_virtual_thing_property(
 ) -> dict[str, Any]:
     try:
         decoded_thing_id = decode_thing_id(thing_id)
+        await asyncio.to_thread(require_visible_thing, decoded_thing_id)
         return {
             "thing_id": decoded_thing_id,
             "property_name": property_name,
@@ -249,7 +254,7 @@ def delete_virtual_thing_definition(
 
 
 def virtual_thing_http_error(error: Exception) -> HTTPException:
-    if isinstance(error, KeyError):
+    if isinstance(error, (KeyError, ThingNotVisibleError)):
         return HTTPException(status_code=404, detail=str(error))
     if isinstance(error, VirtualThingStateConflict):
         return HTTPException(status_code=409, detail=str(error))

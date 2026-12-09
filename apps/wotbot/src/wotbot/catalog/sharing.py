@@ -120,6 +120,39 @@ def thing_access() -> tuple[str, str]:
     return ("all" if manages_things(actor) else "shared"), actor.user_id or ""
 
 
+def describe_access(session: Session, thing_ids: Iterable[str]) -> dict[str, dict]:
+    """What the caller may do with each (visible) Thing, for showing it.
+
+    ``access`` is ``manage``, ``use`` or ``view``. Managers also get ``sharing``:
+    the level shared with everyone in the tenant (or None) and how many people
+    have a share of their own.
+    """
+    ids = list(thing_ids)
+    if not ids:
+        return {}
+    mode, user_id = thing_access()
+    rows = session.execute(
+        select(ThingShare.thing_id, ThingShare.user_id, ThingShare.level).where(
+            ThingShare.thing_id.in_(ids)
+        )
+    ).all()
+    described: dict[str, dict] = {}
+    for thing_id in ids:
+        shares = [row for row in rows if row.thing_id == thing_id]
+        if mode == "all":
+            described[thing_id] = {
+                "access": "manage",
+                "sharing": {
+                    "everyone": next((r.level for r in shares if r.user_id is None), None),
+                    "people": sum(1 for r in shares if r.user_id is not None),
+                },
+            }
+        else:
+            levels = {r.level for r in shares if r.user_id is None or r.user_id == user_id}
+            described[thing_id] = {"access": "use" if "use" in levels else "view"}
+    return described
+
+
 def caller_level(session: Session, thing_id: str) -> str | None:
     """``manage``, ``use`` or ``view`` for the current caller, or None if not visible."""
     from wotbot.catalog.models import Thing

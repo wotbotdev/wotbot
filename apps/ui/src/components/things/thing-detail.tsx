@@ -8,7 +8,12 @@ import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { httpClient, httpJson } from '@/lib/http-client';
-import { type ThingRecord, deleteThing, fetchThing } from '@/lib/things-api';
+import {
+  type ThingRecord,
+  deleteThing,
+  fetchThing,
+  managesThing,
+} from '@/lib/things-api';
 import { fetchSource } from '@/lib/sources-api';
 import { isVirtualThingId } from '@/lib/virtual-things';
 import { type RuntimeAffordanceType } from '@/lib/wot-runtime-api';
@@ -145,6 +150,9 @@ export function ThingDetail({
   const [refreshSupported, setRefreshSupported] = useState(false);
 
   const isVirtual = isVirtualThingId(thingId);
+  // Credentials and virtual-Thing definitions are for those who manage the
+  // Thing; everyone else operates it through the runtime, which checks shares.
+  const manages = thing !== null && managesThing(thing);
 
   useEffect(() => {
     let cancelled = false;
@@ -178,7 +186,7 @@ export function ThingDetail({
 
   useEffect(() => {
     const sourceId = thing?.origin.source_id;
-    if (!sourceId) {
+    if (!sourceId || !manages) {
       setRefreshSupported(false);
       return;
     }
@@ -195,7 +203,7 @@ export function ThingDetail({
     return () => {
       cancelled = true;
     };
-  }, [thing]);
+  }, [manages, thing]);
 
   useEffect(() => {
     if (!thing?.id) return;
@@ -232,11 +240,12 @@ export function ThingDetail({
   }, [thingId]);
 
   useEffect(() => {
-    void fetchCredentials();
-  }, [fetchCredentials]);
+    if (manages) void fetchCredentials();
+    else setCredentials([]);
+  }, [fetchCredentials, manages]);
 
   useEffect(() => {
-    if (!isVirtual) {
+    if (!isVirtual || !manages) {
       setDefinition(null);
       return;
     }
@@ -251,7 +260,7 @@ export function ThingDetail({
     return () => {
       cancelled = true;
     };
-  }, [isVirtual, thingId]);
+  }, [isVirtual, manages, thingId]);
 
   const bindingMap = useMemo(() => {
     if (!definition) return undefined;
@@ -296,12 +305,12 @@ export function ThingDetail({
         thingId,
         affordanceType,
         affordanceName: name,
-        source: isVirtual ? 'virtual' : 'runtime',
+        source: isVirtual && manages ? 'virtual' : 'runtime',
         kind: binding?.kind,
       });
       setRunOpen(true);
     },
-    [bindingMap, isVirtual, thingId],
+    [bindingMap, isVirtual, manages, thingId],
   );
 
   // Auto-open the editor when arriving via a ?binding= deep link (page only).
@@ -395,6 +404,12 @@ export function ThingDetail({
     setCredDialogOpen(true);
   }, []);
 
+  const handleSharingChanged = useCallback(() => {
+    fetchThing(thingId)
+      .then(setThing)
+      .catch(() => undefined);
+  }, [thingId]);
+
   const handleRefreshed = useCallback(async () => {
     const [data] = await Promise.all([fetchThing(thingId), fetchCredentials()]);
     setThing(data);
@@ -446,13 +461,18 @@ export function ThingDetail({
       variant === 'drawer'
         ? `/things/${encodeURIComponent(thingId)}`
         : undefined,
-    bindings: isVirtual ? bindingMap : undefined,
+    bindings: isVirtual && manages ? bindingMap : undefined,
     onRun: handleRun,
-    runRequiresBinding: isVirtual,
+    runRequiresBinding: isVirtual && manages,
     onOpenBinding:
-      isVirtual && variant === 'page' ? handleOpenBinding : undefined,
+      isVirtual && manages && variant === 'page'
+        ? handleOpenBinding
+        : undefined,
     bindingHref:
-      isVirtual && variant === 'drawer' ? buildBindingHref : undefined,
+      isVirtual && manages && variant === 'drawer'
+        ? buildBindingHref
+        : undefined,
+    onSharingChanged: handleSharingChanged,
     activeBindingKey: isVirtual ? activeBindingKey : null,
     defaultTab:
       variant === 'page' ? tabForBindingKey(deepLinkBinding) : undefined,
@@ -462,7 +482,7 @@ export function ThingDetail({
     <>
       <ThingDetailPageLayout {...sharedProps} />
 
-      {isVirtual && variant === 'page' ? (
+      {isVirtual && manages && variant === 'page' ? (
         <BindingDrawer
           definition={definition}
           activeKey={activeBindingKey}

@@ -15,6 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from wotbot.api.wot_runtime import router as runtime_router
+from wotbot.virtual_things.routes import router as virtual_things_router
 from wotbot.auth import actor as actor_module
 from wotbot.auth.actor import OPERATOR, Actor, actor_scope
 from wotbot.auth.run_tokens import RunTokens
@@ -141,6 +142,7 @@ class ThingSharingTestCase(unittest.TestCase):
         app = FastAPI()
         app.include_router(catalog_router)
         app.include_router(runtime_router)
+        app.include_router(virtual_things_router)
         self.client = TestClient(app)
 
     def tearDown(self) -> None:
@@ -296,6 +298,24 @@ class ThingSharingTestCase(unittest.TestCase):
         self.assertIn("to view, not to use", calls["mia invokes the lamp"].json()["detail"])
         self.assertEqual(runtime.await_count, 2)
 
+    def test_virtual_thing_routes_follow_the_shares(self) -> None:
+        mia, ada = self._token(self.mia), self._token(self.ada)
+        get = self.client.get
+        # Definitions carry handler code and config: only for those who manage Things.
+        self.assertEqual(get("/api/virtual-things/definitions", headers=mia).status_code, 403)
+        self.assertEqual(
+            get(f"/api/virtual-things/servient/definitions/{SAFE}", headers=mia).status_code, 403
+        )
+        self.assertEqual(get("/api/virtual-things/definitions", headers=ada).status_code, 200)
+        with patch(
+            "wotbot.virtual_things.routes.VirtualThingDispatcher.read_property",
+            AsyncMock(return_value=21),
+        ) as dispatched:
+            unshared = get(f"/api/virtual-things/{SAFE}/properties/on", headers=mia)
+            shared = get(f"/api/virtual-things/{LAMP}/properties/on", headers=mia)
+        self.assertEqual((unshared.status_code, shared.status_code), (404, 200), unshared.text)
+        self.assertEqual(dispatched.await_count, 1)
+
     def test_admins_share_things_through_the_api(self) -> None:
         ada, max_ = self._token(self.ada), self._token(self.max)
         url = f"/api/things/{SAFE}/shares"
@@ -333,6 +353,28 @@ class ThingSharingTestCase(unittest.TestCase):
         # An empty list takes the Thing back from everyone.
         self.assertEqual(self.client.put(url, headers=ada, json={"shares": []}).status_code, 200)
         self.assertNotIn(SAFE, self._seen_by(self.mia))
+
+    def test_listings_say_what_the_caller_may_do(self) -> None:
+        def listed(actor: Actor) -> dict[str, dict]:
+            response = self.client.get("/api/things", headers=self._token(actor))
+            self.assertEqual(response.status_code, 200, response.text)
+            return {item["id"]: item for item in response.json()["items"]}
+
+        mia = listed(self.mia)
+        self.assertEqual({k: v["access"] for k, v in mia.items()}, {LAMP: "view", HEATER: "use"})
+        self.assertNotIn("sharing", mia[LAMP])  # members don't learn who else has access
+
+        ada = listed(self.ada)
+        self.assertEqual(
+            {k: (v["access"], v["sharing"]) for k, v in ada.items()},
+            {
+                LAMP: ("manage", {"everyone": "view", "people": 0}),
+                HEATER: ("manage", {"everyone": None, "people": 1}),
+                SAFE: ("manage", {"everyone": None, "people": 0}),
+            },
+        )
+        detail = self.client.get(f"/api/things/{HEATER}", headers=self._token(self.mia)).json()
+        self.assertEqual(detail["access"], "use")
 
     def test_shares_go_with_their_thing_or_user(self) -> None:
         with tenant_scope("alpha"), actor_scope(self.ada), self.sessions() as session:

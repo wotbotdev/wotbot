@@ -8,6 +8,7 @@ from wotbot.catalog.events import build_change_event, build_remove_event
 from wotbot.catalog.events.outbox import enqueue_thing_event
 from wotbot.catalog.models import ThingConflictError, ThingDocument, ThingRecord
 from wotbot.catalog.presentation import serialize_thing
+from wotbot.catalog.sharing import describe_access
 from wotbot.catalog.store import (
     create_thing,
     delete_thing,
@@ -39,8 +40,9 @@ class ThingCatalogQueryService:
             per_page=per_page,
             origin_kind=origin_kind,
         )
+        access = describe_access(self._session, (item.id for item in items))
         return {
-            "items": [serialize_thing(item) for item in items],
+            "items": [{**serialize_thing(item), **access.get(item.id, {})} for item in items],
             "total": total,
             "page": page,
             "per_page": per_page,
@@ -48,7 +50,8 @@ class ThingCatalogQueryService:
 
     def get_owned_thing(self, thing_id: str) -> dict[str, Any]:
         record = self._get_thing_or_404(thing_id)
-        return serialize_thing(record, include_document=True)
+        access = describe_access(self._session, [record.id])
+        return {**serialize_thing(record, include_document=True), **access.get(record.id, {})}
 
     def list_affordances(self, thing_id: str, kind: str) -> dict[str, Any]:
         record = self._get_thing_or_404(thing_id)

@@ -177,7 +177,7 @@ def test_virtual_things_routes_accept_api_key_user_with_thing_scopes(monkeypatch
 def test_servient_definition_view_omits_handler_internals(monkeypatch):
     user = User(
         user_id="virtual-servient",
-        scopes=["things:read"],
+        scopes=["things:read", "things:write"],
         auth_type="api_key",
     )
 
@@ -203,10 +203,10 @@ def test_servient_definition_view_omits_handler_internals(monkeypatch):
         assert "handler_code" in full_response.json()["bindings"][0]
 
 
-def test_virtual_things_routes_reject_api_key_user_missing_scope(monkeypatch):
+def test_virtual_thing_definitions_are_only_for_those_who_change_things(monkeypatch):
     user = User(
-        user_id="writer-key",
-        scopes=["things:write"],
+        user_id="reader-key",
+        scopes=["things:read"],
         auth_type="api_key",
     )
 
@@ -214,7 +214,7 @@ def test_virtual_things_routes_reject_api_key_user_missing_scope(monkeypatch):
         response = client.get("/api/virtual-things/definitions")
 
     assert response.status_code == 403
-    assert response.json()["detail"] == "Missing required scopes: things:read"
+    assert response.json()["detail"] == "Missing required scopes: things:write"
 
 
 def test_virtual_things_route_uses_existing_shared_state_for_validation(monkeypatch):

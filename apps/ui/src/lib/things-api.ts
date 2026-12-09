@@ -1,5 +1,26 @@
 import { httpClient, httpJson } from '@/lib/http-client';
 
+/** What the signed-in user may do with a Thing. */
+export type ThingAccess = 'manage' | 'use' | 'view';
+
+export type ShareLevel = 'view' | 'use';
+
+/** Who a Thing is shared with, as admins see it in listings. */
+export interface ThingSharingSummary {
+  /** The level shared with everyone in the tenant, or null. */
+  everyone: ShareLevel | null;
+  /** How many people have a share of their own. */
+  people: number;
+}
+
+/** One share: `user_id` null means everyone in the tenant. */
+export interface ThingShare {
+  user_id: string | null;
+  level: ShareLevel;
+  created_by?: string | null;
+  created_at?: string | null;
+}
+
 export interface ThingRecord {
   id: string;
   title: string;
@@ -13,6 +34,31 @@ export interface ThingRecord {
   };
   document?: Record<string, unknown>;
   json?: string;
+  /** Missing from older backends, which let everyone manage Things. */
+  access?: ThingAccess;
+  /** Only for those who manage the Thing. */
+  sharing?: ThingSharingSummary;
+}
+
+/** Whether the user may change, share and remove the Thing. */
+export function managesThing(thing: Pick<ThingRecord, 'access'>): boolean {
+  return (thing.access ?? 'manage') === 'manage';
+}
+
+/** Whether the user may write properties and invoke actions. */
+export function operatesThing(thing: Pick<ThingRecord, 'access'>): boolean {
+  return (thing.access ?? 'manage') !== 'view';
+}
+
+/** A short line on who may see a Thing, for those who manage it. */
+export function describeSharing(sharing: ThingSharingSummary): string {
+  const everyone = sharing.everyone ? `Everyone can ${sharing.everyone}` : null;
+  const people =
+    sharing.people > 0
+      ? `${sharing.people} ${sharing.people === 1 ? 'person' : 'people'}`
+      : null;
+  if (everyone && people) return `${everyone} · ${people}`;
+  return everyone ?? (people ? `Shared with ${people}` : 'Admins only');
 }
 
 export interface EnrichmentDiffItem {
@@ -124,4 +170,27 @@ export async function enrichThing(
 
 export async function deleteThing(id: string): Promise<void> {
   await httpClient(`/things/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function fetchThingShares(id: string): Promise<ThingShare[]> {
+  const json = await httpJson<{ shares: ThingShare[] }>(
+    `/things/${encodeURIComponent(id)}/shares`,
+  );
+  return json.shares;
+}
+
+/** Replaces all of a Thing's shares; an empty list shares it with nobody. */
+export async function saveThingShares(
+  id: string,
+  shares: Pick<ThingShare, 'user_id' | 'level'>[],
+): Promise<ThingShare[]> {
+  const json = await httpJson<{ shares: ThingShare[] }>(
+    `/things/${encodeURIComponent(id)}/shares`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shares }),
+    },
+  );
+  return json.shares;
 }

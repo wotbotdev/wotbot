@@ -11,7 +11,13 @@ import Link from 'next/link';
 import { Eye, Plus, RefreshCw, Search, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { type ThingRecord, fetchThings } from '@/lib/things-api';
+import {
+  type ThingRecord,
+  describeSharing,
+  fetchThings,
+  managesThing,
+} from '@/lib/things-api';
+import { useSession } from '@/components/session-provider';
 import { isDiscoveredOrigin, isVirtualThingId } from '@/lib/virtual-things';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -40,7 +46,18 @@ import { ThingIndexStatusBadge } from '@/components/things/thing-index-status-ba
 
 const PER_PAGE = 12;
 
+/** Who may see a Thing (for its managers), or what the user may do with it. */
+function accessLabel(record: ThingRecord): string {
+  if (managesThing(record)) {
+    return record.sharing ? describeSharing(record.sharing) : '';
+  }
+  return record.access === 'use' ? 'Can use' : 'Can view';
+}
+
 export function ThingsList() {
+  const { can } = useSession();
+  // Adding Things is for admins; members see what is shared with them.
+  const addsThings = can('things:write');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [originFilter, setOriginFilter] = useState<string>('');
@@ -160,25 +177,30 @@ export function ThingsList() {
         <div className="space-y-1">
           <h1 className="text-3xl font-semibold tracking-tight">Things</h1>
           <p className="max-w-3xl text-sm text-muted-foreground">
-            Browse and manage Thing Descriptions. View any thing to inspect or
-            edit the full document.
+            {addsThings
+              ? 'Browse and manage Thing Descriptions. View any thing to inspect or edit the full document, or to share it.'
+              : 'The Things shared with you. View any thing to inspect it.'}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            onClick={() => setUploadOpen(true)}
-            type="button"
-          >
-            <Upload className="h-4 w-4" />
-            Upload
-          </Button>
-          <Button asChild>
-            <Link href="/things/create">
-              <Plus className="h-4 w-4" />
-              Create
-            </Link>
-          </Button>
+          {addsThings ? (
+            <>
+              <Button
+                variant="outline"
+                onClick={() => setUploadOpen(true)}
+                type="button"
+              >
+                <Upload className="h-4 w-4" />
+                Upload
+              </Button>
+              <Button asChild>
+                <Link href="/things/create">
+                  <Plus className="h-4 w-4" />
+                  Create
+                </Link>
+              </Button>
+            </>
+          ) : null}
           <Button
             variant="outline"
             onClick={() => void loadData()}
@@ -244,9 +266,10 @@ export function ThingsList() {
                 <Table className="min-w-[980px] table-fixed">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-[42%]">Thing</TableHead>
-                      <TableHead className="w-[34%]">Identifier</TableHead>
-                      <TableHead className="w-[16%]">Index status</TableHead>
+                      <TableHead className="w-[38%]">Thing</TableHead>
+                      <TableHead className="w-[26%]">Identifier</TableHead>
+                      <TableHead className="w-[14%]">Access</TableHead>
+                      <TableHead className="w-[14%]">Index status</TableHead>
                       <TableHead className="w-[8%] text-right">View</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -283,6 +306,9 @@ export function ThingsList() {
                         </TableCell>
                         <TableCell className="max-w-[320px] font-mono text-xs text-muted-foreground">
                           <span className="block truncate">{record.id}</span>
+                        </TableCell>
+                        <TableCell className="text-sm text-muted-foreground">
+                          {accessLabel(record)}
                         </TableCell>
                         <TableCell>
                           <ThingIndexStatusBadge
@@ -340,7 +366,9 @@ export function ThingsList() {
               <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
                 {hasSearch
                   ? `No things match "${deferredSearch.trim()}".`
-                  : 'Create the first Thing Description to get started.'}
+                  : addsThings
+                    ? 'Create the first Thing Description to get started.'
+                    : 'Nothing has been shared with you yet. An administrator can share Things with you.'}
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2">
                 {hasSearch && (
@@ -348,20 +376,24 @@ export function ThingsList() {
                     Clear search
                   </Button>
                 )}
-                <Button
-                  variant="outline"
-                  onClick={() => setUploadOpen(true)}
-                  type="button"
-                >
-                  <Upload className="h-4 w-4" />
-                  Upload
-                </Button>
-                <Button asChild>
-                  <Link href="/things/create">
-                    <Plus className="h-4 w-4" />
-                    Create
-                  </Link>
-                </Button>
+                {addsThings ? (
+                  <>
+                    <Button
+                      variant="outline"
+                      onClick={() => setUploadOpen(true)}
+                      type="button"
+                    >
+                      <Upload className="h-4 w-4" />
+                      Upload
+                    </Button>
+                    <Button asChild>
+                      <Link href="/things/create">
+                        <Plus className="h-4 w-4" />
+                        Create
+                      </Link>
+                    </Button>
+                  </>
+                ) : null}
               </div>
             </div>
           )}

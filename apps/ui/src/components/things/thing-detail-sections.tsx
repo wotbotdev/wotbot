@@ -10,7 +10,12 @@ import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { type ThingRecord } from '@/lib/things-api';
+import {
+  describeSharing,
+  managesThing,
+  operatesThing,
+  type ThingRecord,
+} from '@/lib/things-api';
 import { type RuntimeAffordanceType } from '@/lib/wot-runtime-api';
 import { isDiscoveredOrigin } from '@/lib/virtual-things';
 import { type VirtualThingBinding } from '@/lib/virtual-things-api';
@@ -34,6 +39,7 @@ import {
 import { ThingIndexStatusBadge } from './thing-index-status-badge';
 import { VirtualThingStatusToggle } from './virtual-thing-status-toggle';
 import { ThingRefreshDialog } from './thing-refresh-dialog';
+import { ThingShareDialog } from './thing-share-dialog';
 
 const DETAIL_TABS_TRIGGER_CLASSNAME =
   'flex-none rounded-none border-b-2 border-transparent px-4 py-2.5 font-medium text-muted-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none data-active:border-primary data-active:bg-transparent data-active:text-foreground data-active:shadow-none';
@@ -67,6 +73,22 @@ export interface ThingDetailLayoutProps {
   bindingHref?: (key: string) => string;
   activeBindingKey?: string | null;
   defaultTab?: 'properties' | 'events' | 'actions';
+  /** Called after the Thing's shares were saved. */
+  onSharingChanged?: () => void;
+}
+
+/** Who may see the Thing (for its managers), or what the user may do. */
+function AccessBadge({ thing }: { thing: ThingRecord }) {
+  if (managesThing(thing)) {
+    return thing.sharing ? (
+      <Badge variant="outline">{describeSharing(thing.sharing)}</Badge>
+    ) : null;
+  }
+  return (
+    <Badge variant="outline">
+      Shared with you · can {thing.access === 'use' ? 'use' : 'view'}
+    </Badge>
+  );
 }
 
 export function ThingDetailPageLayout({
@@ -97,8 +119,11 @@ export function ThingDetailPageLayout({
   bindingHref,
   activeBindingKey,
   defaultTab,
+  onSharingChanged,
 }: ThingDetailLayoutProps) {
   const pathname = usePathname();
+  const manages = managesThing(thing);
+  const operates = operatesThing(thing);
   const editHref = withReturnTo(
     `/things/${encodeURIComponent(thing.id)}/edit`,
     pathname,
@@ -116,6 +141,7 @@ export function ThingDetailPageLayout({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <ThingIndexStatusBadge status={indexStatus} />
+            <AccessBadge thing={thing} />
             {isVirtual ? <Badge variant="secondary">Virtual</Badge> : null}
             {isDiscoveredOrigin(thing.origin) ? (
               <Badge
@@ -145,8 +171,19 @@ export function ThingDetailPageLayout({
               </Link>
             </Button>
           ) : null}
-          {isVirtual ? <VirtualThingStatusToggle thingId={thing.id} /> : null}
-          {isDiscoveredOrigin(thing.origin) && thing.origin.source_id ? (
+          {manages ? (
+            <ThingShareDialog
+              thingId={thing.id}
+              thingTitle={title}
+              onSaved={onSharingChanged}
+            />
+          ) : null}
+          {manages && isVirtual ? (
+            <VirtualThingStatusToggle thingId={thing.id} />
+          ) : null}
+          {manages &&
+          isDiscoveredOrigin(thing.origin) &&
+          thing.origin.source_id ? (
             <Button asChild variant="outline">
               <Link
                 href={`/sources?source=${encodeURIComponent(thing.origin.source_id)}`}
@@ -156,10 +193,10 @@ export function ThingDetailPageLayout({
               </Link>
             </Button>
           ) : null}
-          {refreshSupported && onRefreshed ? (
+          {manages && refreshSupported && onRefreshed ? (
             <ThingRefreshDialog thingId={thing.id} onRefreshed={onRefreshed} />
           ) : null}
-          {!isVirtual ? (
+          {manages && !isVirtual ? (
             <Button asChild variant="outline">
               <Link href={editHref}>
                 <Pencil className="h-4 w-4" />
@@ -167,27 +204,29 @@ export function ThingDetailPageLayout({
               </Link>
             </Button>
           ) : null}
-          <ConfirmDialog
-            destructive
-            confirmLabel={isDeleting ? 'Removing...' : 'Remove'}
-            description={
-              isVirtual
-                ? 'This permanently removes the Virtual Thing definition, bindings, and produced Thing. This cannot be undone.'
-                : 'This permanently removes the Thing Description and related credentials. This cannot be undone.'
-            }
-            onConfirm={onDelete}
-            title={`Remove "${thing.title}"?`}
-            trigger={
-              <Button variant="destructive" disabled={isDeleting}>
-                {isDeleting ? (
-                  <Spinner className="size-4" />
-                ) : (
-                  <Trash2 className="h-4 w-4" />
-                )}
-                {isDeleting ? 'Removing...' : 'Remove Thing'}
-              </Button>
-            }
-          />
+          {manages ? (
+            <ConfirmDialog
+              destructive
+              confirmLabel={isDeleting ? 'Removing...' : 'Remove'}
+              description={
+                isVirtual
+                  ? 'This permanently removes the Virtual Thing definition, bindings, and produced Thing. This cannot be undone.'
+                  : 'This permanently removes the Thing Description and related credentials. This cannot be undone.'
+              }
+              onConfirm={onDelete}
+              title={`Remove "${thing.title}"?`}
+              trigger={
+                <Button variant="destructive" disabled={isDeleting}>
+                  {isDeleting ? (
+                    <Spinner className="size-4" />
+                  ) : (
+                    <Trash2 className="h-4 w-4" />
+                  )}
+                  {isDeleting ? 'Removing...' : 'Remove Thing'}
+                </Button>
+              }
+            />
+          ) : null}
         </div>
       </section>
 
@@ -210,6 +249,7 @@ export function ThingDetailPageLayout({
         credentialMap={credentialMap}
         onDeleteCredential={onDeleteCredential}
         onOpenCredential={onOpenCredential}
+        manageCredentials={manages}
       />
 
       <Tabs defaultValue={defaultTab ?? 'properties'} className="space-y-5">
@@ -273,7 +313,7 @@ export function ThingDetailPageLayout({
           <ThingActionsSection
             actions={actions}
             bindings={bindings}
-            onRun={onRun}
+            onRun={operates ? onRun : undefined}
             runRequiresBinding={runRequiresBinding}
             onOpenBinding={onOpenBinding}
             bindingHref={bindingHref}

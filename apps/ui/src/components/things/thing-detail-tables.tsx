@@ -438,12 +438,15 @@ export function ThingSecuritySection({
   credentialMap,
   onDeleteCredential,
   onOpenCredential,
+  manageCredentials = true,
 }: {
   securityStr: string;
   securityDefs: SecurityDefinition[];
   credentialMap: Map<string, StoredCredential>;
   onDeleteCredential: (securityName: string) => Promise<void> | void;
   onOpenCredential: (definition: SecurityDefinition) => void;
+  /** Only those who manage the Thing see and set its credentials. */
+  manageCredentials?: boolean;
 }) {
   return (
     <ThingSectionCard
@@ -466,8 +469,12 @@ export function ThingSecuritySection({
               <TableRow className="hover:bg-transparent">
                 <TableHead>Name</TableHead>
                 <TableHead>Scheme</TableHead>
-                <TableHead>Credentials</TableHead>
-                <TableHead>Actions</TableHead>
+                {manageCredentials ? (
+                  <>
+                    <TableHead>Credentials</TableHead>
+                    <TableHead>Actions</TableHead>
+                  </>
+                ) : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -481,50 +488,54 @@ export function ThingSecuritySection({
                     <TableCell>
                       <SchemaBadge value={definition.scheme} />
                     </TableCell>
-                    <TableCell>
-                      {definition.scheme === 'nosec' ? (
-                        <span className="text-muted-foreground">N/A</span>
-                      ) : hasCredentials ? (
-                        <Badge
-                          variant="secondary"
-                          className="gap-1 text-green-600"
-                        >
-                          <Lock className="h-3 w-3" />
-                          Set
-                        </Badge>
-                      ) : (
-                        <Badge
-                          variant="outline"
-                          className="text-muted-foreground"
-                        >
-                          Not set
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {definition.scheme !== 'nosec' ? (
-                        <div className="flex gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => onOpenCredential(definition)}
-                          >
-                            {hasCredentials ? 'Update' : 'Set credentials'}
-                          </Button>
-                          {hasCredentials ? (
-                            <Button
-                              size="sm"
-                              variant="destructive"
-                              onClick={() =>
-                                void onDeleteCredential(definition.name)
-                              }
+                    {manageCredentials ? (
+                      <>
+                        <TableCell>
+                          {definition.scheme === 'nosec' ? (
+                            <span className="text-muted-foreground">N/A</span>
+                          ) : hasCredentials ? (
+                            <Badge
+                              variant="secondary"
+                              className="gap-1 text-green-600"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                              <Lock className="h-3 w-3" />
+                              Set
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="text-muted-foreground"
+                            >
+                              Not set
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {definition.scheme !== 'nosec' ? (
+                            <div className="flex gap-2">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => onOpenCredential(definition)}
+                              >
+                                {hasCredentials ? 'Update' : 'Set credentials'}
+                              </Button>
+                              {hasCredentials ? (
+                                <Button
+                                  size="sm"
+                                  variant="destructive"
+                                  onClick={() =>
+                                    void onDeleteCredential(definition.name)
+                                  }
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              ) : null}
+                            </div>
                           ) : null}
-                        </div>
-                      ) : null}
-                    </TableCell>
+                        </TableCell>
+                      </>
+                    ) : null}
                   </TableRow>
                 );
               })}
