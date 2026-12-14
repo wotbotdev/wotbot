@@ -1,8 +1,13 @@
+x-wotbot-build: &wotbot-build
+  image: localhost/wotbot:dev
+  pull_policy: build
+  build:
+    context: ..
+    dockerfile: apps/wotbot/Dockerfile
+
 services:
   wotbot:
-    build:
-      context: ../apps/wotbot
-      dockerfile: Dockerfile
+    <<: *wotbot-build
     ports:
       - "127.0.0.1:8123:8123"
     volumes:
@@ -17,9 +22,7 @@ services:
     command: ["wotbot", "serve", "--reload"]
 
   job-worker:
-    build:
-      context: ../apps/wotbot
-      dockerfile: Dockerfile
+    <<: *wotbot-build
     volumes:
       - ../apps/wotbot/src:/app/src:cached
       - ../apps/wotbot/tests:/app/tests:cached
@@ -29,9 +32,7 @@ services:
     command: ["wotbot", "job-worker"]
 
   livekit-agent:
-    build:
-      context: ../apps/wotbot
-      dockerfile: Dockerfile
+    <<: *wotbot-build
     volumes:
       - ../apps/wotbot/src:/app/src:cached
       - ../apps/wotbot/tests:/app/tests:cached
@@ -41,9 +42,7 @@ services:
     command: ["wotbot", "livekit-agent", "start"]
 
   job-scheduler:
-    build:
-      context: ../apps/wotbot
-      dockerfile: Dockerfile
+    <<: *wotbot-build
     volumes:
       - ../apps/wotbot/src:/app/src:cached
       - ../apps/wotbot/tests:/app/tests:cached
@@ -53,9 +52,7 @@ services:
     command: ["wotbot", "job-scheduler"]
 
   thing-indexer:
-    build:
-      context: ../apps/wotbot
-      dockerfile: Dockerfile
+    <<: *wotbot-build
     volumes:
       - ../apps/wotbot/src:/app/src:cached
       - ../apps/wotbot/tests:/app/tests:cached
@@ -65,9 +62,7 @@ services:
     command: ["wotbot", "thing-indexer"]
 
   rdf-service:
-    build:
-      context: ../apps/wotbot
-      dockerfile: Dockerfile
+    <<: *wotbot-build
     volumes:
       - ../apps/wotbot/src:/app/src:cached
       - ../apps/wotbot/tests:/app/tests:cached
@@ -79,9 +74,11 @@ services:
     command: ["wotbot", "rdf-service", "--reload"]
 
   ui:
+    image: localhost/wotbot-ui:dev
+    pull_policy: build
     build:
-      context: ../apps/ui
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: apps/ui/Dockerfile
       target: dev
       args:
         APP_VERSION: ${APP_VERSION:-}
@@ -94,16 +91,16 @@ services:
       NEXT_POLL_INTERVAL_MS: "${NEXT_POLL_INTERVAL_MS:-1000}"
 
   panel-validator:
-    build:
-      context: ../apps/wotbot
-      dockerfile: Dockerfile
+    <<: *wotbot-build
     ports:
       - "127.0.0.1:8919:8919"
 
   code-executor:
+    image: localhost/wotbot-code-executor:dev
+    pull_policy: build
     build:
-      context: ../apps/code-executor
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: apps/code-executor/Dockerfile
       target: builder
     ports:
       - "8888:8888"
@@ -115,9 +112,11 @@ services:
     entrypoint: ["uvicorn", "code_executor.api.app:app", "--host", "0.0.0.0", "--port", "8888", "--reload", "--reload-dir", "code_executor"]
 
   wot-runtime:
+    image: localhost/wotbot-wot-runtime:dev
+    pull_policy: build
     build:
-      context: ../apps/wot-runtime
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: apps/wot-runtime/Dockerfile
       target: deps
     volumes:
       - ../apps/wot-runtime:/app:cached
@@ -125,9 +124,11 @@ services:
     command: ["npx", "tsx", "watch", "src/index.ts"]
 
   virtual-servient:
+    image: localhost/wotbot-virtual-servient:dev
+    pull_policy: build
     build:
-      context: ../apps/virtual-servient
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: apps/virtual-servient/Dockerfile
       target: deps
     volumes:
       - ../apps/virtual-servient:/app:cached

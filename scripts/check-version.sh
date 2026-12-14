@@ -38,6 +38,13 @@ check_equal "apps/wotbot/pyproject.toml" \
 check_equal "apps/code-executor/pyproject.toml" \
   "$(read_pyproject_version "${ROOT_DIR}/apps/code-executor/pyproject.toml")"
 
+for image in wotbot wotbot-ui wotbot-wot-runtime wotbot-virtual-servient wotbot-code-executor; do
+  if ! grep -Fq "localhost/${image}:${VERSION_VALUE//+/_}}" "${ROOT_DIR}/deploy/compose.yaml"; then
+    echo "deploy/compose.yaml: expected ${image} at version ${VERSION_VALUE}" >&2
+    status=1
+  fi
+done
+
 for project in apps/ui apps/wot-runtime apps/virtual-servient; do
   check_equal "${project}/package.json" \
     "$(read_package_version "${ROOT_DIR}/${project}/package.json")"

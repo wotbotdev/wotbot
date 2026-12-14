@@ -4,3 +4,4 @@ node_modules
 package-lock.json
 sqlite.db
 tsconfig.tsbuildinfo
+public/licenses.json

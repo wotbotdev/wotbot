@@ -1,6 +1,6 @@
 services:
   wotbot:
-    image: ghcr.io/wotbotdev/wotbot:latest
+    image: &wotbot-image ${WOTBOT_IMAGE:-localhost/wotbot:0.3.0}
     env_file: ../.env
     command: ["wotbot", "serve"]
     volumes:
@@ -38,7 +38,7 @@ services:
     restart: unless-stopped
 
   job-worker:
-    image: ghcr.io/wotbotdev/wotbot:latest
+    image: *wotbot-image
     env_file: ../.env
     # The worker also hosts the WoT event consumer (formerly the standalone
     # job-events service), so it needs the WoT stream + consumer-group settings.
@@ -66,7 +66,7 @@ services:
     restart: unless-stopped
 
   livekit-agent:
-    image: ghcr.io/wotbotdev/wotbot:latest
+    image: *wotbot-image
     env_file: ../.env
     command: ["wotbot", "livekit-agent", "start"]
     environment:
@@ -112,7 +112,7 @@ services:
     restart: unless-stopped
 
   job-scheduler:
-    image: ghcr.io/wotbotdev/wotbot:latest
+    image: *wotbot-image
     env_file: ../.env
     command: ["wotbot", "job-scheduler"]
     # The scheduler reads schedules from Redis only; the API process keeps Redis in
@@ -127,7 +127,7 @@ services:
     restart: unless-stopped
 
   thing-indexer:
-    image: ghcr.io/wotbotdev/wotbot:latest
+    image: *wotbot-image
     env_file: ../.env
     command: ["wotbot", "thing-indexer"]
     environment:
@@ -143,7 +143,7 @@ services:
     restart: unless-stopped
 
   rdf-service:
-    image: ghcr.io/wotbotdev/wotbot:latest
+    image: *wotbot-image
     env_file: ../.env
     command: ["wotbot", "rdf-service"]
     volumes:
@@ -168,7 +168,7 @@ services:
     restart: unless-stopped
 
   ui:
-    image: ghcr.io/wotbotdev/ui:latest
+    image: ${UI_IMAGE:-localhost/wotbot-ui:0.3.0}
     env_file: ../.env
     ports:
       - "3000:3000"
@@ -188,7 +188,7 @@ services:
     restart: unless-stopped
 
   panel-validator:
-    image: ghcr.io/wotbotdev/wotbot:latest
+    image: *wotbot-image
     command: ["uvicorn", "wotbot.panels.browser_validator:app", "--host", "0.0.0.0", "--port", "8919", "--ws-max-size", "134217728"]
     user: validator
     init: true
@@ -221,7 +221,7 @@ services:
     restart: unless-stopped
 
   code-executor:
-    image: ghcr.io/wotbotdev/code-executor:latest
+    image: ${CODE_EXECUTOR_IMAGE:-localhost/wotbot-code-executor:0.3.0}
     init: true
     env_file: ../.env
     volumes:
@@ -280,7 +280,7 @@ services:
     restart: unless-stopped
 
   wot-runtime:
-    image: ghcr.io/wotbotdev/wot-runtime:latest
+    image: ${WOT_RUNTIME_IMAGE:-localhost/wotbot-wot-runtime:0.3.0}
     env_file: ../.env
     depends_on:
       valkey:
@@ -304,7 +304,7 @@ services:
       REGISTRY_URL: http://wotbot:8123
 
   virtual-servient:
-    image: ghcr.io/wotbotdev/virtual-servient:latest
+    image: ${VIRTUAL_SERVIENT_IMAGE:-localhost/wotbot-virtual-servient:0.3.0}
     env_file: ../.env
     depends_on:
       valkey:
@@ -343,3 +343,26 @@ networks:
   backend-isolated:
     internal: true
   egress-api:
+
+x-wotbot-license: |
+  MIT License
+
+  Copyright (c) 2026 Deutsches Forschungszentrum für Künstliche Intelligenz GmbH (DFKI)
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.

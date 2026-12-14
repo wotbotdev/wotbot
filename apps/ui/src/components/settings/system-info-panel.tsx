@@ -109,6 +109,12 @@ export function SystemInfoPanel() {
               {data?.backend.version ?? 'unknown'}
             </span>
           </span>
+          <a
+            href="/licenses.json"
+            className="text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Licenses and notices
+          </a>
         </div>
       </section>
 

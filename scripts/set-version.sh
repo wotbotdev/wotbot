@@ -16,6 +16,10 @@ fi
 
 printf "%s\n" "${VERSION_VALUE}" > "${ROOT_DIR}/VERSION"
 
+# Docker tags cannot contain SemVer's build metadata separator.
+IMAGE_TAG="${VERSION_VALUE//+/_}" perl -pi -e \
+  's/(localhost\/wotbot[\w-]*:)[^}]+/$1$ENV{IMAGE_TAG}/g' "${ROOT_DIR}/deploy/compose.yaml"
+
 python_projects=(
   "apps/wotbot/pyproject.toml"
   "apps/code-executor/pyproject.toml"
