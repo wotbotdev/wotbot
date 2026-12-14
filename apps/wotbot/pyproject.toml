@@ -1,6 +1,7 @@
 [project]
 name = "wotbot"
-version = "0.2.2"
+version = "0.3.0"
+license = "MIT"
 description = "A LangChain-powered Web of Things agent with device registry integration"
 requires-python = ">=3.12"
 dependencies = [
