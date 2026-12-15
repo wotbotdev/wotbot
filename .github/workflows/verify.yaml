@@ -1,0 +1,83 @@
+name: Verify WoTBot
+
+on:
+  push:
+    branches: [main, dev]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-stack-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check stack version and source notices
+        run: |
+          scripts/check-version.sh
+          node scripts/check-licenses.mjs source
+      - name: Check development and deployment Compose configurations
+        run: scripts/test-build-images.sh
+
+  check-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/virtual-servient/package-lock.json
+      - name: Install WoTBot contract exporter
+        run: python -m pip install -e ./apps/wotbot
+      - name: Check virtual-servient contract drift
+        working-directory: apps/virtual-servient
+        run: |
+          npm ci
+          npm run check:contract
+
+  build:
+    name: Verify ${{ matrix.app }}
+    needs: check-stack-version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [wotbot, code-executor, wot-runtime, virtual-servient, ui]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/setup-buildx-action@v3
+      - name: Read version
+        id: version
+        run: echo "value=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Build locally for verification
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/${{ matrix.app }}/Dockerfile
+          build-args: APP_VERSION=${{ steps.version.outputs.value }}
+          load: true
+          push: false
+          tags: localhost/wotbot-${{ matrix.app }}:verify
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}
+      - name: Check packaged notices
+        run: node scripts/check-licenses.mjs image ${{ matrix.app }} localhost/wotbot-${{ matrix.app }}:verify

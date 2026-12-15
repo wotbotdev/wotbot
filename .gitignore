@@ -20,3 +20,4 @@ next-env.d.ts
 # data directories such as apps/wotbot/src/wotbot/catalog/enrichment/data
 # stay tracked.
 /data/
+/.generated/

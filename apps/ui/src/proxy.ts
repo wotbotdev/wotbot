@@ -78,5 +78,5 @@ export function proxy(request: NextRequest) {
 export const config = {
   // Static assets are served from the app origin, so the panel host never needs
   // them; excluding them keeps this off the hot path for normal traffic.
-  matcher: '/((?!_next/static|_next/image|favicon.ico).*)',
+  matcher: '/((?!_next/static|_next/image).*)',
 };

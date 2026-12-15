@@ -59,15 +59,22 @@ The dev override bind-mounts the app and preserves container-owned `node_modules
 
 ```bash
 cd apps/ui
-npm install
+npm ci
 npm run dev
 ```
 
 Use `npm run build` for a production build and `npm run start` to serve it.
 
+Both development and production builds generate `public/licenses.json`
+from installed packages and the repository's [license texts](../../licenses/).
+The UI links to it from System info. Run `node ../../scripts/check-licenses.mjs web`
+after a build to verify the generated notices.
+
 ## Version Label
 
-The sidebar version label comes from `NEXT_PUBLIC_APP_VERSION` at build time. The publish workflow injects a release tag for tagged builds and the short commit SHA for branch builds. Local Docker builds can override it with:
+The sidebar version label comes from `NEXT_PUBLIC_APP_VERSION` at build time.
+The [deployment helper](../../build-images.sh) sets it from the root
+`VERSION` file. To override the label during local development, run
 
 ```bash
 APP_VERSION="$(git describe --tags --always --dirty)" docker compose up -d --build ui
@@ -81,7 +88,7 @@ Most UI settings are backend URLs and shared internal credentials. See [`src/lib
 
 `REASONING_EFFORT_ENABLED`, `REASONING_EFFORT_LEVELS` (comma-separated), and `REASONING_EFFORT_DEFAULT` control the reasoning-effort selector in the full chat toolbar ([`src/components/wotbot/chat-route/reasoning-effort-select.tsx`](./src/components/wotbot/chat-route/reasoning-effort-select.tsx); parsing lives in [`src/lib/reasoning-effort.ts`](./src/lib/reasoning-effort.ts)). The selector is hidden entirely unless enabled and at least one level is configured; embedded chat has no selector and submits the default level instead (see [Embedded Chat](#embedded-chat)). The selected level is submitted as ordinary LangGraph state on every subsequent run and persists in `localStorage` across reloads.
 
-The chat page reads these values on the server from the container's runtime environment and passes a serialized configuration to the client. The UI and backend therefore use the same shared variables from the root `.env`; the published UI image does not need to be rebuilt for a different selector configuration. The backend still independently validates every requested level against its allow-list.
+The chat page reads these values on the server from the container's runtime environment and passes a serialized configuration to the client. The UI and backend share variables from the root `.env`. Changing the selector configuration requires no UI rebuild. The backend still independently validates every requested level against its allow-list.
 
 ### Embedded Chat
 

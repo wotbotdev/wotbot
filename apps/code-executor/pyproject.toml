@@ -1,6 +1,7 @@
 [project]
 name = "code-executor"
-version = "0.2.2"
+version = "0.3.0"
+license = "MIT"
 description = "exec()-based Python code execution service for WoTBot"
 requires-python = ">=3.12"
 dependencies = [

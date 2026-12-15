@@ -22,6 +22,11 @@ browser
 
 Docker Compose also starts Postgres with pgvector, Valkey, an RDF service, and LiveKit Server.
 
+Starting with 0.3.0, build WoTBot's five application images from source.
+Compose builds them automatically for development. For a deployment without
+source mounts, use the [deployment build](#deployment-build). Postgres with
+pgvector, Valkey and LiveKit Server still come from their upstream registries.
+
 ## Concepts
 
 This stack is built on the [W3C Web of Things](https://www.w3.org/WoT/) standard,
@@ -67,10 +72,10 @@ Connector, where access to a dataset is negotiated against an
 
 1. Copy [`.env.example`](./.env.example) to `.env`.
 2. Set the five values listed under [Required settings](#required-settings).
-3. Start the stack:
+3. From the repository root, start the development stack with Docker Compose and Buildx.
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
 4. Open `http://localhost:3000`.
@@ -121,6 +126,36 @@ Sign in as `admin@example.org`, then invite the other two. Never use the Dex
 setup outside your machine: its users, password and client secret are public.
 
 The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).
+
+### Deployment build
+
+Check out the version you want to run and configure `.env` as above. On the
+Docker host, run the following from the repository root.
+
+```bash
+./build-images.sh
+docker compose -f docker-compose.yaml --env-file .env --env-file .generated/images.env up -d
+```
+
+The helper loads five images into Docker for the builder's platform and
+tags them with [`VERSION`](./VERSION). The API, workers, scheduler, indexer,
+RDF service and panel validator share the backend image. Specifying
+`-f docker-compose.yaml` skips the development override, which uses separate
+`:dev` tags, source mounts and hot reload. Keep using the same Compose
+arguments for subsequent deployment commands.
+
+To push to a registry you control, sign in with Docker, install `jq` and
+run `./build-images.sh --registry registry.example.org/team`. This is the
+only mode that pushes. It writes digest-pinned references to
+`.generated/images.env`. Copy that file to the matching checkout on the
+deployment host, sign in there and run the same Compose command. Use
+`--output DIR` to change the output directory. Shell variables override
+settings in environment files, so unset any old image overrides first.
+
+**Updating from 0.2.2** — Keep your Compose project name, volumes and
+`.env`. Replace old application image references in deployment overrides.
+Keep a local copy of any previous images you need for rollback. The image
+change requires no database migration.
 
 ## A2A and MCP
 
@@ -256,12 +291,31 @@ The stack uses one shared version in [`VERSION`](./VERSION). Update every servic
 manifest from that source of truth with:
 
 ```bash
-scripts/set-version.sh 0.1.0
+scripts/set-version.sh 0.3.0
 scripts/check-version.sh
 ```
 
-Release tags should be `v<version>` (for example `v0.1.0`). CI runs the version
-check before building images and rejects tag/version drift.
+Release tags should be `v<version>` (for example `v0.3.0`). CI checks tag
+and manifest versions, the virtual-servient contract, both Compose modes
+and the notices inside all five builds. CI has read-only repository access
+and does not publish container images.
+
+## Licensing
+
+WoTBot's original code is [MIT licensed](./LICENSE). See the
+[project notice](./NOTICE.md), [third-party credits](./THIRD_PARTY_NOTICES.md)
+and [license texts](./licenses/). Each application image includes these
+files in `/usr/share/doc/wotbot/`. Open **Settings → System info → Licenses
+and notices** or `/licenses.json` for the UI's dependency notices.
+
+To check the source and deployment settings locally, run the following
+with Node.js 22, Docker Compose and `jq`. The test uses simulated Buildx
+calls, including for the registry path.
+
+```bash
+node scripts/check-licenses.mjs source
+scripts/test-build-images.sh
+```
 
 ## Top-Level Files
 

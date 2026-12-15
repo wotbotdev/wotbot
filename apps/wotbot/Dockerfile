@@ -2,8 +2,8 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-COPY pyproject.toml ./
-COPY src/ src/
+COPY apps/wotbot/pyproject.toml ./
+COPY apps/wotbot/src/ src/
 RUN pip install --no-cache-dir '.[browser]'
 # alembic.ini and migrations/ ship inside the installed package (see
 # pyproject force-include), so no separate COPY is needed.
@@ -14,6 +14,9 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home validator
+
+COPY LICENSE NOTICE.md THIRD_PARTY_NOTICES.md /usr/share/doc/wotbot/
+COPY licenses/ /usr/share/doc/wotbot/licenses/
 
 EXPOSE 8123 8919
 
