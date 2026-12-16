@@ -104,7 +104,7 @@ The local example sets `WOTBOT_AUTH_MODE=development`. In this mode everyone who
 
 Use [OpenID Connect](./apps/wotbot/README.md#sign-in) outside local development. This is the default when `WOTBOT_AUTH_MODE` is unset. Each tenant has an assigned provider. Open `/login` to enter a tenant ID, or use `/t/{tenant_id}/login` directly. At `/platform/login`, platform administrators manage tenant settings and tenant administrators. They have no workspace membership. Tenant users open their own workspace automatically. A tenant administrator manages members and integration keys under **Settings**.
 
-**Upgrading an existing deployment?** Run the [platform migration inventory](./apps/wotbot/README.md#upgrading-platform-accounts-and-keys) before starting the new backend. Mixed keys retain only platform administration. Issue new tenant keys for MCP and A2A.
+**Upgrading an existing deployment?** Run the [platform migration inventory](./apps/wotbot/README.md#upgrading-platform-accounts-and-keys) before starting the new backend. The bootstrap key and keys with `platform:manage` become platform-only. Replace any of those used for MCP or A2A with tenant keys.
 
 For local development, the `login` profile starts [Dex](https://dexidp.io) with
 test users `admin@example.org`, `ada@example.org` and `mia@example.org`, all

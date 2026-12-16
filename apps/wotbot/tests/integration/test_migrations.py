@@ -79,7 +79,8 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0016_tenant_authentication"]
+    assert script.get_heads() == ["0012_multi_tenancy"]
+    assert script.get_revision("head").down_revision == "0011_panel_narrow_screenshot"
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
 
@@ -385,6 +386,24 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
     command.upgrade(config, "head")
 
 
+def test_offline_tenant_upgrade_binds_default_and_bootstrap_hash(monkeypatch):
+    from io import StringIO
+
+    from wotbot.api_keys.store import hash_api_key
+    from wotbot.core.config import get_settings
+
+    token = "offline-bootstrap-token"
+    monkeypatch.setattr(get_settings(), "init_admin_token", token)
+    config = _alembic_config()
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "0011_panel_narrow_screenshot:head", sql=True)
+    sql = output.getvalue()
+    assert "UPDATE api_keys SET tenant_id = 'default'" in sql
+    assert f"key_hash IS DISTINCT FROM '{hash_api_key(token)}'" in sql
+    assert token not in sql
+
+
 def test_upgrade_from_0011_recognizes_bootstrap_key_without_platform_scope(monkeypatch, capsys):
     import json
 
@@ -403,17 +422,23 @@ def test_upgrade_from_0011_recognizes_bootstrap_key_without_platform_scope(monke
             for key, raw in (("bootstrap", token), ("integration", "tenant-token")):
                 conn.execute(
                     """INSERT INTO api_keys (id, key_prefix, key_hash, name, scopes, user_id)
-                    VALUES (%s, %s, %s, 'Init Admin Token', '["agent:invoke"]', 'init-admin')""",
+                    VALUES (%s, %s, %s, 'Init Admin Token', '["agent:invoke","things:write"]', 'init-admin')""",
                     (key, raw[:12], hash_api_key(raw)),
                 )
             conn.execute("""INSERT INTO threads
                 (id, title, created_at, updated_at, kind, visible, owner_api_key_id)
-                VALUES ('source', 'Agent', now()::text, now()::text, 'a2a', false, 'bootstrap')""")
+                VALUES ('source', 'Agent', now()::text, now()::text, 'a2a', false, 'bootstrap'),
+                ('other', 'Tool', now()::text, now()::text, 'mcp_raw', false, 'integration')""")
             conn.execute("""INSERT INTO jobs (id, name, created_from_thread_id, job_thread_id,
                 action, trigger_kind, trigger, output, created_at, updated_at, next_run_at)
                 VALUES ('legacy-job', 'Report', 'source', 'job:legacy', '{"kind":"prompt"}',
+                'time', '{"kind":"time"}', '{"kind":"narrative"}', now(), now(), now()),
+                ('other-job', 'Sync', 'other', 'job:other', '{"kind":"prompt"}',
                 'time', '{"kind":"time"}', '{"kind":"narrative"}', now(), now(), now())""")
-        command.upgrade(config, "0014_tenant_integrity")
+            conn.execute("""INSERT INTO things (id, title, document, document_hash)
+                VALUES ('lamp', 'Lamp', '{}', 'hash')""")
+            conn.execute("""INSERT INTO panels (id, title, html, capabilities, source_thread_id)
+                VALUES ('report', 'Report', '<p>Report</p>', '[]', 'source')""")
         inventory()
         output = capsys.readouterr().out
     finally:
@@ -423,12 +448,28 @@ def test_upgrade_from_0011_recognizes_bootstrap_key_without_platform_scope(monke
     assert [row["id"] for row in report["keys_requiring_replacement"]] == ["bootstrap"]
     assert [row["id"] for row in report["jobs"]] == ["legacy-job"]
     assert [row["id"] for row in report["threads"]] == ["source"]
+    assert report["panels"] == [{"id": "report", "owner_api_key_id": "bootstrap"}]
     assert token not in output and hash_api_key(token) not in output
     principal = get_api_key_user_from_token(token)
     assert principal.tenant_id is None and principal.scopes == ["platform:manage"]
     other = get_api_key_user_from_token("tenant-token")
-    assert other.tenant_id == "default" and other.scopes == ["agent:invoke"]
+    assert other.tenant_id == "default"
+    assert other.scopes == ["agent:invoke", "things:write", "things:operate"]
     with get_connection_pool().connection() as conn:
+        assert conn.execute(
+            "SELECT tenant_id, owner_api_key_id FROM panels WHERE id='report'"
+        ).fetchone() == {"tenant_id": "default", "owner_api_key_id": "bootstrap"}
+        assert conn.execute(
+            "SELECT tenant_id, user_id, level FROM thing_shares WHERE thing_id='lamp'"
+        ).fetchall() == [{"tenant_id": "default", "user_id": None, "level": "view"}]
+        assert conn.execute(
+            """SELECT enabled, requires_reassignment, owner_api_key_id
+            FROM jobs WHERE id='other-job'"""
+        ).fetchone() == {
+            "enabled": True,
+            "requires_reassignment": False,
+            "owner_api_key_id": "integration",
+        }
         row = conn.execute(
             """SELECT enabled, requires_reassignment, next_run_at, queue_revision
             FROM jobs WHERE id='legacy-job'"""
@@ -453,7 +494,7 @@ def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignme
     from wotbot.jobs.access import job_actor
     from wotbot.tenants.preflight import main as inventory
     from wotbot.tenants.router import router
-    from wotbot.users.store import create_user, create_session, resolve_session
+    from wotbot.users.store import create_user, create_session
 
     config = _alembic_config()
     store = JobStore()
@@ -461,6 +502,7 @@ def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignme
         store.create_job(
             create_job_request(
                 name="Migrated job",
+                created_from_thread_id="mixed-source",
                 prompt="Report",
                 trigger_kind="time",
                 schedule_kind="interval",
@@ -471,45 +513,33 @@ def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignme
         )
     )
     with get_session_factory()() as session:
-        legacy = create_user(session, email="legacy@example.org", role="admin")
-        admin = create_user(session, email="owner@example.org", role="admin")
-        old, _ = create_session(session, legacy.id, ttl=timedelta(hours=1))
-        valid, _ = create_session(session, admin.id, ttl=timedelta(hours=1))
         mixed, raw = create_api_key(session, "legacy", "mixed", ["agent:invoke"])
-        owned, other = create_api_key(
-            session, "legacy", "owned", ["agent:invoke"], owner_user_id=legacy.id
-        )
-        admin_id, legacy_id = admin.id, legacy.id
-        session.commit()
-    command.downgrade(config, "0014_tenant_integrity")
+    command.downgrade(config, "0011_panel_narrow_screenshot")
     try:
         with get_connection_pool().connection() as conn:
-            conn.execute("UPDATE users SET role='platform_admin' WHERE id=%s", (legacy_id,))
             conn.execute(
                 "UPDATE api_keys SET scopes=%s::jsonb WHERE id=%s",
                 (json.dumps(["platform:manage", "agent:invoke"]), mixed.id),
             )
-            conn.execute("UPDATE jobs SET owner_api_key_id=%s WHERE id=%s", (mixed.id, job.id))
             conn.execute(
-                "UPDATE threads SET owner_user_id=%s WHERE id=%s", (legacy_id, job.job_thread_id)
+                """INSERT INTO threads
+                (id, title, created_at, updated_at, kind, visible, owner_api_key_id)
+                VALUES ('mixed-source', 'Agent', now()::text, now()::text, 'a2a', false, %s)""",
+                (mixed.id,),
             )
-            conn.commit()
         inventory()
         report = capsys.readouterr().out
-        assert job.id in report and mixed.id in report and owned.id in report
-        assert raw not in report and other not in report
+        assert job.id in report and mixed.id in report and raw not in report
     finally:
         command.upgrade(config, "head")
     with get_session_factory()() as session:
-        assert resolve_session(session, old) is None
-        assert resolve_session(session, valid) is None
+        admin = create_user(session, email="owner@example.org", role="admin")
+        admin_id = admin.id
         valid, _ = create_session(session, admin_id, ttl=timedelta(hours=1))
         session.commit()
         assert (
-            session.scalar(
-                text("select owner_user_id from threads where id=:id"), {"id": job.job_thread_id}
-            )
-            == legacy_id
+            session.scalar(text("SELECT owner_api_key_id FROM threads WHERE id='mixed-source'"))
+            == mixed.id
         )
         assert not session.scalar(
             text("select has_table_privilege(current_user, 'platform_audit','DELETE')")
@@ -517,7 +547,6 @@ def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignme
     principal = get_api_key_user_from_token(raw)
     assert principal.tenant_id is None and principal.scopes == ["platform:manage"]
     assert get_agent_principal(mixed.id) is None
-    assert get_api_key_user_from_token(other) is None
     migrated = asyncio.run(store.get_job(job.id))
     assert migrated.requires_reassignment and not migrated.enabled and job_actor(migrated) is None
     assert migrated.queue_revision > job.queue_revision
@@ -537,50 +566,43 @@ def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignme
     assert not recovered.requires_reassignment and not recovered.enabled
 
 
-def test_oidc_upgrade_keeps_legacy_bindings_and_expires_sessions(monkeypatch, capsys):
+@pytest.mark.parametrize("client_id, expected", [("legacy-ui", "legacy"), ("", None)])
+def test_upgrade_assigns_default_tenant_provider(monkeypatch, capsys, client_id, expected):
     import json
     from wotbot.core.config import get_settings
     from wotbot.tenants.preflight import main as inventory
-    from wotbot.users.store import create_session, create_user, resolve_session
 
     config = _alembic_config()
-    issuer = "https://login.example.org"
-    monkeypatch.setattr(get_settings(), "oidc_issuer", issuer)
-    monkeypatch.setattr(get_settings(), "oidc_client_id", "legacy-ui")
-    with get_session_factory()() as session:
-        user = create_user(session, email="legacy@example.org", role="admin")
-        user.oidc_issuer = issuer
-        user.oidc_subject = "original"
-        session.commit()
-    command.downgrade(config, "0015_platform_administration")
+    monkeypatch.setattr(get_settings(), "oidc_issuer", "https://login.example.org")
+    monkeypatch.setattr(get_settings(), "oidc_client_id", client_id)
+    command.downgrade(config, "0011_panel_narrow_screenshot")
     try:
-        with get_connection_pool().connection() as conn:
-            conn.execute(
-                """INSERT INTO user_sessions(id,token_hash,user_id,expires_at)
-                VALUES ('session','hash',%s,now()+interval '1 hour')""",
-                (user.id,),
-            )
         inventory()
-        report = json.loads(capsys.readouterr().out)["authentication"]
-        assert report["existing_tenant_provider"] == "legacy"
-        assert report["sessions_to_expire"] == 1
-        assert report["tenants"][0]["bound_accounts"] == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["authentication"]["default_tenant_provider"] == expected
     finally:
         command.upgrade(config, "head")
     with get_connection_pool().connection() as conn:
-        assert conn.execute("SELECT id FROM user_sessions").fetchone() is None
-        row = conn.execute(
-            """SELECT u.id, u.oidc_subject, u.oidc_provider, t.oidc_provider AS assigned
-            FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE u.id=%s""",
-            (user.id,),
-        ).fetchone()
-        assert row == {
-            "id": user.id,
-            "oidc_subject": "original",
-            "oidc_provider": "legacy",
-            "assigned": "legacy",
+        assert conn.execute("SELECT oidc_provider FROM tenants WHERE id='default'").fetchone() == {
+            "oidc_provider": expected
         }
-    monkeypatch.setattr(get_settings(), "wotbot_auth_mode", "oidc")
+    with pytest.raises(SystemExit, match="0011_panel_narrow_screenshot"):
+        inventory()
+
+
+def test_downgrade_protects_accounts_and_audit_history():
+    from wotbot.users.store import create_user
+
+    config = _alembic_config()
     with get_session_factory()() as session:
-        token, _ = create_session(session, user.id, ttl=timedelta(minutes=10))
-        assert resolve_session(session, token).id == user.id
+        create_user(session, email="owner@example.org", role="admin")
+        session.commit()
+    with pytest.raises(RuntimeError, match="user accounts"):
+        command.downgrade(config, "0011_panel_narrow_screenshot")
+
+    with get_connection_pool().connection() as conn:
+        conn.execute("""INSERT INTO platform_audit (id, actor, action, outcome, request_id)
+            VALUES ('event', 'operator', 'tenant.create', 'success', 'request')""")
+    with pytest.raises(RuntimeError, match="audit history"):
+        command.downgrade(config, "0011_panel_narrow_screenshot")
+    command.check(config)

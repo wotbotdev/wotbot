@@ -322,23 +322,25 @@ Several organizations can share one deployment, each in its own tenant. Tenancy 
 
 Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users, jobs, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to the `wotbot_app` role, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. API keys and chat threads are tenant-scoped by the application only: keys are looked up before the tenant is known.
 
-Migration `0014_tenant_integrity` adds foreign keys to prevent concurrent writes from leaving data behind during tenant deletion. If an earlier deployment has rows with an unknown tenant ID, resolve their ownership before upgrading. PostgreSQL rejects orphaned rows during migration.
+Migration `0012_multi_tenancy` adds tenant foreign keys so that concurrent writes cannot leave orphaned data when a tenant is deleted.
 
 The migrations create `wotbot_app` and grant it to the configured user, which therefore needs `CREATEROLE` (or superuser) the first time. On managed Postgres without that right, have an administrator run `CREATE ROLE wotbot_app NOLOGIN; GRANT wotbot_app TO <database user>;` beforehand. The service refuses to start if its connections would bypass row-level security, cannot switch to the role, or if a tenant table lacks its policy. Roles are cluster-wide, so a downgrade removes the policies and privileges but keeps the role.
 
 ### Upgrading platform accounts and keys
 
-1. Stop the API and workers and back up the database. Keep them stopped until the inventory is complete because startup automatically upgrades to the latest revision. Use the deployment's `REGISTRY_DATABASE_URL`, migration role and current `INIT_ADMIN_TOKEN` throughout the upgrade. The token identifies the bootstrap key on releases before multi-tenancy. If the internal credential has the same value, change `INTERNAL_API_KEY` across services.
-2. From `apps/wotbot` in the new checkout, run the following commands for a database on revision `0014_tenant_integrity` or earlier. The first command applies any missing migrations through 0014. The second prints a read-only inventory of affected accounts, keys, jobs, threads and panels. Review it privately before proceeding.
+The last single-tenant revision is `0011_panel_narrow_screenshot`. Migration `0012_multi_tenancy` creates the default tenant, assigns existing workspace data to it and introduces separate platform administration. Fresh databases can go directly to head.
+
+1. Stop all application services and back up the database. Startup automatically upgrades the schema. Use the same `REGISTRY_DATABASE_URL`, migration role, OIDC settings and current `INIT_ADMIN_TOKEN` for the inventory and upgrade. The token identifies the bootstrap key by its hash. If the internal credential has the same value, change `INTERNAL_API_KEY` across services.
+2. From `apps/wotbot` in the new checkout, bring older databases up to the last single-tenant revision, then run the read-only inventory. Review the initial sign-in provider, affected keys, jobs, threads and panels privately.
 
    ```bash
-   python -m alembic -c src/wotbot/alembic.ini upgrade 0014_tenant_integrity
+   python -m alembic -c src/wotbot/alembic.ini upgrade 0011_panel_narrow_screenshot
    python -m wotbot.tenants.preflight
    ```
 
-3. Run `python -m alembic -c src/wotbot/alembic.ini upgrade head` and start the updated services together. Migration `0015_platform_administration` removes platform memberships, sessions and direct Thing shares. It preserves the IDs on historical threads, panels and job definitions. Platform accounts need a new login. The configured bootstrap key and keys with `platform:manage` retain only platform access. Tenant keys owned by platform accounts are revoked. As a tenant administrator, issue replacement integration keys through **Settings → API keys** or `POST /api/keys`. Update clients including MCP and A2A. A platform key cannot mint a tenant key.
-4. Jobs whose owner lost workspace access stay disabled. In the tenant workspace open each affected job and review its actions. **Take ownership** assigns it to the signed-in tenant administrator. In development mode provide an active tenant administrator's email. The equivalent request is `POST /api/tenant/jobs/{id}/reassign` with `{}` for signed-in administrators or `{"administrator_email":"ada@example.org"}` in development. Resume the job separately. Old queue entries remain invalid.
-5. For a full rollback restore the backup. A schema downgrade cannot recover removed grants or sessions and refuses to discard existing audit records.
+3. Run `python -m alembic -c src/wotbot/alembic.ini upgrade head` and start the updated services together. [Set up tenant sign-in](#upgrading-tenant-sign-in) and invite a tenant administrator. The configured bootstrap key and keys with `platform:manage` retain only platform access. Other keys belong to the default tenant. As a tenant administrator, issue replacement integration keys through **Settings → API keys** or `POST /api/keys`. Update clients including MCP and A2A.
+4. Jobs and panels inherit the API key of their source conversation. Jobs owned by platform keys stay disabled. In the tenant workspace, review each affected job and select **Take ownership**. In development mode provide an active tenant administrator's email. The equivalent request is `POST /api/tenant/jobs/{id}/reassign` with `{}` for signed-in administrators or `{"administrator_email":"ada@example.org"}` in development. Resume the job separately. Old queue entries remain invalid.
+5. For a full rollback, restore the backup. A schema downgrade cannot recover previous key scopes or job schedules. It refuses to discard additional tenants, user accounts or platform audit history.
 
 ### Platform controls
 
@@ -482,9 +484,7 @@ After switching providers, verify each identity independently. Platform administ
 
 #### Upgrading tenant sign-in
 
-Back up the database and stop the old services first. On revision 0014 or 0015 run `python -m wotbot.tenants.preflight` with the migration role and the current OIDC settings. See [the full upgrade sequence](#upgrading-platform-accounts-and-keys) for older databases. Review the authentication section for affected tenants, bindings and sessions.
-
-Keep the original `OIDC_*` settings on all migrating processes and select `legacy` for platform sign-in during upgrade. Revision `0016_tenant_authentication` assigns existing authenticated tenants to `legacy`, preserves identity bindings and expires all browser sessions and pending logins. Keep provider IDs stable. Before moving platform sign-in to a different provider, provision a new allowlisted operator address there and verify access before retiring the old one. Existing bound addresses cannot automatically transfer to another provider. For rollback restore the backup. Downgrade refuses overlapping identities and cannot restore expired sessions.
+Follow the [upgrade sequence](#upgrading-platform-accounts-and-keys) before starting the new services. With both `OIDC_ISSUER` and `OIDC_CLIENT_ID` configured during migration, the default tenant starts with the `legacy` provider. Otherwise, assign a provider under **Tenants → Manage → Authentication** before inviting the first tenant administrator. Platform sign-in uses `WOTBOT_PLATFORM_OIDC_PROVIDER` independently.
 
 The routes the UI server calls on someone's behalf (chat threads, voice sessions, jobs, discovery downloads, the configuration report) require the user's session when sign-in is enabled. Development mode uses `INTERNAL_API_KEY`. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. Voice sessions need an existing thread of the user's own. With sign-in disabled, chat and voice requests still require a thread in the selected tenant. Jobs need `agent:invoke`; the configuration report needs `platform:manage`.
 

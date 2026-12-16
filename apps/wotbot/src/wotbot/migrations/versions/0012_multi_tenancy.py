@@ -1,7 +1,9 @@
 """Tenants, users and who may see what, enforced by Postgres.
 
 * Tenants: a registry with the ``default`` tenant, and a ``tenant_id`` on every
-  table with tenant data. Everything that exists stays in ``default``.
+  table with tenant data. Existing workspace data goes to the default tenant.
+* Platform accounts and keys have no tenant. Audit entries are append-only.
+* Tenants select their own sign-in provider, features and inference profile.
 * Users with roles, their login sessions and sign-ins in progress; API keys and
   chats remember the user they belong to.
 * Jobs and panels remember who made them; existing ones take the API key of
@@ -25,9 +27,13 @@ databases of a Postgres cluster, so the downgrade removes this database's
 policies and privileges and keeps the role.
 """
 
+import hashlib
+
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
+
+from wotbot.core.config import get_settings
 
 revision = "0012_multi_tenancy"
 down_revision = "0011_panel_narrow_screenshot"
@@ -37,7 +43,7 @@ depends_on = None
 _DEFAULT = "default"
 _ROLE = "wotbot_app"
 
-# Tables that get a tenant_id here; users and thing_shares are created with one.
+# Existing workspace tables that acquire a tenant_id with the default tenant.
 _TENANT_COLUMNS = (
     "things",
     "discovery_sources",
@@ -56,6 +62,16 @@ _TENANT_COLUMNS = (
     "virtual_things",
     "virtual_thing_bindings",
 )
+# Restrict deletion until all dependent rows have been removed.
+_TENANT_REFERENCES = (
+    *_TENANT_COLUMNS,
+    "threads",
+    "api_keys",
+    "users",
+    "run_tokens",
+    "thing_shares",
+)
+
 # Tables under the tenant policy (``wotbot.tenants.rls.TENANT_TABLES``).
 _TENANT_TABLES = (*_TENANT_COLUMNS, "users", "thing_shares")
 
@@ -103,6 +119,7 @@ def _timestamp(name: str) -> sa.Column:
 def upgrade() -> None:
     _create_tenants()
     _create_users()
+    _migrate_keys()
     _add_owners()
     op.create_table(
         "run_tokens",
@@ -115,13 +132,11 @@ def upgrade() -> None:
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
     )
     _create_thing_shares()
-    op.execute(
-        """
-        UPDATE api_keys SET scopes = scopes || '["things:operate"]'::jsonb
-        WHERE scopes @> '["things:write"]'::jsonb
-          AND NOT scopes @> '["things:operate"]'::jsonb
-        """
-    )
+    for table in _TENANT_REFERENCES:
+        op.create_foreign_key(
+            f"fk_{table}_tenant_id", table, "tenants", ["tenant_id"], ["id"], ondelete="RESTRICT"
+        )
+    _create_platform_audit()
     _enable_row_security()
 
 
@@ -135,9 +150,24 @@ def _create_tenants() -> None:
         _timestamp("updated_at"),
         sa.Column("prompt_extra", sa.Text(), nullable=False, server_default=sa.text("''")),
         sa.Column("branding", postgresql.JSONB(), nullable=False, server_default="{}"),
+        sa.Column("status", sa.Text(), nullable=False, server_default="active"),
+        sa.Column("features", postgresql.JSONB(), nullable=False, server_default="{}"),
+        sa.Column("inference_profile", sa.Text()),
+        sa.Column("embedding_signature", sa.Text()),
+        sa.Column("index_status", sa.Text(), nullable=False, server_default="ready"),
+        sa.Column("reconcile_id", sa.Text()),
+        sa.Column("oidc_provider", sa.Text()),
+        sa.CheckConstraint(
+            "status IN ('active', 'suspended') AND (id <> 'default' OR status = 'active')",
+            name="ck_tenant_status",
+        ),
     )
+    settings = get_settings()
+    provider = "legacy" if settings.oidc_issuer and settings.oidc_client_id else None
     op.execute(
-        sa.text("INSERT INTO tenants (id, title) VALUES (:id, 'Default')").bindparams(id=_DEFAULT)
+        sa.text(
+            "INSERT INTO tenants (id, title, oidc_provider) VALUES (:id, 'Default', :provider)"
+        ).bindparams(id=_DEFAULT, provider=provider)
     )
     for table in _TENANT_COLUMNS:
         op.add_column(
@@ -151,13 +181,6 @@ def _create_tenants() -> None:
         ["tenant_id", "provider", "external_id"],
     )
     op.add_column(
-        "api_keys", sa.Column("tenant_id", sa.Text(), nullable=False, server_default=_DEFAULT)
-    )
-    op.create_index("ix_api_keys_tenant_id", "api_keys", ["tenant_id"])
-    op.create_foreign_key(
-        "fk_api_keys_tenant_id", "api_keys", "tenants", ["tenant_id"], ["id"], ondelete="RESTRICT"
-    )
-    op.add_column(
         "threads", sa.Column("tenant_id", sa.String(), nullable=False, server_default=_DEFAULT)
     )
     op.create_index("ix_threads_tenant_id", "threads", ["tenant_id"])
@@ -167,13 +190,8 @@ def _create_users() -> None:
     op.create_table(
         "users",
         sa.Column("id", sa.Text(), primary_key=True),
-        sa.Column(
-            "tenant_id",
-            sa.Text(),
-            sa.ForeignKey("tenants.id", ondelete="RESTRICT", name="fk_users_tenant_id"),
-            nullable=False,
-        ),
-        sa.Column("email", sa.Text(), nullable=False, unique=True),
+        sa.Column("tenant_id", sa.Text()),
+        sa.Column("email", sa.Text(), nullable=False),
         sa.Column("display_name", sa.Text(), nullable=False, server_default=sa.text("''")),
         sa.Column("role", sa.Text(), nullable=False),
         sa.Column("oidc_issuer", sa.Text()),
@@ -182,11 +200,27 @@ def _create_users() -> None:
         _timestamp("created_at"),
         _timestamp("updated_at"),
         sa.Column("last_login_at", sa.DateTime(timezone=True)),
+        sa.Column("oidc_provider", sa.Text()),
         sa.CheckConstraint("role IN ('member', 'admin', 'platform_admin')", name="ck_users_role"),
-        sa.UniqueConstraint("oidc_issuer", "oidc_subject", name="uq_users_oidc_identity"),
+        sa.CheckConstraint(
+            "(role='platform_admin') = (tenant_id IS NULL)", name="ck_users_membership"
+        ),
+        sa.UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
+        sa.UniqueConstraint(
+            "tenant_id", "oidc_issuer", "oidc_subject", name="uq_users_tenant_identity"
+        ),
         # Target of the composite foreign key of thing_shares.
         sa.UniqueConstraint("tenant_id", "id", name="uq_users_tenant_id_id"),
     )
+    # NULL tenant IDs do not collide in the tenant constraints.
+    for suffix, columns in (("email", ["email"]), ("identity", ["oidc_issuer", "oidc_subject"])):
+        op.create_index(
+            "uq_users_platform_" + suffix,
+            "users",
+            columns,
+            unique=True,
+            postgresql_where=sa.text("tenant_id IS NULL"),
+        )
     op.create_index("ix_users_tenant_id", "users", ["tenant_id"])
     op.create_table(
         "user_sessions",
@@ -200,6 +234,9 @@ def _create_users() -> None:
         ),
         _timestamp("created_at"),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("tenant_id", sa.Text()),
+        sa.Column("provider_id", sa.Text(), nullable=False),
+        sa.Column("provider_version", sa.Text(), nullable=False),
     )
     op.create_index("ix_user_sessions_user_id", "user_sessions", ["user_id"])
     op.create_table(
@@ -209,6 +246,37 @@ def _create_users() -> None:
         sa.Column("code_verifier", sa.Text(), nullable=False),
         sa.Column("return_to", sa.Text(), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("tenant_id", sa.Text()),
+        sa.Column("provider_id", sa.Text(), nullable=False),
+        sa.Column("provider_version", sa.Text(), nullable=False),
+        sa.Column("probe", sa.Boolean(), nullable=False),
+    )
+
+
+def _migrate_keys() -> None:
+    op.add_column("api_keys", sa.Column("tenant_id", sa.Text()))
+    # The release bootstrap key has ordinary workspace scopes. Its name
+    # and user ID can also belong to integration keys, so match the token.
+    token = get_settings().INIT_ADMIN_TOKEN
+    bootstrap_hash = hashlib.sha256(token.encode()).hexdigest() if token else None
+    op.execute(
+        sa.text("""UPDATE api_keys SET tenant_id = :tenant
+            WHERE key_hash IS DISTINCT FROM :bootstrap_hash
+            AND NOT scopes @> '["platform:manage"]'::jsonb""").bindparams(
+            tenant=_DEFAULT, bootstrap_hash=bootstrap_hash
+        )
+    )
+    op.execute("""UPDATE api_keys SET scopes = '["platform:manage"]'::jsonb
+        WHERE tenant_id IS NULL""")
+    op.execute("""UPDATE api_keys SET scopes = scopes || '["things:operate"]'::jsonb
+        WHERE scopes @> '["things:write"]'::jsonb
+        AND NOT scopes @> '["things:operate"]'::jsonb""")
+    op.create_index("ix_api_keys_tenant_id", "api_keys", ["tenant_id"])
+    op.create_check_constraint(
+        "ck_api_keys_context",
+        "api_keys",
+        """(tenant_id IS NULL AND scopes='["platform:manage"]'::jsonb)
+        OR (tenant_id IS NOT NULL AND NOT (scopes @> '["platform:manage"]'::jsonb))""",
     )
 
 
@@ -247,6 +315,20 @@ def _add_owners() -> None:
         "UPDATE panels AS panel SET owner_api_key_id = thread.owner_api_key_id "
         "FROM threads AS thread WHERE thread.id = panel.source_thread_id"
     )
+    op.add_column(
+        "jobs", sa.Column("queue_revision", sa.Integer(), nullable=False, server_default="0")
+    )
+    op.add_column(
+        "jobs",
+        sa.Column("requires_reassignment", sa.Boolean(), nullable=False, server_default=sa.false()),
+    )
+    op.create_check_constraint(
+        "ck_jobs_reassignment", "jobs", "NOT requires_reassignment OR NOT enabled"
+    )
+    op.execute("""UPDATE jobs SET enabled=false, requires_reassignment=true,
+        queue_revision=queue_revision+1, next_run_at=NULL,
+        last_error='Owner lost tenant access. Reassign before enabling.'
+        WHERE owner_api_key_id IN (SELECT id FROM api_keys WHERE tenant_id IS NULL)""")
 
 
 def _create_thing_shares() -> None:
@@ -286,6 +368,21 @@ def _create_thing_shares() -> None:
         "INSERT INTO thing_shares (tenant_id, thing_id, user_id, level) "
         "SELECT tenant_id, id, NULL, 'view' FROM things"
     )
+
+
+def _create_platform_audit() -> None:
+    op.create_table(
+        "platform_audit",
+        sa.Column("id", sa.Text(), primary_key=True),
+        _timestamp("created_at"),
+        sa.Column("actor", sa.Text(), nullable=False),
+        sa.Column("tenant_id", sa.Text()),
+        sa.Column("action", sa.Text(), nullable=False),
+        sa.Column("resource_id", sa.Text()),
+        sa.Column("outcome", sa.Text(), nullable=False),
+        sa.Column("request_id", sa.Text(), nullable=False),
+    )
+    op.create_index("ix_platform_audit_created_at", "platform_audit", ["created_at"])
 
 
 def _enable_row_security() -> None:
@@ -331,6 +428,8 @@ def _enable_row_security() -> None:
         f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {_ROLE}"
     )
     op.execute(f"REVOKE ALL ON alembic_version FROM {_ROLE}")
+    op.execute(f"REVOKE ALL ON platform_audit FROM {_ROLE}")
+    op.execute(f"GRANT SELECT, INSERT ON platform_audit TO {_ROLE}")
     for table in _TENANT_TABLES:
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         op.execute(
@@ -368,6 +467,11 @@ def downgrade() -> None:
                 f"'{_DEFAULT}' tenant. Delete or move them first."
             )
 
+    if connection.scalar(sa.text("SELECT EXISTS(SELECT FROM platform_audit)")):
+        raise RuntimeError("Export and clear platform audit history before downgrade")
+    if connection.scalar(sa.text("SELECT EXISTS(SELECT FROM users)")):
+        raise RuntimeError("Refusing to discard user accounts and key ownership on downgrade")
+
     for table, name, *_ in _SHARING_POLICIES:
         op.execute(f"DROP POLICY IF EXISTS {name} ON {table}")
     for table in _TENANT_TABLES:
@@ -380,6 +484,13 @@ def downgrade() -> None:
     op.execute(f"REVOKE USAGE ON SCHEMA public FROM {_ROLE}")
 
     op.execute("UPDATE api_keys SET scopes = scopes - 'things:operate'")
+    op.drop_table("platform_audit")
+    op.drop_constraint("ck_api_keys_context", "api_keys", type_="check")
+    op.drop_constraint("ck_jobs_reassignment", "jobs", type_="check")
+    op.drop_column("jobs", "requires_reassignment")
+    op.drop_column("jobs", "queue_revision")
+    for table in reversed(_TENANT_REFERENCES):
+        op.drop_constraint(f"fk_{table}_tenant_id", table, type_="foreignkey")
     op.drop_table("thing_shares")
     op.drop_constraint("uq_things_tenant_id_id", "things", type_="unique")
     op.drop_table("run_tokens")
@@ -401,7 +512,6 @@ def downgrade() -> None:
 
     op.drop_index("ix_threads_tenant_id", table_name="threads")
     op.drop_column("threads", "tenant_id")
-    op.drop_constraint("fk_api_keys_tenant_id", "api_keys", type_="foreignkey")
     op.drop_index("ix_api_keys_tenant_id", table_name="api_keys")
     op.drop_column("api_keys", "tenant_id")
     op.drop_constraint("uq_discovery_source_identity", "discovery_sources", type_="unique")
