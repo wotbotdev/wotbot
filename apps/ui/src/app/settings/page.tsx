@@ -3,7 +3,6 @@
 import { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
-  Info,
   KeyRound,
   MessageSquareWarning,
   Settings,
@@ -14,7 +13,6 @@ import {
 import { AppShell } from '@/components/app-shell';
 import { ApiKeysPanel } from '@/components/settings/api-keys-panel';
 import { ChatCleanupPanel } from '@/components/settings/chat-cleanup-panel';
-import { SystemInfoPanel } from '@/components/settings/system-info-panel';
 import { UsersPanel } from '@/components/settings/users-panel';
 import { useSession } from '@/components/session-provider';
 import {
@@ -23,12 +21,7 @@ import {
   SidebarMenuItem,
 } from '@/components/ui/sidebar';
 
-const SETTINGS_TABS = [
-  'chat-data',
-  'users',
-  'api-keys',
-  'system-info',
-] as const;
+const SETTINGS_TABS = ['chat-data', 'users', 'api-keys'] as const;
 
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
@@ -63,13 +56,6 @@ const settingsNavItems: Array<{
     label: 'API keys',
     tab: 'api-keys',
     scope: 'keys:manage',
-  },
-  {
-    description: 'Inspect the resolved runtime configuration',
-    icon: Info,
-    label: 'System info',
-    tab: 'system-info',
-    scope: 'platform:manage',
   },
 ];
 
@@ -166,10 +152,8 @@ function SettingsTabLayout({
           <ChatCleanupPanel />
         ) : activeTab === 'users' ? (
           <UsersPanel />
-        ) : activeTab === 'api-keys' ? (
-          <ApiKeysPanel />
         ) : (
-          <SystemInfoPanel />
+          <ApiKeysPanel />
         )}
       </div>
     </div>

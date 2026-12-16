@@ -106,6 +106,9 @@ class PanelService:
     def get_render_payload(self, panel_id: str) -> tuple[str, str, dict[str, str]]:
         """Read markup and its attachment references from the same panel revision."""
         panel = self._get_or_404(panel_id)
+        from wotbot.tenants.policy import load_policy
+
+        load_policy(panel.tenant_id).require("panels")
         try:
             return panel.html, panel.title, data_contents(self._session, panel.data)
         except ValueError as exc:

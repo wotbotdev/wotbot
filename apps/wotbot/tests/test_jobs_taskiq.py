@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -59,6 +60,8 @@ from wotbot.jobs.schedule import (
 )
 from wotbot.jobs.service import JobService
 from wotbot.jobs.stores import JobNotWaitingForInput
+
+pytestmark = pytest.mark.usefixtures("offline_tenant_policy")
 
 
 def update_job_request(**values):
@@ -663,6 +666,7 @@ class _FakeRepo:
         source: JobRunSource,
         trigger_payload: dict,
         now: datetime,
+        expected_revision: int | None = None,
     ) -> JobRun | None:
         self.started_runs.append(
             {
@@ -691,6 +695,7 @@ class _FakeRepo:
         client_reply_id: str | None,
         previous_run_id: str | None,
         now: datetime,
+        expected_revision: int | None = None,
     ) -> JobRun:
         self.started_runs.append(
             {
@@ -2248,6 +2253,34 @@ class JobResourceManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(schedule.synced, 1)
         self.assertEqual(record_store.created[0]["thing_id"], "virtual:records:morning")
+
+    async def test_tenant_sync_reports_subscription_failures_for_retry(self):
+        from wotbot.jobs.resources.event_subscriptions import EventSubscriptionReconciler
+
+        repo = _FakeEventRepo(
+            [
+                _job(
+                    trigger_kind=JobTriggerKind.EVENT,
+                    schedule_kind=None,
+                    interval_seconds=None,
+                    next_run_at=None,
+                    thing_id="thing-1",
+                    event_name="overheated",
+                    subscription_id="old-sub",
+                )
+            ]
+        )
+        runtime = AsyncMock()
+        sync = EventSubscriptionReconciler(repo=repo, runtime_client=runtime)
+        runtime.remove_subscription.side_effect = RuntimeError("remove failed")
+        with self.assertRaisesRegex(RuntimeError, "remove failed"):
+            await sync.sync(only_tenant="default")
+        runtime.subscribe_event.assert_not_awaited()
+        runtime.remove_subscription.side_effect = None
+        runtime.subscribe_event.side_effect = RuntimeError("subscribe failed")
+        with self.assertRaisesRegex(RuntimeError, "subscribe failed"):
+            await sync.sync(only_tenant="default")
+        self.assertEqual(repo.subscription_updates, [])
 
     async def test_sync_event_subscriptions_replaces_stale_subscription(self) -> None:
         repo = _FakeEventRepo(

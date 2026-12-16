@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.api.wot_runtime import router as runtime_router
 from wotbot.catalog.router import router as catalog_router
 from wotbot.auth.actor import OPERATOR, Actor
@@ -52,8 +53,7 @@ def _close_cached_handles() -> None:
 
 def _reset() -> None:
     with get_connection_pool().connection() as connection:
-        connection.execute("TRUNCATE run_tokens, things, users, api_keys, threads, jobs CASCADE")
-        connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+        reset_tenants(connection)
         connection.commit()
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from wotbot.tenants.context import (
-    DEFAULT_TENANT_ID,
+    bind_platform,
     bind_all_tenants,
     bind_tenant,
 )
@@ -19,24 +19,20 @@ class Principal(Protocol):
 def bind_principal_tenant(principal: Principal) -> None:
     """Make the principal's tenant the active one for the current task.
 
-    API keys carry exactly one tenant. Internal services (WoT runtime,
-    virtual servient) read across all tenants.
+    Workspace keys carry one tenant. Platform credentials bind no tenant.
+    Internal services (the WoT runtime, virtual servient) read across tenants.
     """
     if principal.auth_type == "service":
         bind_all_tenants()
         return
-    bind_tenant(principal.tenant_id or DEFAULT_TENANT_ID)
+    if principal.tenant_id is None:
+        bind_platform()
+    else:
+        bind_tenant(principal.tenant_id)
 
 
-# Request header with which a trusted caller (the web UI) picks the tenant
-# for one request, instead of the tenant its own key belongs to.
+# Only the internal UI in development mode can choose a workspace.
 TENANT_HEADER = "X-WoTBot-Tenant"
-
-
-def may_select_tenant(principal: object) -> bool:
-    """Only platform managers may act in a tenant other than their key's."""
-    scopes = getattr(principal, "scopes", None)
-    return scopes is None or "platform:manage" in scopes
 
 
 def tenant_exists(tenant_id: str) -> bool:

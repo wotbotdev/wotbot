@@ -88,7 +88,7 @@ def list_keys(
 def list_key_scopes(
     _user: User = Depends(require_scopes(["keys:manage"])),
 ) -> dict[str, list[str]]:
-    return {"items": list(API_KEY_SCOPES)}
+    return {"items": [s for s in API_KEY_SCOPES if s != "platform:manage"]}
 
 
 @router.delete("/keys/{key_id}")

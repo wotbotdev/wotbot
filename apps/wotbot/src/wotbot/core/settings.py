@@ -447,6 +447,8 @@ class Settings(BaseSettings):
                 "WoT runtime integration requires shared auth token(s). "
                 f"Missing required setting(s): {missing_values}."
             )
+        if self.init_admin_token and self.internal_api_key == self.init_admin_token:
+            raise RuntimeError("INIT_ADMIN_TOKEN and INTERNAL_API_KEY must be different")
         if self.sign_in_enabled and not self.internal_api_key:
             # Requests without a session pass the internal key check; with no
             # key they would act for the operator.

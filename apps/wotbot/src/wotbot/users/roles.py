@@ -1,7 +1,7 @@
 """The role an account has now.
 
 ``PLATFORM_ADMIN_EMAILS`` is authoritative. A platform admin no longer listed
-there is a member from that moment on, for their sessions and for the API keys
+there loses access immediately for their sessions and for the API keys
 they own, not only from their next sign-in.
 """
 
@@ -26,4 +26,4 @@ def current_role(account, settings: Settings | None = None) -> str:
 
         settings = get_settings()
     listed = platform_admin_emails(settings)
-    return account.role if (account.email or "").lower() in listed else "member"
+    return account.role if (account.email or "").lower() in listed else "disabled"

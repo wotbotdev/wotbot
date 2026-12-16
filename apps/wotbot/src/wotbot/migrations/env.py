@@ -33,6 +33,7 @@ def _import_models_for_metadata() -> None:
     import wotbot.jobs.records.db
     import wotbot.panels.models
     import wotbot.search.models
+    import wotbot.tenants.audit
     import wotbot.tenants.models
     import wotbot.threads.models
     import wotbot.users.models

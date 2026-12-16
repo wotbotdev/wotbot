@@ -50,3 +50,15 @@ def no_tenant_guidance(monkeypatch):
     from wotbot.agent import nodes
 
     monkeypatch.setattr(nodes, "tenant_guidance", lambda: "")
+
+
+@pytest.fixture
+def offline_tenant_policy(monkeypatch):
+    """Supply the default policy for tests with fake stores and no Postgres."""
+    from wotbot.tenants import policy
+
+    def load(tenant_id, factory=None):
+        return policy.Policy(tenant_id)
+
+    monkeypatch.setattr(policy, "load_policy", load)
+    monkeypatch.setattr("wotbot.virtual_things.dispatcher.load_policy", load)

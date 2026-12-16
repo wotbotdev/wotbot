@@ -44,6 +44,9 @@ class ContractTool(StructuredTool):
         run_manager: CallbackManagerForToolRun | None = None,
         **kwargs: Any,
     ) -> Any:
+        from wotbot.tenants.policy import refresh_sync
+
+        refresh_sync()
         self._check_access()
         return super()._run(*args, config=config, run_manager=run_manager, **kwargs)
 
@@ -54,6 +57,9 @@ class ContractTool(StructuredTool):
         run_manager: AsyncCallbackManagerForToolRun | None = None,
         **kwargs: Any,
     ) -> Any:
+        from wotbot.tenants.policy import refresh
+
+        await refresh()
         self._check_access()
         return await super()._arun(*args, config=config, run_manager=run_manager, **kwargs)
 

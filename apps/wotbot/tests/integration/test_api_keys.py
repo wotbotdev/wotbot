@@ -14,7 +14,6 @@ from wotbot.api_keys.store import (
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
 from wotbot.core.lifecycle import bootstrap_persistent_state
-from wotbot.core.scopes import API_KEY_SCOPES
 
 pytestmark = pytest.mark.integration
 
@@ -58,7 +57,8 @@ def test_init_admin_key_is_refreshed_with_sqlalchemy(jobs_integration_environmen
         row = lookup_api_key_by_hash(session, hash_api_key("test-init-admin-token"))
         assert row is not None
         assert row.user_id == "new-owner"
-        assert set(row.scopes) == set(API_KEY_SCOPES)
+        assert row.scopes == ["platform:manage"]
+        assert row.tenant_id is None
         assert row.is_active is True
 
 
@@ -71,4 +71,5 @@ def test_backend_bootstrap_creates_init_admin_key(jobs_integration_environment) 
         row = lookup_api_key_by_hash(session, hash_api_key("bootstrap-token"))
         assert row is not None
         assert row.user_id == "init-admin"
-        assert set(row.scopes) == set(API_KEY_SCOPES)
+        assert row.scopes == ["platform:manage"]
+        assert row.tenant_id is None

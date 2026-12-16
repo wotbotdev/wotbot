@@ -91,6 +91,9 @@ class WotRuntimeClient:
     @staticmethod
     async def _require_usable(thing_id: str) -> None:
         # Writing and acting need the Thing shared for use (or managing it).
+        from wotbot.tenants.policy import refresh
+
+        (await refresh()).require("thing_operations")
         await asyncio.to_thread(require_usable_thing, thing_id)
 
     async def subscription_status(self, subscription_id):

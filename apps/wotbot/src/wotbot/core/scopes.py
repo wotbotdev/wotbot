@@ -19,22 +19,20 @@ API_KEY_SCOPES: tuple[str, ...] = (
     "users:manage",
     # Change the title, description and agent guidance of the key's own tenant.
     "tenant:manage",
-    # Platform administration across tenants: create, change and delete any
-    # tenant, act in any tenant (X-WoTBot-Tenant), and issue keys for any tenant.
+    # Platform management is exclusive to tenant-independent identities.
     "platform:manage",
 )
 
 VALID_SCOPES = frozenset(API_KEY_SCOPES)
 
-# Whoever may change or delete Things, manage their credentials, or run the
-# platform sees and operates every Thing of the tenant; everyone else only the
+# Whoever may change or delete Things, manage their credentials, or both
+# sees and operates every Thing of the tenant; everyone else only the
 # Things shared with them (wotbot.catalog.sharing).
 THING_MANAGER_SCOPES: tuple[str, ...] = (
     "things:write",
     "things:delete",
     "credentials:read",
     "credentials:write",
-    "platform:manage",
 )
 
 # Users get the scopes of their role. platform_admin is not assignable through
@@ -42,7 +40,7 @@ THING_MANAGER_SCOPES: tuple[str, ...] = (
 ROLE_SCOPES: dict[str, tuple[str, ...]] = {
     "member": ("agent:invoke", "things:read", "things:operate", "search:read"),
     "admin": tuple(scope for scope in API_KEY_SCOPES if scope != "platform:manage"),
-    "platform_admin": API_KEY_SCOPES,
+    "platform_admin": ("platform:manage",),
 }
 ASSIGNABLE_ROLES: tuple[str, ...] = ("member", "admin")
 

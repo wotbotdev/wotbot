@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tests.test_tx_bootstrap_discovery import federated_entry
+from tests.tenant_helpers import reset_tenants
 from wotbot.api_keys.store import create_api_key
 from wotbot.catalog.router import router as things_router
 from wotbot.core.config import get_settings
@@ -67,11 +68,7 @@ class TenantOnboardingTestCase(unittest.TestCase):
         _close_cached_handles()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute(
-                "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
-                "search_index_chunks, thing_credentials, users CASCADE"
-            )
-            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+            reset_tenants(connection)
             connection.commit()
         with get_session_factory()() as session:
             for tenant_id in ("alpha", "beta"):

@@ -11,6 +11,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
+from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.core.database import get_session_factory
 from wotbot.search.models import SearchIndexChunk
 from wotbot.tenants import current_tenant_id
@@ -99,6 +100,7 @@ class SearchVectorStore:
         if documents_by_id:
             embeddings = self._require_embeddings()
             documents = list(documents_by_id.values())
+            await refresh_policy()
             vectors = await embeddings.aembed_documents(
                 [document.page_content for document in documents]
             )
@@ -209,6 +211,26 @@ class SearchVectorStore:
     ) -> None:
         with self._session_factory() as session:
             if rows:
+                signature = rows[0]["metadata_json"].get("embeddingSignature")
+                if signature:
+                    from wotbot.tenants.models import Tenant
+
+                    tenant = session.get(
+                        Tenant, current_tenant_id(), with_for_update={"read": True}
+                    )
+                    if (
+                        not tenant
+                        or tenant.status != "active"
+                        or tenant.embedding_signature not in (None, signature)
+                    ):
+                        raise RuntimeError("Tenant changed while indexing")
+                    from wotbot.catalog.models import Thing
+
+                    # A queued event and a background rebuild can overlap. A
+                    # superseded summary must never overwrite the new document.
+                    thing = session.get(Thing, thing_id, with_for_update={"read": True})
+                    if not thing or thing.document_hash != rows[0]["metadata_json"].get("tdHash"):
+                        return
                 stmt = insert(SearchIndexChunk).values(rows)
                 session.execute(
                     stmt.on_conflict_do_update(

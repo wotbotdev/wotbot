@@ -86,6 +86,24 @@ class JobResourceManager:
         await self._schedule_manager.sync()
         await self.sync_record_things()
 
+    async def reconcile_tenant(self, tenant_id: str) -> None:
+        from wotbot.tenants.policy import job_features, load_policy
+        from wotbot.jobs.time_schedule import OnceSchedule
+
+        with tenant_scope(tenant_id):
+            policy = await asyncio.to_thread(load_policy, tenant_id)
+            for job in await self._repo.list_jobs():
+                if not isinstance(job.trigger, TimeTrigger):
+                    continue
+                await self._schedule_manager.remove_job(job.id)
+                if not job.enabled or not policy.allows(*job_features(job)):
+                    continue
+                schedule = job.trigger.schedule
+                if isinstance(schedule, OnceSchedule) and schedule.next_after(utc_now()) is None:
+                    continue
+                await self._schedule_manager.add_job(job)
+        await self._event_subscriptions.sync(only_tenant=tenant_id)
+
     async def sync_record_things(self) -> int:
         # Worker startup maintenance covers every tenant; each record Thing is
         # repaired in its job's tenant.
@@ -97,7 +115,12 @@ class JobResourceManager:
             tenant_id = await self._repo.get_job_tenant(job.id)
             if tenant_id is None:
                 continue
-            with tenant_scope(tenant_id), actor_scope(OPERATOR):
+            from wotbot.tenants.policy import policy_scope, load_policy, job_features
+
+            policy = await asyncio.to_thread(load_policy, tenant_id)
+            if not policy.allows(*job_features(job)):
+                continue
+            with tenant_scope(tenant_id), actor_scope(OPERATOR), policy_scope(policy):
                 repaired += await self._repair_record_thing(job)
         if repaired:
             logger.info("Repaired %d structured record Thing(s).", repaired)

@@ -7,8 +7,6 @@ from wotbot.api_keys.models import ApiKeyRecord
 from wotbot.api_keys.store import create_api_key, list_api_keys, revoke_api_key
 from wotbot.auth.models import User
 from wotbot.core.scopes import VALID_SCOPES
-from wotbot.tenants.context import DEFAULT_TENANT_ID, current_tenant_id
-from wotbot.tenants.models import Tenant
 
 
 def _reject_invalid_scopes(scopes: list[str]) -> None:
@@ -34,6 +32,8 @@ class ApiKeyManagementService:
         tenant_id: str | None = None,
     ) -> tuple[ApiKeyRecord, str]:
         _reject_invalid_scopes(scopes)
+        if "platform:manage" in scopes:
+            raise HTTPException(403, "Use the platform key endpoint")
         target_tenant = self._resolve_tenant(user, tenant_id)
 
         if user.scopes is not None:
@@ -62,23 +62,13 @@ class ApiKeyManagementService:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def _resolve_tenant(self, user: User, requested: str | None) -> str:
-        """New keys stay in the creator's tenant unless it manages the platform."""
-        own = user.tenant_id or DEFAULT_TENANT_ID
-        manages_platform = user.scopes is None or "platform:manage" in user.scopes
-        if requested is None:
-            # A platform manager's key goes to the tenant the request acts in
-            # (picked with X-WoTBot-Tenant), where it is listed and revoked.
-            requested = current_tenant_id() if manages_platform else own
-        if requested == own:
-            return own
-        if not manages_platform:
-            raise HTTPException(
-                status_code=403,
-                detail="Creating a key for another tenant requires the platform:manage scope",
-            )
-        if self._session.get(Tenant, requested) is None:
-            raise HTTPException(status_code=422, detail=f"Unknown tenant '{requested}'")
-        return requested
+        if (
+            not user.tenant_id
+            or "platform:manage" in (user.scopes or [])
+            or requested not in (None, user.tenant_id)
+        ):
+            raise HTTPException(403, "A tenant key must belong to the caller's tenant")
+        return user.tenant_id
 
     def list_for_user(self, user_id: str) -> list[ApiKeyRecord]:
         return list_api_keys(self._session, user_id)

@@ -10,8 +10,9 @@ from importlib.resources import files
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.catalog.models import Thing, ThingConflictError
 from wotbot.catalog.store import create_thing, get_thing, list_things, put_thing
 from wotbot.core.config import get_settings
@@ -89,13 +90,14 @@ class TenantCatalogTestCase(unittest.TestCase):
         _close_cached_handles()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute(
-                "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
-                "search_index_chunks, thing_credentials, users CASCADE"
-            )
-            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+            reset_tenants(connection)
             connection.commit()
         self.sessions = get_session_factory()
+        from wotbot.tenants.store import create_tenant
+
+        with self.sessions() as session, session.begin():
+            for tenant_id in ("alpha", "beta"):
+                create_tenant(session, tenant_id=tenant_id, title=tenant_id)
 
     def tearDown(self) -> None:
         _close_cached_handles()
@@ -219,8 +221,7 @@ class TenantCatalogTestCase(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
 
-        with all_tenants_scope(), self.sessions() as session:
-            session.execute(delete(Thing))
-            session.commit()
+        with get_connection_pool().connection() as connection:
+            reset_tenants(connection)
         command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
         command.upgrade(_alembic_config(), "head")

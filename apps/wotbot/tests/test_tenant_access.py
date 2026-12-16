@@ -12,13 +12,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 
-from wotbot.virtual_things.db import VirtualThing
+from tests.tenant_helpers import reset_tenants
 from wotbot.agent_api.runtime import AgentRuntime
 from wotbot.api_keys.router import router as api_keys_router
 from wotbot.api_keys.service import ApiKeyManagementService
 from wotbot.api_keys.store import create_api_key
-from wotbot.auth.models import User
 from wotbot.auth.actor import Actor, current_actor
+from wotbot.auth.models import User
 from wotbot.auth.providers import get_agent_principal, get_api_key_user_from_token
 from wotbot.auth.router import router as me_router
 from wotbot.catalog.credentials.router import router as credentials_router
@@ -49,6 +49,7 @@ from wotbot.tenants.store import (
     get_tenant,
     list_tenants,
 )
+from wotbot.virtual_things.db import VirtualThing
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
@@ -93,12 +94,7 @@ class TenantAccessTestCase(unittest.TestCase):
         _close_cached_handles()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute(
-                "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
-                "search_index_chunks, thing_credentials, users, virtual_things, "
-                "thing_event_outbox, threads CASCADE"
-            )
-            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+            reset_tenants(connection)
             connection.commit()
         self.sessions = get_session_factory()
         with self.sessions() as session:
@@ -124,7 +120,7 @@ class TenantAccessTestCase(unittest.TestCase):
                 user_id="admin",
                 name=f"{tenant_id} key",
                 scopes=scopes,
-                tenant_id=tenant_id,
+                tenant_id=None if scopes == ["platform:manage"] else tenant_id,
             )
             return raw_key
 
@@ -143,6 +139,367 @@ class TenantAccessTestCase(unittest.TestCase):
         response = client.get("/api/things", headers=headers)
         self.assertEqual(response.status_code, 200, response.text)
         return sorted(item["id"] for item in response.json()["items"])
+
+    def test_platform_policy_enforcement_and_reactivation(self):
+        from wotbot.agent.tool_access import tool_allowed
+        from wotbot.tenants.policy import FEATURES, activate
+
+        admin = self._bearer(self._key("default", ["platform:manage"]))
+        key = self._key("alpha", ["tenant:manage", "things:read"])
+        member = self._bearer(key)
+        client = self._client()
+        path = "/api/tenants/alpha"
+        self.assertEqual(
+            client.patch(
+                "/api/tenant", json={"features": {"panels": False}}, headers=member
+            ).status_code,
+            422,
+        )
+        self.assertEqual(
+            client.patch(path, json={"status": "suspended"}, headers=member).status_code, 403
+        )
+        self.assertEqual(client.get("/api/inference-profiles", headers=member).status_code, 403)
+        for invalid in [
+            {"features": {"alien": True}},
+            {"inference_profile": "missing"},
+            {"status": "deleted"},
+        ]:
+            self.assertEqual(client.patch(path, json=invalid, headers=admin).status_code, 422)
+        self.assertEqual(
+            client.patch(
+                "/api/tenants/default", json={"status": "suspended"}, headers=admin
+            ).status_code,
+            422,
+        )
+        features = dict.fromkeys(FEATURES, False)
+        self.assertEqual(
+            client.patch(path, json={"features": features}, headers=admin).status_code, 200
+        )
+        self.assertEqual(client.get("/api/me", headers=member).json()["features"], features)
+        self.assertEqual(
+            client.patch(path, json={"features": {"panels": True}}, headers=admin).json()[
+                "features"
+            ],
+            {**features, "panels": True},
+        )
+
+        async def verify(tenant_id):
+            with tenant_scope(tenant_id):
+                await activate()
+                for name in (
+                    "discover_external",
+                    "wot_invoke_action",
+                    "run_code",
+                    "create_analysis_job",
+                    "list_jobs",
+                    "create_virtual_thing",
+                ):
+                    self.assertEqual(tool_allowed(name), tenant_id == "beta", name)
+                self.assertTrue(tool_allowed("things_get"))
+                self.assertTrue(tool_allowed("create_web_interface"))
+
+        async def both():
+            await asyncio.gather(verify("alpha"), verify("beta"))
+
+        asyncio.run(both())
+        principal = get_api_key_user_from_token(key, session_factory=self.sessions)
+        self.assertEqual(
+            client.patch(path, json={"status": "suspended"}, headers=admin).status_code, 200
+        )
+        self.assertIsNone(get_agent_principal(principal.api_key_id, session_factory=self.sessions))
+        self.assertEqual(client.get("/api/me", headers=member).status_code, 401)
+        self.assertEqual(
+            client.get("/api/me", headers={**admin, "X-WoTBot-Tenant": "alpha"}).status_code, 403
+        )
+        self.assertEqual(
+            client.patch(path, json={"status": "active"}, headers=admin).status_code, 200
+        )
+        self.assertEqual(client.get("/api/me", headers=member).status_code, 200)
+
+    def test_suspension_filters_scheduler_and_invalidates_queued_runs(self):
+        from unittest.mock import AsyncMock, Mock
+
+        from wotbot.jobs.executor import JobExecutor
+        from wotbot.jobs.resources.manager import JobResourceManager
+        from wotbot.jobs.schedule import scheduled_task_for_job
+        from wotbot.jobs.schemas import CreateJobRequest
+        from wotbot.jobs.stores import JobStore
+
+        admin = self._bearer(self._key("default", ["platform:manage"]))
+        client = self._client()
+        repo = JobStore()
+        schedules = AsyncMock()
+        client.app.state.run_registry = Mock()
+        client.app.state.agent_runtime = SimpleNamespace(subscriptions=AsyncMock())
+        client.app.state.service = JobResourceManager(
+            repo=repo, runtime_client=AsyncMock(), schedule_manager=schedules, record_store=Mock()
+        )
+        request = CreateJobRequest.model_validate(
+            {
+                "name": "summary",
+                "created_from_thread_id": "thread",
+                "action": {"kind": "prompt", "prompt": "Summarize"},
+                "trigger": {
+                    "kind": "time",
+                    "schedule": {"kind": "interval", "interval_seconds": 60},
+                },
+                "output": {"kind": "narrative"},
+            }
+        )
+
+        def create(name):
+            with tenant_scope(name):
+                return asyncio.run(repo.create_job(request, next_run_at=None, subscription_id=None))
+
+        def scheduled():
+            return {job.id: job for job in asyncio.run(repo.list_enabled_time_jobs())}
+
+        def patch(body):
+            response = client.patch("/api/tenants/alpha", headers=admin, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+
+        alpha, beta = create("alpha"), create("beta")
+        queued = scheduled_task_for_job(alpha).kwargs
+        worker = JobExecutor(get_settings(), repo=repo)
+        self.assertEqual(set(scheduled()), {alpha.id, beta.id})
+        patch({"status": "suspended"})
+        schedules.remove_job.assert_awaited_once_with(alpha.id)
+        schedules.add_job.assert_not_awaited()
+        client.app.state.run_registry.cancel.assert_called_once_with(alpha.job_thread_id)
+        client.app.state.agent_runtime.subscriptions.sweep.assert_awaited_once()
+        self.assertEqual(set(scheduled()), {beta.id})
+        self.assertFalse(asyncio.run(worker.run_job(**queued))["ok"])
+        patch({"status": "active"})
+        self.assertEqual(schedules.add_job.await_args.args[0].id, alpha.id)
+        self.assertEqual(set(scheduled()), {alpha.id, beta.id})
+        self.assertEqual(scheduled()[beta.id].queue_revision, 0)
+        self.assertNotEqual(scheduled_task_for_job(scheduled()[alpha.id]).kwargs, queued)
+        # Simulate the worker reading a job before suspension and taking its
+        # row lock only after reactivation. Neither source may start a run.
+        from unittest.mock import patch as mock_patch
+
+        with mock_patch.object(repo, "get_job", return_value=alpha):
+            for source in ("time", "user_reply"):
+                stale = {**queued["trigger"], "source": source}
+                self.assertIn(
+                    "queued before", asyncio.run(worker.run_job(alpha.id, stale))["error"]
+                )
+        with tenant_scope("alpha"):
+            self.assertEqual(asyncio.run(repo.count_job_runs(alpha.id)), 0)
+        patch({"features": {"automation": False}})
+        self.assertEqual(set(scheduled()), {beta.id})
+        patch({"features": {"automation": True}})
+        self.assertEqual(set(scheduled()), {alpha.id, beta.id})
+
+    def test_policy_sync_retries_and_only_acknowledges_the_revision_it_applied(self):
+        from unittest.mock import AsyncMock
+        from wotbot.tenants.reconciliation import retry_pending
+        from wotbot.tenants.store import update_tenant
+
+        client = self._client()
+        admin = self._bearer(self._key("default", ["platform:manage"]))
+        path = "/api/tenants/alpha"
+        sync = AsyncMock(side_effect=RuntimeError("Redis unavailable"))
+        client.app.state.service = SimpleNamespace(reconcile_tenant=sync)
+        response = client.patch(path, headers=admin, json={"features": {"automation": False}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["sync_pending"])
+        self.assertFalse(response.json()["features"]["automation"])
+        sync.assert_awaited_once_with("alpha")
+
+        async def edit_while_syncing(tenant_id):
+            with self.sessions() as session:
+                update_tenant(session, tenant_id, features={"automation": True})
+                session.commit()
+
+        sync.side_effect = edit_while_syncing
+        asyncio.run(retry_pending(client.app.state))
+        self.assertTrue(client.get(path, headers=admin).json()["sync_pending"])
+        sync.side_effect = None
+        asyncio.run(retry_pending(client.app.state))
+        record = client.get(path, headers=admin).json()
+        self.assertFalse(record["sync_pending"])
+        self.assertTrue(record["features"]["automation"])
+        asyncio.run(retry_pending(client.app.state))
+        self.assertEqual(sync.await_count, 3)
+
+    def test_offboarding_excludes_concurrent_thread_creation(self):
+        from sqlalchemy.exc import OperationalError, IntegrityError
+        from wotbot.threads.models import Thread
+
+        def insert_thread():
+            with tenant_scope("alpha"), self.sessions() as session:
+                session.execute(text("SET LOCAL lock_timeout = '250ms'"))
+                session.add(
+                    Thread(id="racing-chat", created_at="2026-01-01", updated_at="2026-01-01")
+                )
+                session.commit()
+
+        with self.sessions() as deleting:
+            self.assertTrue(delete_tenant(deleting, "alpha"))
+            with self.assertRaises(OperationalError) as waiting:
+                insert_thread()
+            self.assertEqual(waiting.exception.orig.sqlstate, "55P03")
+            deleting.commit()
+        with self.assertRaises(IntegrityError) as orphan:
+            insert_thread()
+        self.assertEqual(orphan.exception.orig.sqlstate, "23503")
+        with self.sessions() as session:
+            create_tenant(session, tenant_id="alpha", title="New tenant")
+            session.commit()
+            self.assertIsNone(session.get(Thread, "racing-chat"))
+
+    def test_offboarding_removes_revoked_key_and_hidden_threads(self):
+        from unittest.mock import AsyncMock, patch
+        import httpx
+
+        from wotbot.agent_api.store import TaskStore
+        from wotbot.api_keys.models import ApiKey
+        from wotbot.core.time import utc_now
+        from wotbot.threads.models import Thread
+
+        admin = self._bearer(self._key("default", ["platform:manage"]))
+        key = self._key("alpha", ["agent:invoke"])
+        owner = get_api_key_user_from_token(key, session_factory=self.sessions).api_key_id
+        store = TaskStore(session_factory=self.sessions)
+        with self.sessions() as session:
+            ids = [
+                store._context(session, owner, None, utc_now(), family)[0]
+                for family in ("assistant", "raw")
+            ]
+            for tid in ids:
+                self.assertEqual(session.get(Thread, tid).tenant_id, "alpha")
+            session.get(ApiKey, owner).is_active = False
+            session.commit()
+        client = self._client()
+        saver = AsyncMock()
+        client.app.state.checkpointer = saver
+        registry = AsyncMock()
+        client.app.state.run_registry = registry
+        with patch("wotbot.clients.code_executor.CodeExecutorClient.delete_session") as close:
+            close.side_effect = [None, httpx.ConnectError("unavailable")]
+            failed = client.delete("/api/tenants/alpha", headers=admin)
+            self.assertEqual(failed.status_code, 503)
+            self.assertCountEqual(
+                [c.args[0] for c in registry.cancel_and_wait.await_args_list], ids
+            )
+            saver.adelete_thread.assert_not_awaited()
+            with self.sessions() as session:
+                self.assertIsNotNone(get_tenant(session, "alpha"))
+                for tid in ids:
+                    self.assertIsNotNone(session.get(Thread, tid))
+            close.reset_mock(side_effect=True)
+            response = client.delete("/api/tenants/alpha", headers=admin)
+            self.assertEqual(response.status_code, 204, response.text)
+            self.assertCountEqual([c.args[0] for c in close.await_args_list], ids)
+        self.assertCountEqual([c.args[0] for c in saver.adelete_thread.await_args_list], ids)
+        with self.sessions() as session:
+            for tid in ids:
+                self.assertIsNone(session.get(Thread, tid))
+            self.assertIsNone(session.get(ApiKey, owner))
+
+    def test_profile_credentials_index_rebuild_and_query_isolation(self):
+        from unittest.mock import patch
+
+        from wotbot.search.embeddings import OpenAIEmbeddingsAdapter
+        from wotbot.search.service import ThingSearchService
+        from wotbot.tenants.policy import activate
+        from wotbot.tenants.profiles import Profile, tenant_settings
+        from wotbot.thing_indexer.profiles import TenantIndexer
+
+        settings = get_settings().model_copy(
+            update={"openai_api_key": "base", "openai_embedding_api_key": "base"}
+        )
+        admin = self._bearer(self._key("default", ["platform:manage"]))
+        client = self._client()
+        names = ("alpha", "beta")
+        registry = {
+            name: Profile.model_validate(
+                {
+                    "llm": {
+                        "model": f"llm-{name}",
+                        "base_url": f"https://{name}.example/v1",
+                        "api_key_env": f"CHAT_{name}",
+                    },
+                    "embeddings": {
+                        "model": f"embed-{name}",
+                        "base_url": f"https://embed-{name}.example/v1",
+                        "api_key_env": f"EMB_{name}",
+                    },
+                }
+            )
+            for name in names
+        }
+        secrets = {
+            f"{role}_{name}": f"secret-{role}-{name}" for name in names for role in ("CHAT", "EMB")
+        }
+        calls = []
+
+        async def summarize(client, *, model, thing_td):
+            name = current_tenant_id()
+            calls.append((model, client.api_key, thing_td["id"]))
+            return f"Document for {name}"
+
+        async def embed(adapter, text):
+            calls.append((adapter._model, adapter._async_client.api_key, text))
+            return [1.0] * settings.SEARCH_VECTOR_DIMENSIONS
+
+        async def documents(adapter, texts):
+            return [await embed(adapter, text) for text in texts]
+
+        async def exercise():
+            search = ThingSearchService(settings)
+            indexer = TenantIndexer(settings)
+
+            async def query(name):
+                with tenant_scope(name):
+                    await activate()
+                    selected = tenant_settings(settings)
+                    self.assertEqual(selected.OPENAI_MODEL, f"llm-{name}")
+                    self.assertEqual(selected.OPENAI_API_KEY, f"secret-CHAT-{name}")
+                    return await search.search(name)
+
+            try:
+                with self.assertRaises(HTTPException) as pending:
+                    await query("alpha")
+                self.assertEqual(pending.exception.status_code, 503)
+                self.assertFalse(calls)
+                await indexer.reconcile()
+                results = await asyncio.gather(*(query(name) for name in names))
+                for name, items in zip(names, results, strict=True):
+                    self.assertEqual([item["id"] for item in items], [f"urn:test:{name}"])
+                    self.assertIn((f"llm-{name}", f"secret-CHAT-{name}", f"urn:test:{name}"), calls)
+                    self.assertIn((f"embed-{name}", f"secret-EMB-{name}", name), calls)
+            finally:
+                await search.close()
+                await indexer.close()
+
+        with (
+            patch.dict(os.environ, secrets),
+            patch("wotbot.tenants.profiles.profiles", return_value=registry),
+            patch("wotbot.tenants.router.profiles", return_value=registry),
+            patch("wotbot.thing_indexer.service.generate_summary", summarize),
+            patch.object(OpenAIEmbeddingsAdapter, "aembed_documents", documents),
+            patch.object(OpenAIEmbeddingsAdapter, "aembed_query", embed),
+        ):
+            listing = client.get("/api/inference-profiles", headers=admin)
+            self.assertNotIn("secret", listing.text)
+            self.assertNotIn("example", listing.text)
+            self.assertNotIn("api_key", listing.text)
+            for name in names:
+                with tenant_scope(name), self.sessions() as session:
+                    create_thing(session, _td(f"urn:test:{name}"))
+                    session.commit()
+                response = client.patch(
+                    f"/api/tenants/{name}", json={"inference_profile": name}, headers=admin
+                )
+                self.assertEqual(response.json()["index_status"], "pending")
+            asyncio.run(exercise())
+            response = client.patch(
+                "/api/tenants/alpha", json={"inference_profile": None}, headers=admin
+            )
+            self.assertIsNone(response.json()["inference_profile"])
+            self.assertEqual(response.json()["index_status"], "pending")
 
     # -- registry ----------------------------------------------------------
 
@@ -204,18 +561,13 @@ class TenantAccessTestCase(unittest.TestCase):
 
     # -- key creation rules --------------------------------------------------
 
-    def test_platform_managers_can_issue_keys_for_any_tenant(self) -> None:
-        admin = User(user_id="admin", scopes=None, tenant_id="default")
-        with self.sessions() as session:
-            record, _ = ApiKeyManagementService(session).create_for_user(
-                user=admin, name="uco", scopes=["things:read"], tenant_id="alpha"
+    def test_platform_managers_cannot_issue_tenant_keys(self):
+        admin = User(user_id="root", scopes=["platform:manage"])
+        with self.sessions() as session, self.assertRaises(HTTPException) as error:
+            ApiKeyManagementService(session).create_for_user(
+                user=admin, name="test", scopes=["things:read"], tenant_id="alpha"
             )
-            self.assertEqual(record.tenant_id, "alpha")
-            with self.assertRaises(HTTPException) as unknown:
-                ApiKeyManagementService(session).create_for_user(
-                    user=admin, name="x", scopes=["things:read"], tenant_id="gamma"
-                )
-            self.assertEqual(unknown.exception.status_code, 422)
+        self.assertEqual(error.exception.status_code, 403)
 
     def test_other_keys_stay_in_their_own_tenant(self) -> None:
         alpha_admin = User(
@@ -313,7 +665,7 @@ class TenantAccessTestCase(unittest.TestCase):
 
     def test_tenant_registry_requires_the_platform_scope(self) -> None:
         client = self._client()
-        manager = self._bearer(self._key("default", ["platform:manage", "keys:manage"]))
+        manager = self._bearer(self._key("default", ["platform:manage"]))
         plain = self._bearer(self._key("alpha", ["things:read"]))
 
         self.assertEqual(client.get("/api/tenants", headers=plain).status_code, 403)
@@ -326,8 +678,13 @@ class TenantAccessTestCase(unittest.TestCase):
             headers=manager,
             json={"name": "uco", "scopes": ["keys:manage"], "tenant_id": "energie"},
         )
-        self.assertEqual(key.status_code, 201, key.text)
-        self.assertEqual(key.json()["key"]["tenant_id"], "energie")
+        self.assertEqual(key.status_code, 403)
+        self.assertEqual(
+            client.post(
+                "/api/tenants/energie/admins", headers=manager, json={"email": "ops@example.org"}
+            ).status_code,
+            201,
+        )
         self.assertEqual(client.delete("/api/tenants/energie", headers=manager).status_code, 409)
 
     # -- agent runs (A2A and MCP) -------------------------------------------
@@ -348,7 +705,7 @@ class TenantAccessTestCase(unittest.TestCase):
         with self.assertRaises(PermissionError):
             asyncio.run(run("revoked-or-unknown-key"))
 
-    # -- use-case guidance ---------------------------------------------------
+    # -- tenant guidance -----------------------------------------------------
 
     def test_tenant_guidance_is_managed_through_the_api(self) -> None:
         from wotbot.tenants.prompting import invalidate_tenant_guidance, tenant_guidance
@@ -365,9 +722,7 @@ class TenantAccessTestCase(unittest.TestCase):
         self.assertEqual(created.status_code, 201, created.text)
         self.assertEqual(created.json()["prompt_extra"], "Nenne Werte in kWh.")
         with tenant_scope("energie"):
-            self.assertEqual(
-                tenant_guidance(), "## Use-case guidance: Energie\nNenne Werte in kWh."
-            )
+            self.assertEqual(tenant_guidance(), "## Tenant guidance: Energie\nNenne Werte in kWh.")
 
         changed = client.patch(
             "/api/tenants/energie", headers=manager, json={"prompt_extra": "Nenne Werte in MWh."}
@@ -493,7 +848,7 @@ class TenantAccessTestCase(unittest.TestCase):
     # -- API key management ------------------------------------------------------
 
     def test_keys_are_listed_and_revoked_within_the_tenant(self) -> None:
-        # One user ID owns keys in several tenants, like a platform admin does.
+        # A legacy external identifier can occur in several tenants.
         default_key = self._key("default", ["things:read"])
         alpha_manager = self._bearer(self._key("alpha", ["keys:manage"]))
         client = self._client()
@@ -624,45 +979,21 @@ class TenantAccessTestCase(unittest.TestCase):
     def _things_with_header(self, client, headers, tenant_id):
         return client.get("/api/things", headers={**headers, "X-WoTBot-Tenant": tenant_id})
 
-    def test_platform_managers_can_pick_the_tenant_per_request(self) -> None:
-        for tenant_id in ("alpha", "beta"):
-            with tenant_scope(tenant_id), self.sessions() as session:
-                create_thing(session, _td(f"urn:test:{tenant_id}-lamp"))
-                session.commit()
+    def test_platform_keys_have_no_workspace(self):
         client = self._client()
-        manager = self._bearer(self._key("default", ["things:read", "platform:manage"]))
-
-        beta = self._things_with_header(client, manager, "beta")
-        self.assertEqual(beta.status_code, 200, beta.text)
-        self.assertEqual([item["id"] for item in beta.json()["items"]], ["urn:test:beta-lamp"])
-        self.assertEqual(self._thing_ids(client, manager), [])
-        profile = client.get("/api/tenant", headers={**manager, "X-WoTBot-Tenant": "beta"})
-        self.assertEqual(profile.json()["id"], "beta")
-
-    def test_keys_are_made_in_the_tenant_the_manager_picked(self) -> None:
-        client = self._client()
-        manager = self._bearer(
-            self._key("default", ["keys:manage", "platform:manage", "things:read"])
-        )
-        in_alpha = {**manager, "X-WoTBot-Tenant": "alpha"}
-
-        created = client.post(
-            "/api/keys", headers=in_alpha, json={"name": "ops", "scopes": ["things:read"]}
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        key = created.json()["key"]
-        self.assertEqual(key["tenant_id"], "alpha")
-        listed = client.get("/api/keys", headers=in_alpha).json()["items"]
-        self.assertIn(key["id"], [item["id"] for item in listed])
-
-    def test_picking_a_tenant_is_refused_without_the_platform_scope(self) -> None:
-        client = self._client()
+        manager = self._bearer(self._key("default", ["platform:manage"]))
+        self.assertEqual(client.get("/api/me", headers=manager).json()["context"], "platform")
+        for headers in (manager, {**manager, "X-WoTBot-Tenant": "alpha"}):
+            for path in ("/api/tenant", "/api/keys", "/api/things"):
+                self.assertEqual(client.get(path, headers=headers).status_code, 403)
+            self.assertEqual(
+                client.post(
+                    "/api/keys", headers=headers, json={"name": "ops", "scopes": ["things:read"]}
+                ).status_code,
+                403,
+            )
         alpha = self._bearer(self._key("alpha", ["things:read"]))
-        manager = self._bearer(self._key("default", ["things:read", "platform:manage"]))
-
         self.assertEqual(self._things_with_header(client, alpha, "beta").status_code, 403)
-        self.assertEqual(self._things_with_header(client, manager, "gamma").status_code, 404)
-        self.assertEqual(self._things_with_header(client, manager, "Not Valid").status_code, 422)
 
     def test_ui_chat_threads_live_in_the_selected_tenant(self) -> None:
         from wotbot.auth.dependencies import ui_caller

@@ -1,14 +1,30 @@
-// Shared by the browser (tenant switcher) and the server (backend proxies).
-// The selected tenant lives in a cookie; server routes forward it to the
-// backend as a header. No cookie means the default tenant.
-
-export const TENANT_COOKIE = 'wotbot-tenant';
+// Development only. Even the default workspace must be selected explicitly.
+export const TENANT_COOKIE = 'wotbot-dev-tenant';
 export const TENANT_HEADER = 'X-WoTBot-Tenant';
-export const DEFAULT_TENANT_ID = 'default';
 
 export function tenantHeaderFor(
   tenantId: string | undefined | null,
+  mode: 'oidc' | 'none' | null,
 ): Record<string, string> {
+  if (mode !== 'none') return {};
   const value = tenantId?.trim();
-  return value && value !== DEFAULT_TENANT_ID ? { [TENANT_HEADER]: value } : {};
+  return value && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(value)
+    ? { [TENANT_HEADER]: value }
+    : {};
+}
+
+export function isPlatformPath(pathname: string | null) {
+  return (
+    pathname === '/platform' || pathname?.startsWith('/platform/') === true
+  );
+}
+
+export function sessionRedirect(
+  pathname: string | null,
+  context: 'platform' | 'tenant' | undefined,
+) {
+  if (!pathname || pathname === '/login' || !context) return null;
+  if (context === 'platform' && !isPlatformPath(pathname)) return '/platform';
+  if (context === 'tenant' && isPlatformPath(pathname)) return '/';
+  return null;
 }

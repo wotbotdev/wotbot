@@ -1,4 +1,4 @@
-"""Registry of tenants: one isolated use case each."""
+"""Tenant registry and settings."""
 
 from __future__ import annotations
 
@@ -21,7 +21,19 @@ class Tenant(Base):
     description: Mapped[str] = mapped_column(
         Text, nullable=False, default="", server_default=text("''")
     )
-    # Use-case guidance added to every user-facing agent prompt in this tenant.
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="active", server_default="active"
+    )
+    features: Mapped[dict[str, bool]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    reconcile_id: Mapped[str | None] = mapped_column(Text)
+    inference_profile: Mapped[str | None] = mapped_column(Text)
+    embedding_signature: Mapped[str | None] = mapped_column(Text)
+    index_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="ready", server_default="ready"
+    )
+    # Tenant guidance added to every user-facing agent prompt.
     prompt_extra: Mapped[str] = mapped_column(
         Text, nullable=False, default="", server_default=text("''")
     )
@@ -46,3 +58,8 @@ class TenantRecord:
     updated_at: datetime
     prompt_extra: str = ""
     branding: dict[str, Any] = field(default_factory=dict)
+    features: dict[str, bool] = field(default_factory=dict)
+    status: str = "active"
+    sync_pending: bool = False
+    inference_profile: str | None = None
+    index_status: str = "ready"

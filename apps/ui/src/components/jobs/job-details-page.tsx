@@ -1,5 +1,9 @@
 'use client';
 
+import { toast } from 'sonner';
+import { useSession } from '@/components/session-provider';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { JobConversationPanel } from '@/components/jobs/job-conversation-panel';
 import { JobDetailsHeader } from '@/components/jobs/details/job-details-header';
 import { JobDetailsOverviewTab } from '@/components/jobs/details/job-details-overview-tab';
@@ -30,6 +34,7 @@ export function JobDetailsPage({
   onDeleted,
   openHref,
 }: JobDetailsPageProps) {
+  const { login, can } = useSession();
   const {
     job,
     runs,
@@ -79,6 +84,53 @@ export function JobDetailsPage({
         onDelete={handleDelete}
       />
 
+      {job?.requires_reassignment && can('jobs:manage') && (
+        <Alert>
+          <AlertTitle>Administrator required</AlertTitle>
+          <AlertDescription>
+            This job lost its tenant owner during the upgrade. Review its
+            actions before resuming it. Assigning an owner leaves it paused.
+            <form
+              className="mt-2 flex flex-wrap gap-2"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                const email = new FormData(event.currentTarget).get('email');
+                const res = await fetch(
+                  '/api/jobs/' + encodeURIComponent(job.id) + '/reassign',
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(
+                      email ? { administrator_email: email } : {},
+                    ),
+                  },
+                ).catch(() => null);
+                if (!res?.ok) {
+                  toast.error(
+                    'Could not reassign the job. Check that the administrator is active in this tenant.',
+                  );
+                  return;
+                }
+                toast.success('Job ownership updated.');
+                await load();
+              }}
+            >
+              {login === 'none' && (
+                <Input
+                  type="email"
+                  name="email"
+                  placeholder="Tenant administrator email"
+                  aria-label="Tenant administrator email"
+                  required
+                />
+              )}
+              <Button size="sm">
+                {login === 'none' ? 'Assign administrator' : 'Take ownership'}
+              </Button>
+            </form>
+          </AlertDescription>
+        </Alert>
+      )}
       {isLoading && !job ? (
         <div className="space-y-4">
           <section className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">

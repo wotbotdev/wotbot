@@ -43,6 +43,7 @@ from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle
 from wotbot.core.time import utc_now
 from wotbot.jobs.enums import JobOutputKind
 from wotbot.tenants.prompting import tenant_guidance
+from wotbot.tenants.policy import refresh as refresh_policy
 
 logger = logging.getLogger(__name__)
 
@@ -415,10 +416,8 @@ def _merge_leading_system_messages(messages: list[BaseMessage]) -> list[BaseMess
 
 
 async def _with_caller_context(messages: list[BaseMessage]) -> list[BaseMessage]:
-    # The tenant's use-case guidance and what the person the agent acts for may
-    # not do. Placed right after the static node prompt, which stays
-    # byte-identical across tenants and people so provider prompt-prefix caching
-    # keeps working.
+    # Keep tenant guidance and caller restrictions after the static prompt
+    # so providers can cache the shared prefix across tenants and users.
     guidance = await asyncio.to_thread(tenant_guidance)
     notes = [SystemMessage(content=text) for text in (guidance, rights_note()) if text]
     if not notes or not messages:
@@ -533,6 +532,7 @@ def make_router_node(llm: ChatOpenAI, max_tokens: int):
     system_message = SystemMessage(content=ROUTER_PROMPT)
 
     async def router(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         forced = (config or {}).get("configurable", {}).get("forced_intent")
         if forced is not None:
             return {"intent": IntentId(forced).value}
@@ -613,6 +613,7 @@ def _make_llm_node(
     # ``RunnableConfig | None`` silently disables injection, so ``config`` (and
     # the ``thread_id`` needed for live camera frames) arrives as ``None``.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         runnable = _prepare_branch_runnable(
             llm,
             tools,
@@ -698,6 +699,7 @@ def make_analysis_node(
 
     # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         trimmed = _trim_conversation(state["messages"], max_tokens)
         messages = await _with_camera_context(
             [system_message, *trimmed],
@@ -735,6 +737,7 @@ def make_jobs_node(
 
     # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         trimmed = _trim_conversation(state["messages"], max_tokens)
         messages = await _with_camera_context(
             [system_message, *trimmed],
@@ -774,6 +777,7 @@ def make_virtual_things_node(
 
     # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         system_message = SystemMessage(
             content=system_prefix + _prior_analysis_block(state["messages"])
         )
@@ -836,6 +840,7 @@ def make_background_job_node(
     # Background job runs don't expose a reasoning-effort selector (see
     # WotbotState.reasoning_effort docstring), so this always binds without one.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         system_message = SystemMessage(
             content=BACKGROUND_JOB_PROMPT + response_instructions + _current_time_block()
         )

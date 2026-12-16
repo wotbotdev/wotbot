@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any
@@ -13,17 +12,19 @@ from fastapi.responses import StreamingResponse
 
 from wotbot.auth.actor import actor_for_caller, bind_actor
 from wotbot.auth.models import User
-from wotbot.clients.code_executor import CodeExecutorClient
+from wotbot.threads.cleanup import close_code_sessions
 from wotbot.core.sse import sse_with_heartbeat
 from wotbot.threads.access import ensure_thread_access
 from wotbot.threads.messages import checkpoint_thread_state
 from wotbot.threads.models import (
     DEFAULT_THREAD_TITLE,
     CreateThreadRequest,
+    ThreadRecord,
     UpdateThreadTitleRequest,
 )
 from wotbot.threads.runs import RunRegistry, fork_before_message, stream_run
 from wotbot.threads.store import (
+    ThreadOwnershipError,
     create_thread,
     get_thread,
     list_threads,
@@ -32,8 +33,6 @@ from wotbot.threads.store import (
 from wotbot.threads.store import (
     delete_thread as delete_thread_metadata,
 )
-
-logger = logging.getLogger(__name__)
 
 
 async def _get_thread_messages_payload(
@@ -52,7 +51,7 @@ async def _get_thread_messages_payload(
 
 async def _create_thread_record(
     body: CreateThreadRequest | None, *, owner_user_id: str | None
-) -> dict[str, Any]:
+) -> ThreadRecord:
     payload = body or CreateThreadRequest()
     return await asyncio.to_thread(
         create_thread,
@@ -68,7 +67,7 @@ async def _update_thread_record(
     *,
     thread_id: str,
     body: UpdateThreadTitleRequest,
-) -> dict[str, Any]:
+) -> ThreadRecord:
     try:
         return await asyncio.to_thread(
             update_thread_title,
@@ -148,7 +147,10 @@ def create_threads_router(
             await ensure_thread_access(caller, body.id, allow_missing=True)
 
         owner = caller.account_id if caller is not None else None
-        return await _create_thread_record(body, owner_user_id=owner)
+        try:
+            return await _create_thread_record(body, owner_user_id=owner)
+        except ThreadOwnershipError as exc:
+            raise HTTPException(404, "Thread not found") from exc
 
     @router.patch("/{thread_id}")
     async def patch_thread(
@@ -281,18 +283,13 @@ def create_threads_router(
         # can reappear immediately after a successful DELETE response.
         await run_registry.cancel_and_wait(thread_id)
         async with run_registry.thread_lock(thread_id):
-            result = await _delete_thread_record(
+            await ensure_thread_access(caller, thread_id)
+            settings = get_settings()
+            if settings is not None:
+                await close_code_sessions(settings, [thread_id])
+            return await _delete_thread_record(
                 get_checkpointer=get_checkpointer,
                 thread_id=thread_id,
             )
-        # The chat's code session (its variables, its worker) goes with it.
-        settings = get_settings()
-        if settings is not None:
-            try:
-                await CodeExecutorClient(settings).delete_session(thread_id)
-            except Exception as exc:
-                logger.warning("Could not end the code session of thread %s: %s", thread_id, exc)
-                result["code_session_deleted"] = False
-        return result
 
     return router

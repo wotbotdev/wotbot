@@ -1,4 +1,5 @@
 'use client';
+import { useSession } from '@/components/session-provider';
 
 import { json as jsonLanguage } from '@codemirror/lang-json';
 import { EditorView } from '@codemirror/view';
@@ -173,6 +174,12 @@ export function RunAffordanceDialog({
   const [resultText, setResultText] = useState('');
   const [isRunning, setIsRunning] = useState(false);
 
+  const { enabled } = useSession();
+  const blocked =
+    (target?.affordanceType === 'action' && !enabled('thing_operations')) ||
+    (target?.source === 'virtual' &&
+      (!enabled('virtual_things') ||
+        (target.kind !== 'record' && !enabled('code_execution'))));
   const needsInput = !!target && target.affordanceType !== 'property';
   const showInput = needsInput && !!inputSchema;
   const showUriVariables = target?.source === 'runtime' && !!uriVariablesSchema;
@@ -405,7 +412,8 @@ export function RunAffordanceDialog({
           <Button
             type="button"
             onClick={() => void handleRun()}
-            disabled={isRunning || !target}
+            disabled={isRunning || !target || blocked}
+            title={blocked ? 'Disabled for this tenant' : undefined}
           >
             {isRunning ? <Loader2 className="animate-spin" /> : <Play />}
             Run

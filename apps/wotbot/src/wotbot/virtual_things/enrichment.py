@@ -99,7 +99,12 @@ async def _default_enrich(td: dict[str, Any]) -> dict[str, Any] | None:
 
     settings = Settings()
     config = load_enrichment_config(settings.thing_enrichment_config_path)
-    llm = make_llm(settings)
+    from wotbot.tenants.profiles import tenant_settings
+
+    from wotbot.tenants.policy import activate
+
+    (await activate()).require("virtual_things")
+    llm = make_llm(tenant_settings(settings))
     try:
         result = await enrich_thing_document(
             td,

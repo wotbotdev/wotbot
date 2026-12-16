@@ -211,6 +211,9 @@ class CodeExecutorClient:
             if timeout_seconds is None
             else timeout_seconds
         )
+        from wotbot.tenants.policy import refresh
+
+        (await refresh()).require("code_execution")
         wot_token = await self._issue_wot_token(timeout)
         try:
             return await self._execute(

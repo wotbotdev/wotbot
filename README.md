@@ -90,8 +90,8 @@ shipped for local development.
 | `OPENAI_API_KEY` | No default. The agent cannot answer without it. |
 | `WOT_RUNTIME_REGISTRY_TOKEN` | Startup **fails** if empty. Shared secret between `wotbot` and `wot-runtime`. |
 | `WOT_RUNTIME_API_TOKEN` | Startup **fails** if empty. Authenticates calls into `wot-runtime`. |
-| `INTERNAL_API_KEY` | Defaults to empty, which leaves internal service endpoints **unauthenticated**. Set it outside a disposable local setup. |
-| `INIT_ADMIN_TOKEN` | Same. Also the UI's fallback registry token. |
+| `INTERNAL_API_KEY` | Separate credential for the UI server, including sign-in, development workspace entry and isolated panel rendering. |
+| `INIT_ADMIN_TOKEN` | Bootstrap key for platform administration. Use a different value from `INTERNAL_API_KEY`. |
 
 `OPENAI_MODEL` defaults to `gpt-4o`; set it if you use a different model or an
 OpenAI-compatible endpoint. The four shared secrets can be any value you
@@ -100,10 +100,11 @@ credentials for anything external.
 
 ### Sign-in
 
-Without further settings, everyone who can open the UI uses it as an admin. To
-make people sign in, point WoTBot at an OpenID Connect provider; see
-[Sign-in](./apps/wotbot/README.md#sign-in). Users belong to a tenant and have a
-role there; an admin invites them by email address under **Settings → Users**.
+With sign-in off, everyone who can open the UI starts on **Platform administration** at `/platform`. Select **Enter workspace** on an active tenant, including `default`, to use its data. **Return to platform** clears the selection. Use this mode only in a trusted development environment.
+
+With [OpenID Connect](./apps/wotbot/README.md#sign-in), platform administrators manage tenant settings and tenant administrators. They have no workspace membership. Tenant users open their own workspace automatically. A tenant administrator manages members and integration keys under **Settings**.
+
+**Upgrading an existing deployment?** Run the [platform migration inventory](./apps/wotbot/README.md#upgrading-platform-accounts-and-keys) before starting the new backend. Mixed keys retain only platform administration. Issue new tenant keys for MCP and A2A.
 
 For local development, the `login` profile starts [Dex](https://dexidp.io) with
 test users `admin@example.org`, `ada@example.org` and `mia@example.org`, all
@@ -122,8 +123,10 @@ PLATFORM_ADMIN_EMAILS=admin@example.org
 docker compose --profile login up -d
 ```
 
-Sign in as `admin@example.org`, then invite the other two. Never use the Dex
-setup outside your machine: its users, password and client secret are public.
+Sign in as `admin@example.org`, open **Tenants → Administrators** and invite
+`ada@example.org` to an existing tenant. Sign in as Ada and invite
+`mia@example.org` through **Settings → Users**. The Dex accounts and client
+secret are public. Keep this setup on your machine.
 
 The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).
 
@@ -170,7 +173,7 @@ REGISTRY_PUBLIC_URL=http://localhost:8123
 PUBLIC_UI_ORIGIN=http://localhost:3000
 ```
 
-Use backend and UI URLs reachable by your client. Create an API key with
+Use backend and UI URLs reachable by your client. In the tenant workspace, create a key under **Settings → API keys** with
 `agent:invoke` and send it as `Authorization: Bearer <api-key>`. The agent then
 acts with the key's scopes: add `things:read` and `search:read` to let it read
 and search the Things shared with it (or its owner), `things:operate` to operate

@@ -14,7 +14,7 @@ from sqlalchemy import ColumnElement, false, or_
 from wotbot.auth.actor import Actor
 from wotbot.panels.models import Panel
 
-_SEES_EVERY_PANEL = ("things:write", "platform:manage")
+_SEES_EVERY_PANEL = ("things:write",)
 
 
 def sees_every_panel(actor: Actor | None) -> bool:

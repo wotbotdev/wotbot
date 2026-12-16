@@ -155,14 +155,22 @@ function useBreadcrumbs(): BreadcrumbSegment[] {
   return segments;
 }
 
-export function AppShell({ children }: { children: React.ReactNode }) {
-  const breadcrumbs = useBreadcrumbs();
+export function AppShell({
+  children,
+  navigation,
+  breadcrumbs,
+}: {
+  children: React.ReactNode;
+  navigation?: React.ReactNode;
+  breadcrumbs?: BreadcrumbSegment[];
+}) {
+  const defaultBreadcrumbs = useBreadcrumbs();
 
   return (
     <SidebarProvider className="relative h-dvh overflow-hidden text-foreground">
-      <AppSidebar />
+      <AppSidebar navigation={navigation} />
       <SidebarInset>
-        <SiteHeader breadcrumbs={breadcrumbs} />
+        <SiteHeader breadcrumbs={breadcrumbs ?? defaultBreadcrumbs} />
         <div className="flex-1 overflow-auto px-4 py-4 md:px-6 md:py-6">
           {children}
         </div>

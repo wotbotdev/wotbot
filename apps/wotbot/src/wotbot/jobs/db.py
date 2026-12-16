@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    false,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -26,7 +27,11 @@ class JobRecord(TenantScoped, Base):
     """SQLAlchemy mapping for automation job definitions."""
 
     __tablename__ = "jobs"
+    requires_reassignment: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false(), default=False
+    )
     __table_args__ = (
+        CheckConstraint("NOT requires_reassignment OR NOT enabled", name="ck_jobs_reassignment"),
         CheckConstraint(
             "action_kind IN ('prompt', 'analysis')",
             name="ck_jobs_action_kind",
@@ -97,6 +102,9 @@ class JobRecord(TenantScoped, Base):
     action: Mapped[Any] = mapped_column(JSONB, nullable=False)
     trigger: Mapped[Any] = mapped_column(JSONB, nullable=False)
     output: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    queue_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     trigger_kind: Mapped[str] = mapped_column(Text, nullable=False)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

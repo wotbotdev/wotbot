@@ -33,28 +33,43 @@ class EventSubscriptionReconciler:
         self._repo = repo
         self._runtime_client = runtime_client
 
-    async def sync(self) -> int:
+    async def sync(self, *, only_tenant: str | None = None) -> int:
         jobs = await self._repo.list_enabled_event_jobs()
         synced = 0
         for job in jobs:
             tenant_id = await self._repo.get_job_tenant(job.id)
-            if tenant_id is None:
+            if tenant_id is None or (only_tenant and tenant_id != only_tenant):
                 continue
             # Subscribe as when the job was created: in its tenant, for its
             # owner, so the subscription follows what the owner may see now.
             with tenant_scope(tenant_id):
+                from wotbot.tenants.policy import load_policy, job_features
+
+                policy = await asyncio.to_thread(load_policy, tenant_id)
+                if not policy.allows(*job_features(job)):
+                    if job.subscription_id:
+                        with actor_scope(OPERATOR):
+                            await self._runtime_client.remove_subscription(
+                                subscription_id=job.subscription_id
+                            )
+                        await self._repo.set_subscription_id(job.id, None)
+                    continue
                 actor = await asyncio.to_thread(job_actor, job)
                 with actor_scope(actor or OPERATOR):
-                    synced += await self._sync_job(job, owner_gone=actor is None)
+                    synced += await self._sync_job(
+                        job, owner_gone=actor is None, strict=only_tenant is not None
+                    )
         return synced
 
-    async def _sync_job(self, job: Job, *, owner_gone: bool) -> int:
+    async def _sync_job(self, job: Job, *, owner_gone: bool, strict: bool = False) -> int:
         if job.subscription_id:
             try:
                 await self._runtime_client.remove_subscription(
                     subscription_id=job.subscription_id,
                 )
             except Exception as exc:
+                if strict:
+                    raise
                 logger.warning(
                     "Failed to remove stale runtime subscription for job %s: %s",
                     job.id,
@@ -86,6 +101,8 @@ class EventSubscriptionReconciler:
                 "degraded",
                 str(exc),
             )
+            if strict:
+                raise
             logger.error("Failed to sync subscription for job %s: %s", job.id, exc)
             return 0
 

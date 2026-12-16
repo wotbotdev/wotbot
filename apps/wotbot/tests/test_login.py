@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from jwt.algorithms import RSAAlgorithm
 from sqlalchemy import update
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.auth.router import router as me_router
 from wotbot.core.config import get_settings
 from wotbot.core.database import (
@@ -45,6 +46,8 @@ CLIENT_ID = "wotbot-ui"
 CLIENT_SECRET = "client-secret"
 _ENV = {
     "OIDC_ISSUER": ISSUER,
+    "OIDC_INTERNAL_ISSUER_URL": "",
+    "OIDC_TRUST_EMAIL": "false",
     "OIDC_CLIENT_ID": CLIENT_ID,
     "OIDC_CLIENT_SECRET": CLIENT_SECRET,
     "PLATFORM_ADMIN_EMAILS": "root@example.org",
@@ -129,8 +132,7 @@ class LoginTestCase(unittest.TestCase):
         _close_cached_handles()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute("TRUNCATE api_keys, users, login_attempts CASCADE")
-            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+            reset_tenants(connection)
             connection.commit()
         self.sessions = get_session_factory()
         with self.sessions() as session:
@@ -180,6 +182,21 @@ class LoginTestCase(unittest.TestCase):
 
     # -- tests -----------------------------------------------------------------------
 
+    def test_suspension_blocks_existing_sessions_and_new_sign_ins(self):
+        from wotbot.tenants.store import update_tenant
+
+        self._invite("alpha", "mia@example.org")
+        claims = dict(sub="mia", email="mia@example.org", email_verified=True)
+        token = self._sign_in(**claims).json()["session_token"]
+        with self.sessions() as session:
+            update_tenant(session, "alpha", status="suspended")
+            session.commit()
+        self.assertEqual(
+            self.client.get("/api/me", headers={"Authorization": f"Bearer {token}"}).status_code,
+            401,
+        )
+        self.assertEqual(self._sign_in(**claims).status_code, 403)
+
     def test_config_says_whether_sign_in_is_on(self) -> None:
         self.assertEqual(self.client.get("/api/auth/config").json(), {"login": "oidc"})
         os.environ["OIDC_ISSUER"] = ""
@@ -228,13 +245,12 @@ class LoginTestCase(unittest.TestCase):
 
     def test_platform_admins_come_from_configuration(self) -> None:
         me = self._me(self._sign_in(sub="root", email="root@example.org", email_verified=True))
-        self.assertEqual((me["tenant_id"], me["role"]), ("default", "platform_admin"))
+        self.assertEqual((me["tenant_id"], me["role"]), (None, "platform_admin"))
         self.assertIn("platform:manage", me["scopes"])
 
         os.environ["PLATFORM_ADMIN_EMAILS"] = ""
         get_settings.cache_clear()
-        demoted = self._me(self._sign_in(sub="root"))
-        self.assertEqual(demoted["role"], "member")
+        self.assertEqual(self._sign_in(sub="root").status_code, 403)
 
     def test_deactivated_users_cannot_sign_in(self) -> None:
         self._invite("alpha", "mia@example.org")

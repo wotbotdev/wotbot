@@ -91,6 +91,7 @@ class AgentRuntime:
         subscriptions=None,
     ):
         self.graph, self.registry, self.settings = graph, registry, settings
+        self.graph_for_profile = None
         self.raw_graph = raw_graph
         self.subscriptions = subscriptions
         self.store = store or TaskStore(retention_days=settings.a2a_task_retention_days)
@@ -254,6 +255,9 @@ class AgentRuntime:
             raise PermissionError("The invoking API key is no longer authorized")
         bind_principal_tenant(principal)
         bind_actor(actor_for(principal))
+        from wotbot.tenants.policy import activate
+
+        await activate(self.store.session_factory)
 
     async def _run(self, owner: str, admission: Admission, message: dict):
         task, thread_id = admission.task, admission.thread_id
@@ -264,6 +268,8 @@ class AgentRuntime:
         watcher = asyncio.create_task(self._watch_key(owner, task.id, asyncio.current_task()))
         try:
             await self._bind_owner(owner)
+            if operation.family != "raw" and self.graph_for_profile is not None:
+                graph = self.graph_for_profile()
             await self._status(owner, task, TaskState.TASK_STATE_WORKING)
             config = {"configurable": {"thread_id": thread_id}}
             prior = await graph.aget_state(config)

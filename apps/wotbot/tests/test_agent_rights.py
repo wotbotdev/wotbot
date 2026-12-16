@@ -216,8 +216,10 @@ def test_raw_mcp_lists_only_the_tools_a_key_may_use() -> None:
 
 
 def test_voice_sessions_act_for_the_thread_owner() -> None:
-    owned = SimpleNamespace(tenant_id="alpha", owner_user_id="u-1")
-    member = User(user_id="u-1", scopes=list(ROLE_SCOPES["member"]), account_id="u-1")
+    owned = SimpleNamespace(kind="chat", tenant_id="alpha", owner_user_id="u-1")
+    member = User(
+        user_id="u-1", scopes=list(ROLE_SCOPES["member"]), account_id="u-1", tenant_id="alpha"
+    )
 
     with (
         patch.object(worker, "get_thread_access", return_value=owned),
@@ -235,11 +237,15 @@ def test_voice_sessions_act_for_the_thread_owner() -> None:
         assert worker._thread_binding("t-1") == ("alpha", None)
 
     # Threads without an owner are only reachable with the UI's internal key.
-    unowned = SimpleNamespace(tenant_id="default", owner_user_id=None)
+    unowned = SimpleNamespace(kind="chat", tenant_id="default", owner_user_id=None)
     with patch.object(worker, "get_thread_access", return_value=unowned):
         assert worker._thread_binding("t-2") == ("default", OPERATOR)
 
-    # A thread that is gone acts for nobody once people sign in.
+        assert worker._thread_binding("t-2", sign_in_enabled=True) == ("default", None)
+
+    # A delayed dispatch for a deleted thread must never gain operator rights.
     with patch.object(worker, "get_thread_access", return_value=None):
         assert worker._thread_binding("t-3", sign_in_enabled=True) == ("default", None)
-        assert worker._thread_binding("t-3") == ("default", OPERATOR)
+        assert worker._thread_binding("t-3") == ("default", None)
+    with patch.object(worker, "get_thread_access", return_value=SimpleNamespace(kind="mcp_raw")):
+        assert worker._thread_binding("t-4") == ("default", None)

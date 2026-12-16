@@ -230,11 +230,23 @@ class TaskStore:
     ) -> tuple[str, str]:
         """Resolve or open the hidden thread that backs this A2A context."""
         kind = ThreadKind.MCP_RAW.value if family == "raw" else ThreadKind.A2A.value
+        from wotbot.api_keys.models import ApiKey
+        from wotbot.tenants.models import Tenant
+
+        tenant = session.scalar(
+            select(ApiKey.tenant_id)
+            .join(Tenant, Tenant.id == ApiKey.tenant_id)
+            .where(ApiKey.id == owner, ApiKey.is_active.is_(True), Tenant.status == "active")
+            .with_for_update(read=True)
+        )
+        if tenant is None:
+            raise InvalidParamsError("Inactive agent key or tenant")
         if context_id:
             thread = session.scalar(
                 select(Thread).where(
                     func.coalesce(Thread.legacy_a2a_context_id, Thread.id) == context_id,
                     Thread.owner_api_key_id == owner,
+                    Thread.tenant_id == tenant,
                     Thread.kind == kind,
                 )
             )
@@ -242,6 +254,7 @@ class TaskStore:
                 raise InvalidParamsError("Unknown contextId")
             return thread.id, context_id
         thread = Thread(
+            tenant_id=tenant,
             id=str(uuid4()),
             title=AGENT_THREAD_TITLE,
             kind=kind,

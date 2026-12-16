@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from wotbot.auth.models import User
-from wotbot.core.scopes import API_KEY_SCOPES
+from wotbot.core.scopes import ROLE_SCOPES
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ class Actor:
 
 # The operator: the UI server's own internal key (no-login mode) and work that
 # belongs to nobody in particular, such as jobs created before jobs had owners.
-OPERATOR = Actor(scopes=frozenset(API_KEY_SCOPES))
+OPERATOR = Actor(scopes=frozenset(ROLE_SCOPES["admin"]))
 
 _current_actor: ContextVar[Actor | None] = ContextVar("wotbot_actor", default=None)
 # What ``current_actor`` returns when nothing is bound. Always None in the

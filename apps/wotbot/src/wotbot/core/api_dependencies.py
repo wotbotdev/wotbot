@@ -29,13 +29,21 @@ def verify_internal_api_key(request: Request) -> None:
     if not settings.internal_api_key:
         # Without sign-in the UI acts for everyone and the key is optional.
         # With sign-in, a request without a session must not act for the operator.
-        if getattr(settings, "sign_in_enabled", False):
+        if getattr(settings, "sign_in_enabled", False) or request.headers.get("authorization"):
             raise HTTPException(status_code=401, detail="Authentication required")
         return
 
     expected = f"Bearer {settings.internal_api_key}"
     if request.headers.get("authorization", "") != expected:
         raise HTTPException(status_code=401, detail="Invalid internal API key")
+
+
+def require_internal_credential(request: Request) -> None:
+    """Cross-tenant panel rendering and development access always require a key."""
+    settings = getattr(request.app.state, "settings", None)
+    if not settings or not settings.internal_api_key:
+        raise HTTPException(401, "Internal UI credential required")
+    verify_internal_api_key(request)
 
 
 def verify_internal_api_key_in_tenant(request: Request) -> None:

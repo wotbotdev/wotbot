@@ -8,6 +8,7 @@ from uuid import uuid4
 from sqlalchemy import delete, select
 
 from wotbot.agent_api.models import AgentSubscriptionRecord
+from wotbot.auth.actor import actor_scope, OPERATOR
 from wotbot.auth.providers import get_agent_principal
 from wotbot.clients.runtime_stream import (
     next_subscription_event,
@@ -158,9 +159,10 @@ class RawSubscriptions:
                 if runtime_id is None:
                     continue
                 try:
-                    status = await self.client.subscription_status(runtime_id)
-                    if status.get("exists"):
-                        await self.client.remove_subscription(subscription_id=runtime_id)
+                    with actor_scope(OPERATOR):
+                        status = await self.client.subscription_status(runtime_id)
+                        if status.get("exists"):
+                            await self.client.remove_subscription(subscription_id=runtime_id)
                 except Exception:
                     # Retain the binding for the next cleanup attempt.
                     continue

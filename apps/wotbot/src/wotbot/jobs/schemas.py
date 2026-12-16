@@ -230,9 +230,18 @@ class Job(JobDefinition):
     name: str
     created_from_thread_id: str
     job_thread_id: str
+    queue_revision: int = Field(default=0, exclude=True)
+
+    def queue_trigger(self, source: str, **fields: Any) -> dict[str, Any]:
+        """Keep pre-policy tasks readable until the first pause of this job."""
+        if self.queue_revision:
+            fields["queue_revision"] = self.queue_revision
+        return {"source": source, **fields}
+
     # The user or API key the job belongs to and acts for; both None for the operator.
     owner_user_id: str | None = None
     owner_api_key_id: str | None = None
+    requires_reassignment: bool = False
     enabled: bool
     next_run_at: datetime | None = None
     subscription_id: str | None = None

@@ -9,6 +9,7 @@ import { JobDetailProvider } from '@/components/jobs/job-detail-context';
 import { JobNotificationsProvider } from '@/components/jobs/job-notifications-context';
 import { JobTriggerToasts } from '@/components/jobs/job-trigger-toasts';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { isPlatformPath } from '@/lib/tenant-selection';
 import { isEmbedDisabledValue } from '@/lib/embed-chat';
 
 function isEmbedChatPath(pathname: string | null): boolean {
@@ -28,17 +29,22 @@ function JobTriggerToastsGate() {
 }
 
 export function Providers({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
   return (
     <ThemeProvider defaultTheme="system">
       <SessionProvider>
-        <JobDetailProvider>
-          <JobNotificationsProvider>
-            <Suspense fallback={null}>
-              <JobTriggerToastsGate />
-            </Suspense>
-            <TooltipProvider>{children}</TooltipProvider>
-          </JobNotificationsProvider>
-        </JobDetailProvider>
+        {isPlatformPath(pathname) || pathname === '/login' ? (
+          <TooltipProvider>{children}</TooltipProvider>
+        ) : (
+          <JobDetailProvider>
+            <JobNotificationsProvider>
+              <Suspense fallback={null}>
+                <JobTriggerToastsGate />
+              </Suspense>
+              <TooltipProvider>{children}</TooltipProvider>
+            </JobNotificationsProvider>
+          </JobDetailProvider>
+        )}
       </SessionProvider>
       <Toaster
         closeButton

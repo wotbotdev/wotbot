@@ -15,7 +15,12 @@ from wotbot.agent_api.models import AgentArtifactRecord
 from wotbot.agent_api.store import TaskStore
 from wotbot.agent_api.types import TaskState
 from wotbot.catalog.service import ThingCatalogWriteService
-from wotbot.core.database import get_session_factory, get_sqlalchemy_engine, init_db
+from wotbot.core.database import (
+    get_connection_pool,
+    get_session_factory,
+    get_sqlalchemy_engine,
+    init_db,
+)
 from wotbot.core.time import utc_now
 from wotbot.discovery.source_models import SourceRecord
 from wotbot.discovery.source_store import (
@@ -34,9 +39,9 @@ pytestmark = pytest.mark.integration
 def clear_agent_artifacts(jobs_integration_environment):
     # Task provenance is a soft reference, so the shared fixture's thread
     # truncation does not remove artifacts left by other integration modules.
-    with get_session_factory()() as session:
-        session.execute(text("TRUNCATE a2a_artifacts, panels, panel_data CASCADE"))
-        session.commit()
+
+    with get_connection_pool().connection() as connection:
+        connection.execute("TRUNCATE a2a_artifacts, panels, panel_data CASCADE")
 
 
 def _alembic_config() -> Config:
@@ -74,9 +79,17 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0012_multi_tenancy"]
+    assert script.get_heads() == ["0015_platform_administration"]
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
+
+
+def _agent_owner() -> str:
+    from wotbot.api_keys.store import create_api_key
+
+    with get_session_factory()() as session:
+        key, _ = create_api_key(session, "user", "migration test", ["agent:invoke"])
+        return key.id
 
 
 def _agent_request(family):
@@ -88,11 +101,8 @@ def _agent_request(family):
 
 def test_branch_head_can_be_restamped_without_changing_retained_agent_data() -> None:
     config = _alembic_config()
-    # Reproduce the old agent branch's schema before adopting its squashed head.
-    # Later panel migrations must run once, as on a retained development database.
-    command.downgrade(config, "0008_agent_execution")
     store = TaskStore()
-    owner = str(uuid4())
+    owner = _agent_owner()
     tasks = {
         family: store.admit(owner, _agent_request(family)).task for family in ("assistant", "raw")
     }
@@ -111,10 +121,11 @@ def test_branch_head_can_be_restamped_without_changing_retained_agent_data() -> 
                 expires_at=utc_now() + timedelta(days=1),
             )
         )
-        session.execute(
-            text("UPDATE alembic_version SET version_num = '0011_agent_message_family'")
-        )
         session.commit()
+    # Seed with the current ORM, then reproduce the retained legacy schema.
+    command.downgrade(config, "0008_agent_execution")
+    with get_connection_pool().connection() as connection:
+        connection.execute("UPDATE alembic_version SET version_num = '0011_agent_message_family'")
     # --purge permits adopting the squashed revision even though the old
     # feature-branch revision is no longer present in the migration graph.
     command.stamp(config, "0008_agent_execution", purge=True)
@@ -132,7 +143,7 @@ def test_branch_head_can_be_restamped_without_changing_retained_agent_data() -> 
 @pytest.mark.parametrize("family", ["assistant", "raw"])
 def test_agent_downgrade_preserves_retained_tasks(family) -> None:
     store = TaskStore()
-    owner = str(uuid4())
+    owner = _agent_owner()
     admitted = store.admit(owner, _agent_request(family))
     # Completed results and their retry identities still require this schema.
     admitted.task.status.state = TaskState.TASK_STATE_COMPLETED
@@ -164,13 +175,6 @@ def test_source_registry_and_resource_origin_are_separate_and_idempotent(
     jobs_integration_environment,
 ) -> None:
     with get_session_factory()() as session:
-        session.execute(
-            text(
-                "TRUNCATE things, discovery_source_credentials, discovery_sources, "
-                "thing_event_outbox CASCADE"
-            )
-        )
-        session.commit()
         source = insert_source(session, _source())
         session.commit()
         assert session.scalar(text("SELECT count(*) FROM things")) == 0
@@ -211,13 +215,6 @@ def test_source_identity_foreign_keys_and_credential_cleanup(
     jobs_integration_environment,
 ) -> None:
     with get_session_factory()() as session:
-        session.execute(
-            text(
-                "TRUNCATE things, discovery_source_credentials, discovery_sources, "
-                "thing_event_outbox CASCADE"
-            )
-        )
-        session.commit()
         source = insert_source(session, _source())
         set_source_credential(
             session,
@@ -268,11 +265,10 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
     from wotbot.virtual_things.db import VirtualThing
 
     config = _alembic_config()
-    command.downgrade(config, "0007_add_thing_origin")
     store = ThreadStore()
     now = utc_now()
-    # Written as the pre-migration schema shaped it: at 0007 `threads` has no
-    # owner_api_key_id, so the current ORM model cannot read or write this row.
+    # Seed the original fields at head so job and virtual Thing models can
+    # use their tenant defaults before the first downgrade to 0007.
     stamp = now.isoformat()
     with get_session_factory()() as session:
         session.execute(
@@ -356,6 +352,7 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
             )
         )
         session.commit()
+    command.downgrade(config, "0007_add_thing_origin")
     # The feature migration must preserve unrelated data in both directions,
     # and remain safe to apply again after a clean downgrade.
     for _ in range(2):
@@ -386,3 +383,97 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
             column["name"] for column in inspector.get_columns("threads")
         )
     command.upgrade(config, "head")
+
+
+def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignment(capsys):
+    import asyncio
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from tests.job_helpers import create_job_request
+    from wotbot.api_keys.store import create_api_key
+    from wotbot.auth.providers import get_agent_principal, get_api_key_user_from_token
+    from wotbot.jobs.stores import JobStore
+    from wotbot.jobs.access import job_actor
+    from wotbot.tenants.preflight import main as inventory
+    from wotbot.tenants.router import router
+    from wotbot.users.store import create_user, create_session, resolve_session
+
+    config = _alembic_config()
+    store = JobStore()
+    job = asyncio.run(
+        store.create_job(
+            create_job_request(
+                name="Migrated job",
+                prompt="Report",
+                trigger_kind="time",
+                schedule_kind="interval",
+                interval_seconds=60,
+            ),
+            next_run_at=utc_now(),
+            subscription_id=None,
+        )
+    )
+    with get_session_factory()() as session:
+        legacy = create_user(session, email="legacy@example.org", role="admin")
+        admin = create_user(session, email="owner@example.org", role="admin")
+        old, _ = create_session(session, legacy.id, ttl=timedelta(hours=1))
+        valid, _ = create_session(session, admin.id, ttl=timedelta(hours=1))
+        mixed, raw = create_api_key(session, "legacy", "mixed", ["agent:invoke"])
+        owned, other = create_api_key(
+            session, "legacy", "owned", ["agent:invoke"], owner_user_id=legacy.id
+        )
+        admin_id, legacy_id = admin.id, legacy.id
+        session.commit()
+    command.downgrade(config, "0014_tenant_integrity")
+    try:
+        with get_connection_pool().connection() as conn:
+            conn.execute("UPDATE users SET role='platform_admin' WHERE id=%s", (legacy_id,))
+            conn.execute(
+                "UPDATE api_keys SET scopes=%s::jsonb WHERE id=%s",
+                (json.dumps(["platform:manage", "agent:invoke"]), mixed.id),
+            )
+            conn.execute("UPDATE jobs SET owner_api_key_id=%s WHERE id=%s", (mixed.id, job.id))
+            conn.execute(
+                "UPDATE threads SET owner_user_id=%s WHERE id=%s", (legacy_id, job.job_thread_id)
+            )
+            conn.commit()
+        inventory()
+        report = capsys.readouterr().out
+        assert job.id in report and mixed.id in report and owned.id in report
+        assert raw not in report and other not in report
+    finally:
+        command.upgrade(config, "head")
+    with get_session_factory()() as session:
+        assert resolve_session(session, old) is None
+        assert resolve_session(session, valid).id == admin_id
+        assert (
+            session.scalar(
+                text("select owner_user_id from threads where id=:id"), {"id": job.job_thread_id}
+            )
+            == legacy_id
+        )
+        assert not session.scalar(
+            text("select has_table_privilege(current_user, 'platform_audit','DELETE')")
+        )
+    principal = get_api_key_user_from_token(raw)
+    assert principal.tenant_id is None and principal.scopes == ["platform:manage"]
+    assert get_agent_principal(mixed.id) is None
+    assert get_api_key_user_from_token(other) is None
+    migrated = asyncio.run(store.get_job(job.id))
+    assert migrated.requires_reassignment and not migrated.enabled and job_actor(migrated) is None
+    assert migrated.queue_revision > job.queue_revision
+    app = FastAPI()
+    app.include_router(router)
+    path = f"/api/tenant/jobs/{job.id}/reassign"
+    with TestClient(app) as client:
+        assert (
+            client.post(path, headers={"Authorization": "Bearer " + raw}, json={}).status_code
+            == 403
+        )
+        headers = {"Authorization": "Bearer " + valid}
+        assert client.post(path, headers=headers, json={}).status_code == 200
+        assert client.post(path, headers=headers, json={}).status_code == 409
+    recovered = asyncio.run(store.get_job(job.id))
+    assert recovered.owner_user_id == admin_id and recovered.owner_api_key_id is None
+    assert not recovered.requires_reassignment and not recovered.enabled

@@ -27,6 +27,8 @@ from wotbot.agent_api.downloads import ArtifactDownloadLinks
 from wotbot.agent_api.errors import AgentError
 from wotbot.agent_api.types import Operation, TaskQuery
 from wotbot.auth.actor import actor_for
+from wotbot.tenants.policy import current_policy, activate
+from wotbot.tenants.binding import bind_principal_tenant
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.cursors import decode_cursor, encode_cursor
 from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS, raw_tool_description
@@ -324,6 +326,8 @@ class MCPToolRuntime(MCPServerRuntime):
         # so it is paged by offset; the cursor is bound to the owner and profile
         # it was issued for.
         user = request_user()
+        bind_principal_tenant(user)
+        await activate()
         owner = user.api_key_id
         catalog = self._visible_tools(user)
         offset = 0
@@ -352,15 +356,20 @@ class MCPToolRuntime(MCPServerRuntime):
         return [
             tool
             for tool in self.tools.values()
-            if tool.name not in TOOL_SCOPES or tool_allowed(tool.name, actor)
+            if current_policy().permits_tool(tool.name)
+            and (tool.name not in TOOL_SCOPES or tool_allowed(tool.name, actor))
         ]
 
     async def _call_tool(self, ctx, params):
         user = request_user()
+        bind_principal_tenant(user)
+        await activate()
         name, arguments = params.name, params.arguments or {}
         tool = self.tools.get(name)
         if tool is None:
             return tool_error("Unknown tool for this MCP profile")
+        if not current_policy().permits_tool(name):
+            return tool_error("Feature disabled for this tenant")
         if name in TOOL_SCOPES and not tool_allowed(name, actor_for(user)):
             return tool_error("This API key lacks the scopes for this tool; no operation ran")
         if list(Draft202012Validator(tool.input_schema).iter_errors(arguments)):

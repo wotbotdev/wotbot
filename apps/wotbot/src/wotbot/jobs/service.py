@@ -7,6 +7,7 @@ from typing import Any
 
 from taskiq.exceptions import TaskiqResultTimeoutError
 
+from wotbot.tenants.policy import current_policy, job_features
 from wotbot.auth.actor import current_actor
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.settings import Settings
@@ -70,10 +71,14 @@ class JobService:
             logger.warning("Marked %d stale job run(s) failed on startup", stale_count)
         await self._resources.sync()
 
+    async def reconcile_tenant(self, tenant_id: str) -> None:
+        await self._resources.reconcile_tenant(tenant_id)
+
     async def stop(self) -> None:
         await broker.shutdown()
 
     async def create_job(self, request: CreateJobRequest) -> Job:
+        current_policy().require(*job_features(request))
         request = request.normalized_request(
             default_cron_timezone=self._settings.jobs_default_timezone
         )
@@ -145,6 +150,9 @@ class JobService:
 
     async def update_job(self, job_id: str, request: UpdateJobRequest) -> Job:
         previous = await self._visible_job(job_id)
+        current_policy().require(*job_features(request.definition or previous))
+        if request.enabled and previous.requires_reassignment:
+            raise ValueError("Reassign this job before enabling it")
         updated = previous
 
         metadata_fields: dict[str, Any] = {}
@@ -188,9 +196,12 @@ class JobService:
         return await self._resources.delete_job(job_id)
 
     async def run_job_now(self, job_id: str) -> dict[str, Any]:
-        await self._visible_job(job_id)
+        job = await self._visible_job(job_id)
+        current_policy().require(*job_features(job))
+        if job.requires_reassignment:
+            raise ValueError("Reassign this job before running it")
         try:
-            task = await self._enqueue_manual_run(job_id)
+            task = await self._enqueue_manual_run(job)
             task_result = await task.wait_result(
                 timeout=float(self._settings.job_task_timeout_seconds),
             )
@@ -217,6 +228,9 @@ class JobService:
         client_reply_id: str | None = None,
     ) -> dict[str, Any]:
         job = await self._visible_job(job_id)
+        current_policy().require(*job_features(job))
+        if job.requires_reassignment:
+            raise ValueError("Reassign this job before running it")
         client_reply_id = _normalize_client_reply_id(client_reply_id)
         if job.last_run_status != JobRunStatus.WAITING_FOR_INPUT:
             if client_reply_id:
@@ -231,12 +245,12 @@ class JobService:
         try:
             task = await run_job_task.kiq(
                 job_id=job_id,
-                trigger={
-                    "source": "user_reply",
-                    "message": message,
-                    "client_reply_id": client_reply_id,
-                    "previous_run_id": job.active_run_id or job.last_run_id,
-                },
+                trigger=job.queue_trigger(
+                    "user_reply",
+                    message=message,
+                    client_reply_id=client_reply_id,
+                    previous_run_id=job.active_run_id or job.last_run_id,
+                ),
             )
             task_result = await task.wait_result(
                 timeout=float(self._settings.job_task_timeout_seconds),
@@ -275,9 +289,12 @@ class JobService:
         return await self.reply_to_job(job.id, message)
 
     async def trigger_job_now(self, job_id: str) -> dict[str, Any]:
-        await self._visible_job(job_id)
+        job = await self._visible_job(job_id)
+        current_policy().require(*job_features(job))
+        if job.requires_reassignment:
+            raise ValueError("Reassign this job before running it")
         try:
-            task = await self._enqueue_manual_run(job_id)
+            task = await self._enqueue_manual_run(job)
         except Exception as exc:
             logger.error("Failed to enqueue job task %s: %s", job_id, exc)
             raise RuntimeError(str(exc)) from exc
@@ -288,10 +305,10 @@ class JobService:
             result["task_id"] = str(task_id)
         return result
 
-    async def _enqueue_manual_run(self, job_id: str) -> Any:
+    async def _enqueue_manual_run(self, job: Job) -> Any:
         return await run_job_task.kiq(
-            job_id=job_id,
-            trigger={"source": "manual"},
+            job_id=job.id,
+            trigger=job.queue_trigger("manual"),
         )
 
 

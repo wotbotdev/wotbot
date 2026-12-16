@@ -17,13 +17,12 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
-from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.models import Tenant  # noqa: F401  (FK target must be mapped)
 from wotbot.tenants.orm import TenantScoped
 
 
 class UserAccount(TenantScoped, Base):
-    """A person in exactly one tenant, with a role that sets their scopes.
+    """An account with either a tenant role or a platform role.
 
     An admin creates the account with an email address; the first login with
     a verified matching email binds the OIDC identity (issuer and subject).
@@ -32,19 +31,20 @@ class UserAccount(TenantScoped, Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint("role IN ('member', 'admin', 'platform_admin')", name="ck_users_role"),
+        CheckConstraint(
+            "(role='platform_admin') = (tenant_id IS NULL)", name="ck_users_membership"
+        ),
         UniqueConstraint("oidc_issuer", "oidc_subject", name="uq_users_oidc_identity"),
         # Target of tenant-consistent foreign keys (thing_shares).
         UniqueConstraint("tenant_id", "id", name="uq_users_tenant_id_id"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    # Overrides the mixin's column to add the foreign key: a tenant with users
-    # cannot be deleted.
-    tenant_id: Mapped[str] = mapped_column(
+    # Accounts always specify the tenant explicitly at the database boundary.
+    tenant_id: Mapped[str | None] = mapped_column(
         Text,
         ForeignKey("tenants.id", ondelete="RESTRICT", name="fk_users_tenant_id"),
-        nullable=False,
-        default=current_tenant_id,
+        nullable=True,
         index=True,
     )
     # Stored lowercased; one account per address across the whole platform.
@@ -108,7 +108,7 @@ class LoginAttempt(Base):
 @dataclass(frozen=True)
 class UserRecord:
     id: str
-    tenant_id: str
+    tenant_id: str | None
     email: str
     display_name: str
     role: str

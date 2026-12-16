@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.exc import DBAPIError
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.catalog.models import Thing
 from wotbot.catalog.store import create_thing
 from wotbot.core.config import get_settings
@@ -60,11 +61,7 @@ class TenantRowSecurityTestCase(unittest.TestCase):
         _close_cached_handles()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute(
-                "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
-                "search_index_chunks, thing_credentials, users CASCADE"
-            )
-            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+            reset_tenants(connection)
             connection.commit()
         self.sessions = get_session_factory()
         with self.sessions() as session:

@@ -44,7 +44,14 @@ def validate_tenant_id(tenant_id: str) -> str:
 
 def current_tenant_id() -> str:
     """Return the active tenant, or ``DEFAULT_TENANT_ID`` outside any scope."""
-    return _current_tenant_id.get() or DEFAULT_TENANT_ID
+    tenant = _current_tenant_id.get()
+    return DEFAULT_TENANT_ID if tenant is None else tenant
+
+
+def bind_platform() -> None:
+    """An empty RLS setting matches no tenant, including default."""
+    _current_tenant_id.set("")
+    _all_tenants.set(False)
 
 
 def all_tenants_active() -> bool:

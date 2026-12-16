@@ -177,6 +177,8 @@ async def reply_to_job(job_id: str, payload: ReplyJobRequest, request: Request):
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="job not found")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except JobNotWaitingForInput as exc:
         raise HTTPException(status_code=409, detail="job is not waiting for input") from exc
     except Exception as exc:
@@ -243,6 +245,8 @@ async def run_job(job_id: str, request: Request):
     service = request.app.state.service
     try:
         result = await service.trigger_job_now(job_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except KeyError:
         raise HTTPException(status_code=404, detail="job not found")
     except Exception as exc:

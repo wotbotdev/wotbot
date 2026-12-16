@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wotbot.api_keys.models import ApiKey, ApiKeyRecord, ApiKeyRow
-from wotbot.core.scopes import API_KEY_SCOPES, VALID_SCOPES
+from wotbot.core.scopes import VALID_SCOPES
 from wotbot.core.time import utc_now
 from wotbot.tenants.context import DEFAULT_TENANT_ID, current_tenant_id
 
@@ -66,10 +66,16 @@ def create_api_key(
     name: str,
     scopes: list[str],
     expires_at: datetime | None = None,
-    tenant_id: str = DEFAULT_TENANT_ID,
+    tenant_id: str | None = DEFAULT_TENANT_ID,
+    commit: bool = True,
     owner_user_id: str | None = None,
 ) -> tuple[ApiKeyRecord, str]:
     _validate_scopes(scopes)
+    if "platform:manage" in scopes:
+        if scopes != ["platform:manage"] or tenant_id is not None:
+            raise ValueError("Platform keys must have no tenant or execution scopes")
+    elif tenant_id is None:
+        raise ValueError("A tenant key requires a tenant")
 
     raw_key = generate_api_key()
     now = utc_now()
@@ -87,15 +93,18 @@ def create_api_key(
         expires_at=expires_at,
     )
     session.add(row)
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return _to_record(_row_from_model(row)), raw_key
 
 
 def list_api_keys(session: Session, user_id: str) -> list[ApiKeyRecord]:
     """Active keys of ``user_id`` in the active tenant.
 
-    User IDs are not tenant-scoped yet (a platform admin's keys for every
-    tenant share its user ID), so the tenant has to be matched explicitly.
+    The same external user ID can have keys in more than one
+    tenant, so the tenant has to be matched explicitly.
     """
     rows = session.scalars(
         select(ApiKey)
@@ -149,12 +158,12 @@ def ensure_init_admin_key(
     raw_token: str,
     user_id: str,
 ) -> bool:
-    """Create or refresh the all-scopes API key for *raw_token*.
+    """Create or refresh the platform management key for *raw_token*.
 
     Returns True if a new row was inserted, False if it was already present.
     """
     key_hash = hash_api_key(raw_token)
-    scopes = list(API_KEY_SCOPES)
+    scopes = ["platform:manage"]
     now = utc_now()
     row = session.scalar(select(ApiKey).where(ApiKey.key_hash == key_hash))
     if row is None:
@@ -164,6 +173,7 @@ def ensure_init_admin_key(
                 key_prefix=raw_token[:12],
                 key_hash=key_hash,
                 name="Init Admin Token",
+                tenant_id=None,
                 scopes=scopes,
                 user_id=user_id,
                 created_at=now,
@@ -173,6 +183,8 @@ def ensure_init_admin_key(
         session.commit()
         return True
 
+    row.tenant_id = None
+    row.owner_user_id = None
     row.name = "Init Admin Token"
     row.scopes = scopes
     row.user_id = user_id

@@ -94,11 +94,8 @@ def create_media_router(
 
     async def _authorize(request: Request) -> None:
         caller = await authorize(request)
-        if caller is None:
-            return
         thread_id = _body_string(await _read_optional_json(request), "threadId", "thread_id")
-        # A voice session runs the agent on this thread, in the thread's tenant,
-        # so a signed-in user needs an existing thread of their own.
+        # Dispatch must follow the same tenant boundary as text chat.
         await ensure_thread_access(caller, thread_id)
 
     @router.post("/livekit/token")

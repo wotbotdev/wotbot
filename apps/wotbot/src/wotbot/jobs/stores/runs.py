@@ -40,6 +40,10 @@ from wotbot.jobs.stores.run_state import (
 )
 
 
+class StaleJobRevision(Exception):
+    """The tenant policy invalidated this queued task before admission."""
+
+
 class JobRunStore(_JobStoreBase):
     """Persists job run state transitions with row-level locking."""
 
@@ -88,6 +92,7 @@ class JobRunStore(_JobStoreBase):
         source: JobRunSource,
         trigger_payload: dict,
         now: datetime,
+        expected_revision: int | None = None,
     ) -> JobRun | None:
         return await asyncio.to_thread(
             self._try_start_job_run_sync,
@@ -95,6 +100,7 @@ class JobRunStore(_JobStoreBase):
             source,
             trigger_payload,
             now,
+            expected_revision,
         )
 
     def _try_start_job_run_sync(
@@ -103,9 +109,10 @@ class JobRunStore(_JobStoreBase):
         source: JobRunSource,
         trigger_payload: dict,
         now: datetime,
+        expected_revision: int | None = None,
     ) -> JobRun | None:
         with self._session_factory() as session:
-            row = _locked_job_row(session, job_id)
+            row = _locked_job_row(session, job_id, expected_revision)
 
             if source != JobRunSource.MANUAL and not row.enabled:
                 run = _create_skipped_run(
@@ -178,6 +185,7 @@ class JobRunStore(_JobStoreBase):
         client_reply_id: str | None,
         previous_run_id: str | None,
         now: datetime,
+        expected_revision: int | None = None,
     ) -> JobRun:
         return await asyncio.to_thread(
             self._start_reply_job_run_sync,
@@ -186,6 +194,7 @@ class JobRunStore(_JobStoreBase):
             client_reply_id,
             previous_run_id,
             now,
+            expected_revision,
         )
 
     def _start_reply_job_run_sync(
@@ -195,10 +204,11 @@ class JobRunStore(_JobStoreBase):
         client_reply_id: str | None,
         previous_run_id: str | None,
         now: datetime,
+        expected_revision: int | None = None,
     ) -> JobRun:
         client_reply_id = _normalize_client_reply_id(client_reply_id)
         with self._session_factory() as session:
-            row = _locked_job_row(session, job_id)
+            row = _locked_job_row(session, job_id, expected_revision)
             run_id = _active_or_last_run_id(row, missing_key=job_id)
             run_row = _required_run_row(session, run_id)
 
@@ -423,11 +433,15 @@ def _create_skipped_run(
     return run
 
 
-def _locked_job_row(session: Session, job_id: str) -> JobRecord:
+def _locked_job_row(
+    session: Session, job_id: str, expected_revision: int | None = None
+) -> JobRecord:
     statement = select(JobRecord).where(JobRecord.id == job_id).with_for_update()
     row = session.scalars(statement).one_or_none()
     if row is None:
         raise KeyError(job_id)
+    if expected_revision is not None and row.queue_revision != expected_revision:
+        raise StaleJobRevision(job_id)
     return row
 
 

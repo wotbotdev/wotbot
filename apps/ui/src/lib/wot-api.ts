@@ -1,33 +1,31 @@
 import { browserAuthorization } from '@/lib/backend-auth';
 import { backendUnavailableResponse, getWotApiUrl } from '@/lib/backend-env';
 import { tenantHeaders } from '@/lib/tenant';
-import type { BackendCallOptions } from '@/lib/wotbot-backend';
+import { TENANT_HEADER } from '@/lib/tenant-selection';
 
 export async function wotFetch(
   path: string,
   init: RequestInit = {},
-  { asServer = false }: BackendCallOptions = {},
 ): Promise<Response> {
   const base = getWotApiUrl();
-  const serverToken =
-    process.env.WOT_REGISTRY_TOKEN || process.env.INIT_ADMIN_TOKEN || '';
-  const authorization = asServer
-    ? serverToken
-      ? `Bearer ${serverToken}`
-      : null
-    : await browserAuthorization(serverToken);
+  const headers = new Headers(init.headers);
+  const selected = headers.has(TENANT_HEADER)
+    ? null
+    : (await tenantHeaders())[TENANT_HEADER];
+  headers.delete(TENANT_HEADER);
+  if (selected) {
+    headers.set(TENANT_HEADER, selected);
+    headers.set('X-WoTBot-Development', 'workspace');
+  }
+  const authorization = await browserAuthorization(
+    selected
+      ? process.env.INTERNAL_API_KEY || ''
+      : process.env.INIT_ADMIN_TOKEN || process.env.WOT_REGISTRY_TOKEN || '',
+  );
+  if (authorization) headers.set('Authorization', authorization);
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   try {
-    return await fetch(`${base}${path}`, {
-      ...init,
-      headers: {
-        Accept: 'application/json',
-        ...(authorization ? { Authorization: authorization } : {}),
-        ...(asServer ? {} : await tenantHeaders()),
-        ...(init.headers instanceof Headers
-          ? Object.fromEntries(init.headers.entries())
-          : (init.headers ?? {})),
-      },
-    });
+    return await fetch(`${base}${path}`, { ...init, headers });
   } catch (error) {
     return backendUnavailableResponse('WoT API', base, error);
   }

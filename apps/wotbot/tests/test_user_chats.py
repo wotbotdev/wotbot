@@ -14,6 +14,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, MessagesState, StateGraph
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.auth.actor import OPERATOR, Actor, current_actor
 from wotbot.auth.dependencies import ui_caller
 from wotbot.core.config import get_settings
@@ -59,8 +60,7 @@ class UserChatsTestCase(unittest.TestCase):
         _close_cached_handles()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute("TRUNCATE api_keys, users, threads CASCADE")
-            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+            reset_tenants(connection)
             connection.commit()
         self.sessions = get_session_factory()
         with self.sessions() as session:
@@ -134,6 +134,32 @@ class UserChatsTestCase(unittest.TestCase):
         # The UI server acting without sign-in still sees every chat of a tenant.
         self.assertEqual(self._thread_ids({"X-WoTBot-Tenant": "alpha"}), [thread_id])
 
+    def test_no_login_switching_tenant_invalidates_every_old_thread_route(self):
+        alpha = {"X-WoTBot-Tenant": "alpha"}
+        beta = {"X-WoTBot-Tenant": "beta"}
+        tid = self.client.post("/threads", headers=alpha, json={}).json()["id"]
+        for method, path, body in (
+            ("GET", f"/threads/{tid}", None),
+            ("GET", f"/threads/{tid}/state", None),
+            ("PATCH", f"/threads/{tid}", {"title": "Other tenant"}),
+            ("POST", f"/threads/{tid}/runs/stream", {}),
+            ("POST", f"/threads/{tid}/runs/fork", {"message_id": "old"}),
+            ("POST", f"/threads/{tid}/runs/cancel", None),
+            ("POST", "/threads", {"id": tid}),
+            ("POST", "/media/livekit/token", {"threadId": tid}),
+            ("POST", "/media/livekit/dispatch", {"threadId": tid}),
+            ("DELETE", f"/threads/{tid}", None),
+        ):
+            with self.subTest(method=method, path=path):
+                response = self.client.request(method, path, headers=beta, json=body)
+                self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(self._thread_ids(alpha), [tid])
+        self.assertEqual(self._thread_ids(beta), [])
+        from wotbot.threads.store import ThreadOwnershipError, ThreadStore
+
+        with tenant_scope("beta"), self.assertRaises(ThreadOwnershipError):
+            ThreadStore().create(thread_id=tid)
+
     def test_the_agent_acts_with_the_rights_of_the_signed_in_user(self) -> None:
         seen: list[Actor | None] = []
 
@@ -173,13 +199,10 @@ class UserChatsTestCase(unittest.TestCase):
     def test_chats_stay_in_their_tenant(self) -> None:
         root = self._signed_in("default", "root@example.org", "platform_admin")
         in_beta = {**root, "X-WoTBot-Tenant": "beta"}
-        thread_id = self.client.post("/threads", headers=in_beta, json={}).json()["id"]
-
-        self.assertEqual(self._thread_ids(in_beta), [thread_id])
-        self.assertEqual(self._thread_ids(root), [])
-        self.assertEqual(
-            self.client.get(f"/threads/{thread_id}/state", headers=root).status_code, 404
-        )
+        for headers in (root, in_beta):
+            self.assertEqual(
+                self.client.post("/threads", headers=headers, json={}).status_code, 403
+            )
 
         member = self._signed_in("alpha", "mia@example.org")
         picked = self.client.get("/threads", headers={**member, "X-WoTBot-Tenant": "beta"})

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Text, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -13,7 +13,14 @@ from wotbot.users.models import UserAccount  # noqa: F401  (FK target must be ma
 
 class ApiKey(Base):
     __tablename__ = "api_keys"
-    __table_args__ = (Index("ix_api_keys_key_hash", "key_hash"),)
+    __table_args__ = (
+        Index("ix_api_keys_key_hash", "key_hash"),
+        CheckConstraint(
+            """(tenant_id IS NULL AND scopes='["platform:manage"]'::jsonb)
+        OR (tenant_id IS NOT NULL AND NOT (scopes @> '["platform:manage"]'::jsonb))""",
+            name="ck_api_keys_context",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     key_prefix: Mapped[str] = mapped_column(Text, nullable=False)
@@ -26,14 +33,11 @@ class ApiKey(Base):
         server_default=text("'[]'::jsonb"),
     )
     user_id: Mapped[str] = mapped_column(Text, nullable=False)
-    # Every request made with this key runs in this tenant. Deliberately not
-    # TenantScoped: keys are looked up before any tenant is known.
-    tenant_id: Mapped[str] = mapped_column(
+    # Platform keys have no tenant. Lookup precedes tenant binding.
+    tenant_id: Mapped[str | None] = mapped_column(
         Text,
         ForeignKey("tenants.id", ondelete="RESTRICT", name="fk_api_keys_tenant_id"),
-        nullable=False,
-        default=DEFAULT_TENANT_ID,
-        server_default=DEFAULT_TENANT_ID,
+        nullable=True,
         index=True,
     )
     # The user who created the key, directly or through another of their keys.
@@ -76,7 +80,7 @@ class ApiKeyRecord:
     expires_at: datetime | None = None
     last_used_at: datetime | None = None
     is_active: bool = True
-    tenant_id: str = DEFAULT_TENANT_ID
+    tenant_id: str | None = DEFAULT_TENANT_ID
 
 
 @dataclass(frozen=True)
@@ -92,5 +96,5 @@ class ApiKeyRow:
     expires_at: datetime | None = None
     last_used_at: datetime | None = None
     is_active: bool = True
-    tenant_id: str = DEFAULT_TENANT_ID
+    tenant_id: str | None = DEFAULT_TENANT_ID
     owner_user_id: str | None = None

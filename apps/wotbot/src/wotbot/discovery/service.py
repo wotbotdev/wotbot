@@ -224,8 +224,8 @@ class DiscoveryService:
         """Onboard one known resource of a registered source, without a search.
 
         For automation that already knows the resource (for example a dataspace
-        catalog entry chosen during use-case configuration). Idempotent: an
-        already onboarded resource returns its existing Thing with created=False.
+        catalog entry selected during tenant setup). If the resource is already
+        onboarded, return its existing Thing with created=False.
         Raises instead of returning status payloads, like the refresh flow.
         """
         external_id = external_id.strip()
@@ -713,6 +713,12 @@ class DiscoveryService:
             or not thing.origin_source_id
         ):
             raise ValueError("Provider-backed action requires a discovered Thing")
+        from wotbot.tenants.context import all_tenants_active
+        from wotbot.tenants.policy import load_policy
+
+        if all_tenants_active():
+            # A trusted runtime resolves the owning tenant from the target.
+            (await asyncio.to_thread(load_policy, thing.tenant_id)).require("thing_operations")
         target = _provider_action_target(
             thing.document,
             thing_id=thing.id,

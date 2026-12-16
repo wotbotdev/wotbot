@@ -10,13 +10,25 @@ import {
 } from 'react';
 import { usePathname } from 'next/navigation';
 
+import { sessionRedirect } from '@/lib/tenant-selection';
 import { signInHref, UNAUTHORIZED_EVENT } from '@/lib/sign-in';
 
+export type TenantFeature =
+  | 'external_discovery'
+  | 'thing_operations'
+  | 'code_execution'
+  | 'automation'
+  | 'virtual_things'
+  | 'panels';
+
 export interface CurrentUser {
+  features?: Partial<Record<TenantFeature, boolean>>;
   user_id: string;
   email: string | null;
   preferred_username: string | null;
   scopes: string[];
+  context: 'platform' | 'tenant';
+  tenant_title: string | null;
   tenant_id: string | null;
   auth_type: string;
   role: string | null;
@@ -33,12 +45,14 @@ interface SessionContextValue extends Session {
    * Whether the user may do what `scope` grants. Optimistic while the user is
    * unknown: the backend decides either way, the UI only hides what it can.
    */
+  enabled: (feature: TenantFeature) => boolean;
   can: (scope: string) => boolean;
 }
 
 const SessionContext = createContext<SessionContextValue>({
   login: null,
   user: null,
+  enabled: () => true,
   can: () => true,
 });
 
@@ -93,7 +107,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         setSession({ login: 'oidc', user: null });
         return;
       }
-      // Unreachable backend: keep what is known, or let the app load.
+      // Preserve an established session on a transient connection failure.
       setSession((prev) => next ?? prev ?? { login: null, user: null });
     });
   }, []);
@@ -104,9 +118,15 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const onVisible = () => {
       if (document.visibilityState === 'visible') refresh();
     };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') refresh();
+    }, 30000);
+    window.addEventListener('tenant-settings-changed', refresh);
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('tenant-settings-changed', refresh);
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -114,22 +134,39 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const scopes = session?.user?.scopes;
   const can = useCallback(
-    (scope: string) => (scopes ? scopes.includes(scope) : true),
+    (scope: string) =>
+      scopes ? scopes.includes(scope) : scope !== 'platform:manage',
     [scopes],
   );
 
-  // Until the first answer, render nothing: with sign-in on, pages would
-  // otherwise fire requests that can only fail.
-  if (session === null && !publicPage) {
-    return null;
+  const user = session?.user;
+  const redirect = sessionRedirect(pathname, user?.context);
+  useEffect(() => {
+    if (redirect) window.location.replace(redirect);
+  }, [redirect]);
+
+  if (!publicPage) {
+    if (!session || redirect) return null;
+    if (!user || !['tenant', 'platform'].includes(user.context)) {
+      return (
+        <main className="mx-auto max-w-lg p-8">
+          <p role="alert">Your session is unavailable.</p>
+          <button className="mt-4 underline" onClick={refresh}>
+            Try again
+          </button>
+        </main>
+      );
+    }
   }
 
   return (
     <SessionContext.Provider
+      key={JSON.stringify([user?.user_id, user?.tenant_id, session?.login])}
       value={{
         login: session?.login ?? null,
         user: session?.user ?? null,
         can,
+        enabled: (feature) => session?.user?.features?.[feature] !== false,
       }}
     >
       {children}

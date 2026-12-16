@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text, update
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.api_keys.models import ApiKey
 from wotbot.api_keys.router import router as api_keys_router
 from wotbot.auth.router import router as me_router
@@ -67,11 +68,7 @@ class UsersTestCase(unittest.TestCase):
         _close_cached_handles()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute(
-                "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
-                "search_index_chunks, thing_credentials, users CASCADE"
-            )
-            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+            reset_tenants(connection)
             connection.commit()
         self.sessions = get_session_factory()
         with self.sessions() as session:
@@ -138,12 +135,117 @@ class UsersTestCase(unittest.TestCase):
         get_settings.cache_clear()
         return patch.dict(os.environ, {"PLATFORM_ADMIN_EMAILS": emails})
 
-    def test_platform_admins_may_act_in_any_tenant(self) -> None:
+    def test_platform_admins_manage_administrators_without_workspace_access(self):
         with self._platform_admins("root@example.org"):
-            get_settings.cache_clear()
             admin = self._login(self._user("default", "root@example.org", "platform_admin"))
+            me = self.client.get("/api/me", headers=admin).json()
             self.assertEqual(
-                self._thing_ids({**admin, "X-WoTBot-Tenant": "beta"}), ["urn:test:beta-lamp"]
+                (me["context"], me["tenant_id"], me["scopes"]),
+                ("platform", None, ["platform:manage"]),
+            )
+            for path in ("/api/users", "/api/things", "/api/tenant", "/api/keys"):
+                for headers in (admin, {**admin, "X-WoTBot-Tenant": "beta"}):
+                    self.assertEqual(self.client.get(path, headers=headers).status_code, 403)
+            created = self.client.post(
+                "/api/tenants",
+                headers=admin,
+                json={"id": "gamma", "title": "Gamma", "administrator": {"email": "g@example.org"}},
+            )
+            self.assertEqual(created.status_code, 201, created.text)
+            path = "/api/tenants/gamma/admins"
+            member = self._user("gamma", "mia@example.org")
+            items = self.client.get(path, headers=admin).json()["items"]
+            self.assertEqual([u["email"] for u in items], ["g@example.org"])
+            first = items[0]["id"]
+            tenant_admin = self._login(first)
+            self.assertEqual(self.client.get(path, headers=tenant_admin).status_code, 403)
+            self.assertEqual(
+                self.client.delete(path + "/" + member, headers=admin).status_code, 404
+            )
+            self.assertEqual(
+                self.client.delete("/api/tenants/beta/admins/" + first, headers=admin).status_code,
+                404,
+            )
+            self.assertEqual(
+                self.client.patch(
+                    path + "/" + first, headers=admin, json={"is_active": False}
+                ).status_code,
+                200,
+            )
+            self.assertEqual(self.client.get("/api/me", headers=tenant_admin).status_code, 401)
+            self.assertEqual(self.client.delete(path + "/" + first, headers=admin).status_code, 204)
+            entries = self.client.get(
+                "/api/platform/audit-logs?tenant_id=gamma", headers=admin
+            ).json()["items"]
+            self.assertTrue(
+                {
+                    "tenant.create",
+                    "admin.create",
+                    "admin.deactivate",
+                    "admin.delete",
+                    "platform.access",
+                }
+                <= {r["action"] for r in entries}
+            )
+        get_settings.cache_clear()
+
+    def test_development_selection_needs_a_distinct_internal_credential_and_no_login(self):
+        from types import SimpleNamespace
+        from wotbot.api_keys.store import create_api_key
+
+        settings = SimpleNamespace(internal_api_key="internal-only", sign_in_enabled=False)
+        self.client.app.state.settings = settings
+        with self.sessions() as session:
+            _, root = create_api_key(
+                session, "root", "platform", ["platform:manage"], tenant_id=None
+            )
+        headers = {"Authorization": "Bearer internal-only"}
+        workspace = {**headers, "X-WoTBot-Development": "workspace", "X-WoTBot-Tenant": "alpha"}
+        body = {"tenant_id": "alpha"}
+        self.assertEqual(self.client.post("/api/development/enter", json=body).status_code, 401)
+        self.assertEqual(
+            self.client.post("/api/development/enter", headers=headers, json=body).status_code, 200
+        )
+        me = self.client.get("/api/me", headers=workspace).json()
+        self.assertEqual(
+            (me["context"], me["tenant_id"], me["tenant_title"]), ("tenant", "alpha", "Alpha")
+        )
+        self.assertNotIn("platform:manage", me["scopes"])
+        self.assertEqual(self.client.get("/api/tenants", headers=workspace).status_code, 403)
+        self.assertEqual(
+            self.client.get(
+                "/api/things", headers={**workspace, "Authorization": "Bearer " + root}
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post("/api/development/leave", headers=headers, json=body).status_code, 200
+        )
+        settings.sign_in_enabled = True
+        self.assertEqual(self.client.get("/api/me", headers=workspace).status_code, 403)
+        self.assertEqual(
+            self.client.post("/api/development/enter", headers=headers, json=body).status_code, 403
+        )
+
+    def test_reserving_a_platform_address_rolls_back_tenant_creation(self):
+        with self._platform_admins("root@example.org"):
+            admin = self._login(self._user("default", "root@example.org", "platform_admin"))
+            result = self.client.post(
+                "/api/tenants",
+                headers=admin,
+                json={
+                    "id": "gamma",
+                    "title": "Gamma",
+                    "administrator": {"email": "root@example.org"},
+                },
+            )
+            self.assertEqual(result.status_code, 409)
+            self.assertEqual(self.client.get("/api/tenants/gamma", headers=admin).status_code, 404)
+            self.assertEqual(
+                self.client.get("/api/platform/audit-logs?tenant_id=gamma", headers=admin).json()[
+                    "items"
+                ],
+                [],
             )
         get_settings.cache_clear()
 
@@ -152,9 +254,7 @@ class UsersTestCase(unittest.TestCase):
         with self._platform_admins("root@example.org"):
             get_settings.cache_clear()
             root = self._login(self._user("default", "root@example.org", "platform_admin"))
-            created = self.client.post(
-                "/api/keys", headers=root, json={"name": "ops", "scopes": ["platform:manage"]}
-            )
+            created = self.client.post("/api/platform/keys", headers=root, json={"name": "ops"})
             self.assertEqual(created.status_code, 201, created.text)
             key = {"Authorization": f"Bearer {created.json()['raw_key']}"}
             self.assertIn(
@@ -163,13 +263,12 @@ class UsersTestCase(unittest.TestCase):
         with self._platform_admins(""):
             get_settings.cache_clear()
             for caller in (root, key):
-                me = self.client.get("/api/me", headers=caller).json()
-                self.assertNotIn("platform:manage", me["scopes"])
+                self.assertEqual(self.client.get("/api/me", headers=caller).status_code, 401)
             self.assertEqual(
                 self.client.get(
                     "/api/things", headers={**root, "X-WoTBot-Tenant": "beta"}
                 ).status_code,
-                403,
+                401,
             )
         get_settings.cache_clear()
 
@@ -255,10 +354,10 @@ class UsersTestCase(unittest.TestCase):
             self.client.patch(
                 f"/api/users/{platform_admin}", headers=admin, json={"is_active": False}
             ).status_code,
-            403,
+            404,
         )
         self.assertEqual(
-            self.client.delete(f"/api/users/{platform_admin}", headers=admin).status_code, 403
+            self.client.delete(f"/api/users/{platform_admin}", headers=admin).status_code, 404
         )
 
     def test_deactivating_or_deleting_a_user_ends_their_sessions(self) -> None:

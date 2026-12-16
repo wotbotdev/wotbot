@@ -168,10 +168,18 @@ class JobDefinitionStore(_JobStoreBase):
             )
             .order_by(JobRecord.created_at.asc())
         )
+        from wotbot.tenants.models import Tenant
+        from wotbot.tenants.policy import from_row, job_features
+
         # The scheduler serves every tenant.
         with all_tenants_scope(), self._session_factory() as session:
-            rows = session.scalars(statement).all()
-            return [_to_job(row) for row in rows]
+            policies = {t.id: from_row(t) for t in session.scalars(select(Tenant))}
+            enabled = []
+            for row in session.scalars(statement):
+                policy = policies.get(row.tenant_id)
+                if policy and policy.allows(*job_features(row)):
+                    enabled.append(_to_job(row))
+            return enabled
 
     async def disable_job(self, job_id: str) -> None:
         await asyncio.to_thread(self._disable_job_sync, job_id)

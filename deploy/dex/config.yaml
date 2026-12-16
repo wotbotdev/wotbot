@@ -6,8 +6,8 @@
 #
 # Users (all with the password "password"):
 #   admin@example.org  platform admin (listed in PLATFORM_ADMIN_EMAILS)
-#   ada@example.org    invite as tenant admin in Settings > Users
-#   mia@example.org    invite as member
+#   ada@example.org    invite in Platform administration > Tenants > Administrators
+#   mia@example.org    invite as member in Settings > Users as Ada
 issuer: http://localhost:5556/dex
 
 storage:

@@ -1,4 +1,4 @@
-"""Use-case guidance for the agent, configured per tenant.
+"""Tenant guidance for the agent.
 
 The guidance is read from the tenant registry and cached briefly, because
 it is needed for every model call while changes are rare. The API process
@@ -43,7 +43,7 @@ def tenant_guidance() -> str:
     guidance = guidance.strip()
     if not guidance:
         return ""
-    heading = f"## Use-case guidance: {title}" if title else "## Use-case guidance"
+    heading = f"## Tenant guidance: {title}" if title else "## Tenant guidance"
     return f"{heading}\n{guidance}"
 
 

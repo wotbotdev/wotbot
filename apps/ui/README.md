@@ -34,13 +34,19 @@ The browser talks to the Next.js app. The Next.js app forwards internal requests
 When `wotbot` has sign-in configured (`OIDC_ISSUER`; see the [wotbot README](../wotbot/README.md#sign-in)), the UI acts for each person instead of for everyone:
 
 - `/api/auth/login` starts a sign-in at the provider and `/api/auth/callback` finishes it, keeping the session in the HttpOnly cookie `wotbot-session`. The callback only accepts the sign-in this browser started (its `state` is in a short-lived cookie). `/api/auth/logout` ends the session. `/login` explains failed sign-ins and is where the provider's logout returns.
-- The server-side helpers (`fetchWotbot`, `wotFetch`, `jobRunnerFetch`) forward the browser's session as its bearer token, so the backend applies the user's role, tenant and chat ownership. Without a session they send no credential. The UI's own credentials (`INTERNAL_API_KEY`, `INIT_ADMIN_TOKEN`) only start and finish sign-ins, and render a panel on its own panel host (which never carries the app's cookie). The UI is not on the code executor's network: generated files come through wotbot (`/api/artifacts/{id}`), and deleting a chat lets wotbot remove its code session. When the UI cannot learn whether sign-in is on, it behaves as if it were.
+- The server-side helpers (`fetchWotbot`, `wotFetch`, `jobRunnerFetch`) forward the browser's session as its bearer token, so the backend applies the user's role, tenant and chat ownership. Without a session they send no credential. The UI uses `INTERNAL_API_KEY` for the sign-in handshake and isolated panel hosts. The UI is not on the code executor's network: generated files come through wotbot (`/api/artifacts/{id}`), and deleting a chat lets wotbot remove its code session. When the UI cannot learn whether sign-in is on, it behaves as if it were.
 - `SessionProvider` asks `/api/me` on load, when a request comes back 401 and when the tab becomes visible again, and sends the browser to sign in. The sidebar and settings hide what the user's scopes do not allow; the backend enforces it either way.
 - Members see only the Things shared with them. Each Thing says what the user may do with it (`access`), so the Thing pages offer **Share**, editing, removal, credentials and virtual-Thing bindings only to those who manage it, and running actions only to those who may use it. Members run virtual Things through the WoT runtime routes, which check the share.
 - `proxy.ts` refuses state-changing `/api` requests that the browser marks as coming from another origin (`Sec-Fetch-Site`), including panel hosts, which share the app's site so `SameSite` cookies do not keep them out.
 - Embedding the chat in another site does not work with sign-in on: browsers do not send the app's cookie to a cross-site frame.
 
-Without sign-in nothing changes: the UI acts for everyone with its own credentials.
+Signed-in platform admins land at `/platform`. The platform uses the same sidebar and header as tenant workspaces. Only the platform navigation loads for platform accounts. Chat history, job notifications and other workspace requests stay disabled.
+
+Use **New tenant** to open the creation page. **Manage** opens the tenant editor with **Settings** and **Administrators** tabs. Switching tabs keeps unsaved settings on the page. The **Administrators** link on a tenant row opens that tab directly. The row’s **More actions** menu contains suspension, reactivation and deletion.
+
+Tenant users land in their workspace. The backend returns the current context and optional tenant ID through `/api/me`.
+
+Without sign-in the UI starts at `/platform` using `INIT_ADMIN_TOKEN`. **Enter workspace** records an explicit choice in a session-only HttpOnly cookie. The UI server uses the distinct `INTERNAL_API_KEY` for workspace requests. **Return to platform** clears the choice. If the tenant is suspended or deleted, the next session check clears it as well. A signed-in session ignores development selections.
 
 ## Development
 

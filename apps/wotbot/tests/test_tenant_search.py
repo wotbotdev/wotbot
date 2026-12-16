@@ -11,6 +11,7 @@ import pytest
 from langchain_core.embeddings import Embeddings
 from sqlalchemy import select
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.catalog.store import create_thing
 from wotbot.core.config import get_settings
 from wotbot.core.database import (
@@ -77,13 +78,14 @@ class TenantSearchTestCase(unittest.TestCase):
         _close_cached_handles()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute(
-                "TRUNCATE api_keys, things, discovery_source_credentials, discovery_sources, "
-                "search_index_chunks, thing_credentials, users CASCADE"
-            )
-            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+            reset_tenants(connection)
             connection.commit()
         self.sessions = get_session_factory()
+        from wotbot.tenants.store import create_tenant
+
+        with self.sessions() as session, session.begin():
+            for tenant_id in ("alpha", "beta"):
+                create_tenant(session, tenant_id=tenant_id, title=tenant_id)
         self.dimensions = get_settings().SEARCH_VECTOR_DIMENSIONS
         self.store = SearchVectorStore(
             embeddings=_HashEmbeddings(self.dimensions),

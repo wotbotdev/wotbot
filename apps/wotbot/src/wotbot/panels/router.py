@@ -1,4 +1,3 @@
-from contextlib import nullcontext
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
@@ -126,18 +125,41 @@ def restore_panel_version(
     return PanelService(session).restore_version(panel_id, version_id)
 
 
+@router.get("/internal/panels/{panel_id}/render", response_class=HTMLResponse)
+def render_panel_host(panel_id: str, request: Request, session: SessionDep):
+    """Only the isolated panel host may render by ID without a browser session."""
+    from sqlalchemy import select
+    from wotbot.auth.actor import actor_scope, OPERATOR
+    from wotbot.core.api_dependencies import require_internal_credential
+    from wotbot.panels.models import Panel
+    from wotbot.tenants.models import Tenant
+    from wotbot.tenants.context import tenant_scope
+
+    require_internal_credential(request)
+    with all_tenants_scope():
+        tenant_id = session.scalar(
+            select(Panel.tenant_id)
+            .join(Tenant, Tenant.id == Panel.tenant_id)
+            .where(
+                Panel.id == panel_id,
+                Tenant.status == "active",
+                Tenant.features["panels"].as_boolean().is_not(False),
+            )
+        )
+    if not tenant_id:
+        raise HTTPException(404, "Panel not found")
+    with tenant_scope(tenant_id), actor_scope(OPERATOR):
+        html, title, contents = PanelService(session).get_render_payload(panel_id)
+    return HTMLResponse(content=wrap_panel_document(html, title, data=contents))
+
+
 @router.get("/panels/{panel_id}/render", response_class=HTMLResponse)
 def render_panel(
     panel_id: str,
     session: SessionDep,
     user: User = Depends(require_scopes(["things:read"])),
 ) -> HTMLResponse:
-    # Panel hosts render a panel by its ID alone (a random, unguessable value)
-    # and never carry the app's tenant cookie. The UI server renders them with
-    # its platform credential, so for platform keys the panel may be in any tenant.
-    everywhere = "platform:manage" in (user.scopes or [])
-    with all_tenants_scope() if everywhere else nullcontext():
-        html, title, contents = PanelService(session).get_render_payload(panel_id)
+    html, title, contents = PanelService(session).get_render_payload(panel_id)
     return HTMLResponse(content=wrap_panel_document(html, title, data=contents))
 
 
@@ -173,7 +195,8 @@ async def edit_panel(
     service = PanelService(session)
     panel = service.get_panel(panel_id, include_html=True)
 
-    graph = getattr(request.app.state, "graph", None)
+    factory = getattr(request.app.state, "graph_for_profile", None)
+    graph = factory() if factory else getattr(request.app.state, "graph", None)
     if graph is None:
         raise HTTPException(status_code=503, detail="Agent is not ready")
     checkpointer = getattr(request.app.state, "checkpointer", None)

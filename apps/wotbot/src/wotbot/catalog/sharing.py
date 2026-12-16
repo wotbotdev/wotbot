@@ -1,7 +1,7 @@
 """Who may see and use each Thing of a tenant.
 
 Whoever manages Things (``THING_MANAGER_SCOPES``: may change or delete them or
-their credentials, or run the platform) sees and operates every Thing of the
+their credentials) sees and operates every Thing of the
 tenant. Everyone else sees a Thing only once an
 admin shares it with them or with the whole tenant, at one of two levels:
 

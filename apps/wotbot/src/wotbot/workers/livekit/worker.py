@@ -30,6 +30,7 @@ from wotbot.workers.livekit.capture import livekit_camera_capture
 from wotbot.workers.livekit.graph import VoiceSafeGraphStream, compile_graph
 from wotbot.workers.livekit.speech import make_stt, make_tts
 from wotbot.tenants.context import DEFAULT_TENANT_ID, tenant_scope
+from wotbot.threads.models import ThreadKind
 from wotbot.threads.store import get_thread_access
 
 logger = logging.getLogger(__name__)
@@ -264,16 +265,18 @@ def _thread_binding(thread_id: str, *, sign_in_enabled: bool = False) -> tuple[s
     That is the thread's owner, with their current role; None if the owner has
     been deactivated or deleted. Threads without an owner can only be reached
     with the UI server's internal key (no-login mode), so they act for the operator.
-    With sign-in on, a thread that no longer exists (deleted after the session
-    was requested) gets no session: nobody vouched for it.
+    A dispatch can arrive after a deletion. A missing chat must never get
+    operator access in the default tenant.
     """
     access = get_thread_access(thread_id)
-    if access is None:
-        return DEFAULT_TENANT_ID, None if sign_in_enabled else OPERATOR
+    if access is None or access.kind != ThreadKind.CHAT.value:
+        return DEFAULT_TENANT_ID, None
     if access.owner_user_id is None:
-        return access.tenant_id, OPERATOR
+        return access.tenant_id, None if sign_in_enabled else OPERATOR
     owner = get_account_principal(access.owner_user_id)
-    return access.tenant_id, actor_for(owner) if owner is not None else None
+    return access.tenant_id, actor_for(
+        owner
+    ) if owner is not None and owner.tenant_id == access.tenant_id else None
 
 
 async def wotbot(ctx: Any) -> None:
@@ -297,7 +300,11 @@ async def wotbot(ctx: Any) -> None:
         )
         return
     with tenant_scope(tenant_id), actor_scope(actor):
-        await _run_livekit_session(ctx, settings)
+        from wotbot.tenants.policy import activate
+        from wotbot.tenants.profiles import tenant_settings
+
+        await activate()
+        await _run_livekit_session(ctx, tenant_settings(settings))
 
 
 def create_server(settings: Settings | None = None):

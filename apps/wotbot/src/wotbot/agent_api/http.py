@@ -15,6 +15,7 @@ from wotbot.agent_api.downloads import ArtifactDownloadLinks, InvalidDownloadLin
 from wotbot.auth.providers import get_api_key_user
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.time import utc_now
+from wotbot.tenants.binding import TENANT_HEADER
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,14 @@ class AgentAuthMiddleware:
         self.download_links = download_links
 
     async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] == "http"
+            and scope["path"].startswith(("/mcp/", "/a2a/", "/agent/artifacts/"))
+            and Request(scope).headers.get(TENANT_HEADER)
+        ):
+            return await JSONResponse(
+                {"detail": "Agent keys cannot select a tenant"}, status_code=403
+            )(scope, receive, send)
         if scope["type"] == "http" and (
             scope["path"].startswith("/a2a/") or scope["path"].startswith("/agent/artifacts/")
         ):
@@ -79,7 +88,11 @@ class AgentAuthMiddleware:
                     headers={"WWW-Authenticate": "Bearer"},
                 )
                 return await response(scope, receive, send)
-            if "agent:invoke" not in (user.scopes or []):
+            if user.tenant_id is None or "agent:invoke" not in (user.scopes or []):
+                if "platform:manage" in (user.scopes or []):
+                    from wotbot.tenants.audit import denied
+
+                    await asyncio.to_thread(denied, request, user, "agent.invoke")
                 return await JSONResponse(
                     {
                         "error": {

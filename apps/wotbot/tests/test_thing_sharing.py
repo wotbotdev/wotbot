@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.api.wot_runtime import router as runtime_router
 from wotbot.virtual_things.routes import router as virtual_things_router
 from wotbot.auth import actor as actor_module
@@ -65,11 +66,7 @@ def _close_cached_handles() -> None:
 
 def _reset() -> None:
     with get_connection_pool().connection() as connection:
-        connection.execute(
-            "TRUNCATE run_tokens, thing_shares, things, search_index_chunks, "
-            "thing_credentials, users, api_keys, threads, jobs CASCADE"
-        )
-        connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+        reset_tenants(connection)
         connection.commit()
 
 

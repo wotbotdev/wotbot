@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import Text, event
+from sqlalchemy import ForeignKey, Text, event
 from sqlalchemy.orm import Mapped, ORMExecuteState, mapped_column, with_loader_criteria
 
 from wotbot.tenants.context import (
@@ -31,6 +31,7 @@ class TenantScoped:
 
     tenant_id: Mapped[str] = mapped_column(
         Text,
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
         nullable=False,
         default=current_tenant_id,
         server_default=DEFAULT_TENANT_ID,

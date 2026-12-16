@@ -39,6 +39,8 @@ def may_see_job(job: Any, actor: Actor | None) -> bool:
 
 def job_actor(job: Any, *, session_factory=None) -> Actor | None:
     """Whom a run of ``job`` acts for, with their current rights; None if nobody."""
+    if getattr(job, "requires_reassignment", False):
+        return None
     owner_user_id, owner_api_key_id = _owner(job)
     if owner_api_key_id is not None:
         principal = get_agent_principal(owner_api_key_id, session_factory=session_factory)
@@ -46,4 +48,10 @@ def job_actor(job: Any, *, session_factory=None) -> Actor | None:
         principal = get_account_principal(owner_user_id, session_factory=session_factory)
     else:
         return OPERATOR
-    return actor_for(principal) if principal is not None else None
+    from wotbot.tenants.context import current_tenant_id
+
+    return (
+        actor_for(principal)
+        if principal is not None and principal.tenant_id == current_tenant_id()
+        else None
+    )

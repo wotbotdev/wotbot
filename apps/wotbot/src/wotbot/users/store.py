@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from wotbot.core.time import utc_now
-from wotbot.tenants.context import all_tenants_scope
+from wotbot.tenants.context import all_tenants_scope, current_tenant_id
 from wotbot.users.models import UserAccount, UserRecord, UserSession, to_record
 
 SESSION_TOKEN_PREFIX = "wbs_"
@@ -44,8 +44,22 @@ def get_user(session: Session, user_id: str) -> UserAccount | None:
 
 
 def create_user(session: Session, *, email: str, role: str, display_name: str = "") -> UserAccount:
+    from wotbot.users.roles import platform_admin_emails
+    from wotbot.core.config import get_settings
+
+    email = normalize_email(email)
+    if role != "platform_admin" and email in platform_admin_emails(get_settings()):
+        raise UserConflictError("This email is reserved for platform administration")
+    if role == "platform_admin":
+        with all_tenants_scope():
+            return _insert_user(session, email, role, display_name, None)
+    return _insert_user(session, email, role, display_name, current_tenant_id())
+
+
+def _insert_user(session, email, role, display_name, tenant_id):
     now = utc_now()
     row = UserAccount(
+        tenant_id=tenant_id,
         id=str(uuid.uuid4()),
         email=normalize_email(email),
         role=role,

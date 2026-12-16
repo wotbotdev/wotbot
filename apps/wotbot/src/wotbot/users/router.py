@@ -70,7 +70,7 @@ def _target(session, user_id: str, caller: User, *, changes_access: bool) -> Use
             status_code=409,
             detail="You cannot change your own role, deactivate or delete yourself",
         )
-    if row.role == "platform_admin" and "platform:manage" not in (caller.scopes or []):
+    if row.role == "platform_admin":
         raise HTTPException(status_code=403, detail="Platform admins are managed by the platform")
     return row
 

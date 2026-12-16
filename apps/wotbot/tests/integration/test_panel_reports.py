@@ -52,7 +52,9 @@ def client(scopes=None):
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_current_user] = lambda: User(
-        user_id="test", scopes=scopes if scopes is not None else ["things:read"]
+        tenant_id="default",
+        user_id="test",
+        scopes=scopes if scopes is not None else ["things:read"],
     )
     return TestClient(app)
 

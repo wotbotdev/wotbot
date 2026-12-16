@@ -3,11 +3,14 @@ import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 import wotbot.api.main as wotbot_app
-from wotbot.threads.store import ThreadAccess
 from wotbot.core.settings import Settings
+from wotbot.threads.store import ThreadAccess
+
+pytestmark = pytest.mark.usefixtures("offline_tenant_policy")
 
 
 @asynccontextmanager
@@ -128,7 +131,11 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         for logger_name in ("wotbot", "uvicorn", "uvicorn.error", "uvicorn.access"):
             loggers[logger_name].setLevel.assert_called_once_with("DEBUG")
 
-    def test_livekit_token_endpoint_reports_disabled_when_unconfigured(self) -> None:
+    @patch(
+        "wotbot.threads.access.get_thread_access",
+        return_value=ThreadAccess("chat", "default", None),
+    )
+    def test_livekit_token_endpoint_reports_disabled_when_unconfigured(self, _access) -> None:
         self._set_settings(Settings(internal_api_key="test-internal-key"))
 
         response = self.client.post(
@@ -156,7 +163,11 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         self.assertEqual(rtc_response.status_code, 404)
         self.assertEqual(offer_response.status_code, 404)
 
-    def test_livekit_token_endpoint_creates_connection_details(self) -> None:
+    @patch(
+        "wotbot.threads.access.get_thread_access",
+        return_value=ThreadAccess("chat", "default", None),
+    )
+    def test_livekit_token_endpoint_creates_connection_details(self, _access) -> None:
         class FakeLiveKitDetails:
             def as_response(self):
                 return {
@@ -192,7 +203,11 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         self.assertEqual(response.json()["token"], "token-a")
         create_details.assert_called_once_with(settings, thread_id="thread-a")
 
-    def test_livekit_dispatch_endpoint_dispatches_agent(self) -> None:
+    @patch(
+        "wotbot.threads.access.get_thread_access",
+        return_value=ThreadAccess("chat", "default", None),
+    )
+    def test_livekit_dispatch_endpoint_dispatches_agent(self, _access) -> None:
         settings = Settings(
             internal_api_key="test-internal-key",
             livekit_url="ws://livekit:7880",
@@ -221,6 +236,30 @@ class AgentAppRoutesTestCase(unittest.TestCase):
             participant_identity="web-a",
         )
 
+    def test_delete_thread_retains_metadata_and_checkpoints_if_executor_is_unavailable(self):
+        import httpx
+
+        self._set_settings(Settings(internal_api_key="test-internal-key"))
+        saver = AsyncMock()
+        wotbot_app.app.state.checkpointer = saver
+        with (
+            patch(
+                "wotbot.threads.access.get_thread_access",
+                return_value=ThreadAccess("chat", "default", None),
+            ),
+            patch("wotbot.threads.routes.delete_thread_metadata") as delete,
+            patch(
+                "wotbot.clients.code_executor.CodeExecutorClient.delete_session",
+                side_effect=httpx.ConnectError("unavailable"),
+            ),
+        ):
+            response = self.client.delete(
+                "/threads/thread-a", headers={"Authorization": "Bearer test-internal-key"}
+            )
+        self.assertEqual(response.status_code, 503)
+        delete.assert_not_called()
+        saver.adelete_thread.assert_not_awaited()
+
     def test_delete_thread_removes_langgraph_checkpoint_rows(self) -> None:
         class FakeCheckpointer:
             def __init__(self) -> None:
@@ -240,7 +279,7 @@ class AgentAppRoutesTestCase(unittest.TestCase):
             ),
             patch("wotbot.threads.routes.delete_thread_metadata", return_value=True),
             patch(
-                "wotbot.threads.routes.CodeExecutorClient.delete_session", AsyncMock()
+                "wotbot.clients.code_executor.CodeExecutorClient.delete_session", AsyncMock()
             ) as delete_session,
         ):
             response = self.client.delete(

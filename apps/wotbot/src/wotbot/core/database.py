@@ -98,5 +98,9 @@ def init_db() -> None:
     """Create or update the Postgres schema, then check that tenants are isolated."""
     from wotbot.tenants.rls import verify_tenant_isolation
 
+    from wotbot.tenants.profiles import profiles, resolve
+
+    for name in profiles():
+        resolve(get_settings(), name)
     _run_alembic_upgrade()
     verify_tenant_isolation(get_sqlalchemy_engine())

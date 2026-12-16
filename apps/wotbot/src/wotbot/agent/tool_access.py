@@ -14,6 +14,7 @@ sources or build virtual Things.
 
 from __future__ import annotations
 
+from wotbot.tenants.policy import current_policy
 from wotbot.auth.actor import Actor, current_actor
 
 TOOL_SCOPES: dict[str, tuple[str, ...]] = {
@@ -88,7 +89,12 @@ def tool_allowed(name: str, actor: Actor | None = None) -> bool:
     """Whether the actor (the current one by default) may use the named tool."""
     actor = actor if actor is not None else current_actor()
     required = TOOL_SCOPES.get(name)
-    return actor is not None and required is not None and actor.can(*required)
+    return (
+        actor is not None
+        and required is not None
+        and actor.can(*required)
+        and current_policy().permits_tool(name)
+    )
 
 
 def refusal(name: str) -> str:
@@ -99,6 +105,8 @@ def refusal(name: str) -> str:
     required = TOOL_SCOPES.get(name)
     if required is None:
         return f"The tool {name} is not available; nothing was done."
+    if not current_policy().permits_tool(name):
+        return "Feature disabled for this tenant."
     missing = ", ".join(scope for scope in required if scope not in actor.scopes)
     return (
         f"The person you act for lacks the rights for {name} ({missing}); nothing was done. "

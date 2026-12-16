@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -13,6 +14,9 @@ from wotbot.virtual_things.schemas import (
     VirtualThingDefinition,
 )
 from wotbot.virtual_things.store import VirtualThingStateConflict
+
+pytestmark = pytest.mark.usefixtures("offline_tenant_policy")
+
 
 THING_ID = "virtual:things:comfort-sensor"
 

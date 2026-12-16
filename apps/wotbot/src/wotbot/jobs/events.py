@@ -193,12 +193,12 @@ class JobEventConsumer:
         for job in jobs:
             await run_job_task.kiq(
                 job_id=job.id,
-                trigger={
-                    "source": "event",
-                    "thing_id": event.get("thing_id"),
-                    "event_name": event.get("name"),
-                    "payload_base64": event.get("payload_base64"),
-                    "content_type": event.get("content_type"),
-                    "timestamp": event.get("timestamp"),
-                },
+                trigger=job.queue_trigger(
+                    "event",
+                    thing_id=event.get("thing_id"),
+                    event_name=event.get("name"),
+                    payload_base64=event.get("payload_base64"),
+                    content_type=event.get("content_type"),
+                    timestamp=event.get("timestamp"),
+                ),
             )

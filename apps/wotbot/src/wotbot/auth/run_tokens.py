@@ -18,7 +18,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import DateTime, Text, delete, select
+from sqlalchemy import DateTime, ForeignKey, Text, delete, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -39,7 +39,9 @@ class RunToken(Base):
     __tablename__ = "run_tokens"
 
     token_hash: Mapped[str] = mapped_column(Text, primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(Text, nullable=False)
+    tenant_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
+    )
     scopes: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
     user_id: Mapped[str | None] = mapped_column(Text)
     api_key_id: Mapped[str | None] = mapped_column(Text)

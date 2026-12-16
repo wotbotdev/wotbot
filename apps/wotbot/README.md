@@ -312,40 +312,104 @@ chat pane reaches a model with no image, even while live mode is running.
 
 Several organizations can share one deployment, each in its own tenant. Tenancy is always on: a single-organization deployment simply has one tenant, `default`, which the migrations create and which cannot be deleted.
 
-- Every API key belongs to exactly one tenant. Requests made with it, including A2A and MCP agent runs, only see that tenant's Things, discovery sources, search results, chat threads and SPARQL results.
+- Each workspace API key belongs to exactly one tenant. Requests made with it, including A2A and MCP agent runs, only see that tenant's Things, discovery sources, search results, chat threads and SPARQL results.
 - Internal services (WoT runtime, virtual servient) read every tenant's Things.
 - A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
 - A tenant's `branding` holds white-label settings for the UI: `app_name`, `logo_url` (https only) and `primary_color` (`#rrggbb`). They are stored and validated but not rendered yet. Updating `branding` replaces the whole object; `{}` clears it.
 - Per-Thing credentials belong to the tenant of their Thing and can only be stored for a Thing the caller's tenant can see. API keys are listed and revoked within the active tenant.
 - Jobs (with their runs, events and records), panels and virtual Things belong to a tenant too. A job runs in its tenant, whichever worker picks it up; the scheduler and event triggers serve every tenant, and after a restart each event job subscribes again in its tenant, for its owner. Job events reach only subscribers in the same tenant. Panel hosts render a panel by its unguessable ID through the UI server, in any tenant. Voice sessions run in the tenant of their chat thread. The virtual servient writes each virtual Thing into the tenant that owns it.
-- A tenant can only be deleted once it has no API keys, Things, virtual Things, discovery sources, users, jobs or panels left. Its chats go with it.
+- Active API keys, Things, virtual Things, discovery sources, users, jobs and panels block deletion. Deletion waits for tracked local runs to stop and closes the Python sessions for all remaining threads. If the executor is unavailable, both chat and tenant deletion return HTTP 503 and retain the thread records for a retry. Cleanup removes revoked keys, chats, hidden MCP and A2A threads, checkpoints, run tokens, temporary panel data and remaining search chunks. The default tenant cannot be suspended or deleted.
 
 Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users, jobs, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to the `wotbot_app` role, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. API keys and chat threads are tenant-scoped by the application only: keys are looked up before the tenant is known.
 
+Migration `0014_tenant_integrity` adds foreign keys to prevent concurrent writes from leaving data behind during tenant deletion. If an earlier deployment has rows with an unknown tenant ID, resolve their ownership before upgrading. PostgreSQL rejects orphaned rows during migration.
+
 The migrations create `wotbot_app` and grant it to the configured user, which therefore needs `CREATEROLE` (or superuser) the first time. On managed Postgres without that right, have an administrator run `CREATE ROLE wotbot_app NOLOGIN; GRANT wotbot_app TO <database user>;` beforehand. The service refuses to start if its connections would bypass row-level security, cannot switch to the role, or if a tenant table lacks its policy. Roles are cluster-wide, so a downgrade removes the policies and privileges but keeps the role.
 
-Two scopes administer tenants:
+### Upgrading platform accounts and keys
 
-- `tenant:manage` changes the key's own tenant (title, description, `prompt_extra`, `branding`) through `PATCH /api/tenant`. Any key can read its tenant with `GET /api/tenant`.
-- `platform:manage` works across tenants: it manages the registry at `/api/tenants`, issues keys for any tenant, and may pick the tenant of a single request with the `X-WoTBot-Tenant` header (the web UI does this).
+1. Back up the database. With the new code and a database at revision `0014_tenant_integrity`, run `python -m wotbot.tenants.preflight` against the deployment's `REGISTRY_DATABASE_URL` using the migration role. This read-only report lists affected accounts, keys, jobs, threads and panels by ID. Keep the report private.
+2. Check that `INIT_ADMIN_TOKEN` and `INTERNAL_API_KEY` are distinct. Stop the old API and workers before upgrading them together. Migration `0015_platform_administration` removes platform memberships, sessions and direct Thing shares. It preserves the IDs on historical threads, panels and job definitions. Platform accounts have no tenant and need a new login.
+3. Keys with `platform:manage` retain only that scope. Tenant keys owned by platform accounts are revoked. As a tenant administrator, issue replacement integration keys through **Settings → API keys** or `POST /api/keys`. Update clients including MCP and A2A. A platform key cannot mint a tenant key.
+4. Jobs whose owner lost workspace access stay disabled. In the tenant workspace open each affected job and review its actions. **Take ownership** assigns it to the signed-in tenant administrator. In development mode provide an active tenant administrator's email. The equivalent request is `POST /api/tenant/jobs/{id}/reassign` with `{}` for signed-in administrators or `{"administrator_email":"ada@example.org"}` in development. Resume the job separately. Old queue entries remain invalid.
+5. For a full rollback restore the backup. A schema downgrade cannot recover removed grants or sessions and refuses to discard existing audit records.
 
-A key can only create keys with scopes it has itself, so a tenant admin cannot mint a platform key.
+### Platform controls
+
+Open **Platform administration → Tenants** at `/platform` to create a tenant, edit its guidance and branding, assign profiles, manage features, suspend or reactivate access and delete an empty tenant. The same operations use `POST /api/tenants`, `PATCH /api/tenants/{id}` and `DELETE /api/tenants/{id}`. Platform administrators have no workspace access. Signed-in sessions and keys cannot select a different tenant using `X-WoTBot-Tenant`.
+
+- Include `"administrator": {"email":"ada@example.org"}` during creation to add the first administrator in the same transaction. Use **Administrators** or `GET` and `POST /api/tenants/{id}/admins` to list and invite tenant administrators. Use `PATCH` or `DELETE` on `/api/tenants/{id}/admins/{user_id}` to edit, deactivate or remove one. Ordinary members stay in the tenant's user directory.
+- `GET /api/platform/keys`, `POST /api/platform/keys` and `DELETE /api/platform/keys/{id}` manage platform-only keys. Supply a name and optional `expires_at` on creation. Copy the returned secret once. Rotate the bootstrap key in deployment configuration, restart and revoke the superseded key.
+- **Audit log** reads `GET /api/platform/audit-logs` with optional `tenant_id`, `actor`, `action`, `since`, `until`, `offset` and `limit` filters. The time range includes the start and excludes the end. The application role can append and read records. Deleting a tenant retains its audit history.
+- Without sign-in the UI starts at platform administration. **Enter workspace** on an active tenant starts a development session, including for `default`. The UI uses a separate internal credential and records entry and exit. **Return to platform** clears the selection. Anyone with access to this UI has development privileges.
+- In the workspace, `tenant:manage` changes the tenant's title, description, `prompt_extra` and `branding` through `PATCH /api/tenant`. A tenant key may read its tenant with `GET /api/tenant`.
+
+All tenants start active with every feature enabled and the deployment's default models. For example, send this body to `PATCH /api/tenants/example-team` to change a subset of the settings.
+
+```json
+{
+  "inference_profile": "example-team",
+  "features": {"code_execution": false, "automation": false}
+}
+```
+
+Omitted features retain their values. Use `"inference_profile": null` to return to the deployment defaults. The profile list at `GET /api/inference-profiles` shows names and model IDs to platform admins. A tenant admin can edit the usual metadata on `/api/tenant`. Only platform admins can assign profiles, change features or change status.
+
+| Feature | Effect when disabled |
+| --- | --- |
+| `external_discovery` | Blocks external source discovery and onboarding. The local catalog remains searchable. |
+| `thing_operations` | Blocks property writes and action calls. Read access still follows Thing sharing. |
+| `code_execution` | Blocks Python, analysis jobs and computed virtual handlers. |
+| `automation` | Pauses jobs and removes their runtime event subscriptions and schedules. |
+| `virtual_things` | Blocks virtual handlers and creation, and pauses jobs with structured record output. |
+| `panels` | Blocks panel creation, editing and rendering, including a direct panel URL. |
+
+Feature switches restrict the permissions already granted by role, key scopes and Thing sharing. Authorized cleanup and cancellation remain available to active tenants. Changes apply to the API, agent tools and worker execution. MCP lists the allowed tools for the calling key.
+
+Set `"status": "suspended"` to stop tenant access through sessions, keys, MCP and A2A. Suspension keeps data, job definitions and credentials. It cancels tracked local runs and withdraws job schedules and subscriptions. External operations already dispatched may finish. Set `"status": "active"` to restore access and future schedules. The worker discards queued tasks from before the pause and skips missed one-time jobs.
+
+The database policy takes effect immediately. If updating schedules or event subscriptions fails, the admin API reports `sync_pending: true` and Settings shows **Sync pending**. The API retries pending updates every 15 seconds, including after a restart. A newer change stays pending until its own update succeeds.
+
+### Configuring inference profiles
+
+Copy [the YAML example](../../deploy/inference-profiles.example.yaml) and supply OpenAI-compatible endpoints and model IDs. Use separate environment variable names for chat and embedding credentials. Keep secret values outside the YAML, the tenant database and the shared Compose environment file.
+
+For Docker Compose, save the following as `deploy/compose.inference.yaml`. Run `docker compose -f deploy/compose.yaml -f deploy/compose.inference.yaml up -d` from the repository root to mount the same configuration for each inference service. Put credentials in a private environment file outside the repository. Set `PROFILE_FILE` and `PROFILE_SECRETS` to absolute host paths before starting Compose.
+
+```yaml
+x-inference: &inference
+  env_file:
+    - ${PROFILE_SECRETS}
+  volumes:
+    - ${PROFILE_FILE}:/etc/wotbot/profiles.yaml:ro
+  environment:
+    WOTBOT_INFERENCE_PROFILES_FILE: /etc/wotbot/profiles.yaml
+services:
+  wotbot: *inference
+  job-worker: *inference
+  thing-indexer: *inference
+  livekit-agent: *inference
+```
+
+Restart these processes together after changing the file or rotating credentials. Keep the default models configured for unassigned tenants. Without `WOTBOT_INFERENCE_PROFILES_FILE`, the profile list is empty. A missing credential or incompatible declared embedding dimension fails startup. A missing assigned profile prevents inference with that profile. Reassign tenants before removing a profile.
+
+Embeddings must match the existing `SEARCH_VECTOR_DIMENSIONS`. Changing the embedding endpoint or model schedules a tenant-only rebuild. Reactivation also rebuilds the index to catch skipped events. The indexer checks assignments every 15 seconds and retries failures. Semantic search returns HTTP 503 while the index is pending, rebuilding, failed or incompatible. Check the index status in **Platform administration → Tenants** or `GET /api/tenants/{id}`. A chat model change alone leaves compatible vectors intact. When a profile is reassigned, existing agent runs stop at their next policy check. Start a new run to use the new credentials. Calls already sent to a provider may finish.
 
 ## Users
 
-People belong to exactly one tenant and have a role, which is a bundle of the scopes above:
+Members and tenant admins belong to one tenant. Platform admins have a separate account outside all tenants.
 
 | Role | Scopes |
 | --- | --- |
 | `member` | `agent:invoke`, `things:read`, `things:operate`, `search:read` |
 | `admin` | every scope except `platform:manage` |
-| `platform_admin` | every scope |
+| `platform_admin` | `platform:manage` only |
 
-Keys with `users:manage` add, change and remove the users of their tenant through `/api/users` (`email`, `role` of `member` or `admin`, `display_name`, `is_active`). Email addresses are unique across the platform. Nobody can change their own role, deactivate or delete themselves, and only platform admins can change platform admin accounts. Deactivating or deleting a user ends their sessions.
+Keys with `users:manage` add, change and remove the users of their tenant through `/api/users` (`email`, `role` of `member` or `admin`, `display_name`, `is_active`). Email addresses are unique across the platform. Nobody can change their own role, deactivate or delete themselves. Platform accounts never appear in tenant user lists. Deactivating or deleting a user ends their sessions.
 
 ### What the agent may do for someone
 
-The agent acts with the rights of whoever it works for: the signed-in user in a chat or voice session (a voice session uses the chat's owner), the API key that invoked it over A2A or MCP (its scopes, capped by its owner's role), or the user editing a panel. Without sign-in (`OIDC_ISSUER` empty) the UI acts for the operator, with every scope. The agent's tools run inside this service, so the scope checks of the HTTP routes don't cover them; instead each tool needs the same scopes as the matching route ([`agent/tool_access.py`](./src/wotbot/agent/tool_access.py)):
+The agent acts with the rights of whoever it works for: the signed-in user in a chat or voice session (a voice session uses the chat's owner), the API key that invoked it over A2A or MCP (its scopes, capped by its owner's role), or the user editing a panel. Without sign-in (`OIDC_ISSUER` empty) the UI acts for the operator with tenant administrator scopes after explicit workspace entry. The agent's tools run inside this service, so the scope checks of the HTTP routes don't cover them; instead each tool needs the same scopes as the matching route ([`agent/tool_access.py`](./src/wotbot/agent/tool_access.py)):
 
 | Tools | Scopes |
 | --- | --- |
@@ -368,7 +432,7 @@ So a member can ask about, search and read the Things shared with them through t
 
 ### Sharing Things
 
-Things (devices, datasets, APIs, dataspace assets, MCP tools) are managed by the tenant's admins. Whoever may change or delete Things or their credentials, or manage the platform (`things:write`, `things:delete`, `credentials:read`, `credentials:write`, `platform:manage`), sees and operates every Thing of the tenant. Everyone else, members and keys without those scopes, sees a Thing only once it is shared with them or with the whole tenant, at one of two levels:
+Things (devices, datasets, APIs, dataspace assets, MCP tools) are managed by the tenant's admins. Whoever may change or delete Things or their credentials (`things:write`, `things:delete`, `credentials:read`, `credentials:write`), sees and operates every Thing of the tenant. Everyone else, members and keys without those scopes, sees a Thing only once it is shared with them or with the whole tenant, at one of two levels:
 
 | Level | May |
 | --- | --- |
@@ -389,7 +453,7 @@ Jobs created without sign-in have no owner: they run for the operator and only `
 
 ### Panels belong to whoever makes them
 
-Panels are private the same way: a panel the agent generates in a chat or for an API key belongs to that user or key, and only they and people who manage Things (`things:write`, so admins) or the platform see, open or render it. Others get 404. Panels without an owner (made without sign-in, or before panels had owners) are for admins only; existing panels took the owner of the conversation they came from.
+Panels are private the same way: a panel the agent generates in a chat or for an API key belongs to that user or key, and only they and people who manage Things (`things:write`, so tenant admins) see, open or render it. Others get 404. Panels without an owner (made without sign-in, or before panels had owners) are for admins only; existing panels took the owner of the conversation they came from.
 
 ### Sign-in
 
@@ -397,14 +461,14 @@ Sign-in uses an OpenID Connect provider and is on when `OIDC_ISSUER` and `OIDC_C
 
 1. `POST /api/auth/login` returns the provider's authorization URL (authorization code flow with PKCE, a state and a nonce, remembered for ten minutes and usable once).
 2. The provider sends the browser back to the UI, which posts `code` and `state` to `POST /api/auth/callback`. wotbot redeems the code and verifies the ID token's signature against the provider's published keys, its issuer, audience, expiry and nonce.
-3. The login is matched to the account already bound to this identity, else to an account an admin created for the login's verified email (which it then binds), else, for an address in `PLATFORM_ADMIN_EMAILS`, to a new platform admin in the default tenant. Anyone else is refused. An email counts as verified when the ID token says `email_verified: true`. Microsoft Entra ID never says so: set `OIDC_TRUST_EMAIL=true` there, and only for a provider whose directory controls its users' addresses (a single-tenant Entra ID app). `PLATFORM_ADMIN_EMAILS` is authoritative: a platform admin removed from it acts as a `member` at once, with their sessions and keys, and is stored as one at their next sign-in.
+3. The login is matched to the account already bound to this identity, else to an account an admin created for the login's verified email (which it then binds), else, for an address in `PLATFORM_ADMIN_EMAILS`, to a new platform admin without a tenant. Anyone else is refused. An email counts as verified when the ID token says `email_verified: true`. Microsoft Entra ID never says so: set `OIDC_TRUST_EMAIL=true` there, and only for a provider whose directory controls its users' addresses (a single-tenant Entra ID app). Removing an email from `PLATFORM_ADMIN_EMAILS` blocks that account, its sessions and its keys when the new configuration loads. Editing the list never transfers an existing identity into a workspace or promotes a tenant member. Use a separate identity for each role.
 4. wotbot returns a session token, valid for `SESSION_TTL_HOURS`. `POST /api/auth/logout` ends it and returns the provider's logout URL, if it has one.
 
 `GET /api/auth/config` tells the UI whether sign-in is on. Set `OIDC_INTERNAL_ISSUER_URL` when the issuer's public URL does not resolve inside the deployment; wotbot then sends discovery, key and token requests there. ID tokens are checked against the issuer exactly as the provider's discovery document names it, so issuers that end in `/` (Auth0, for example) work.
 
 Sign-in needs `INTERNAL_API_KEY`: the service refuses to start with `OIDC_ISSUER` set and no key, since routes the UI calls would otherwise accept anyone as the operator.
 
-The routes the UI server calls on someone's behalf (chat threads, voice sessions, jobs, discovery downloads, the configuration report) accept either `INTERNAL_API_KEY`, as the UI's own requests always did, or a user's session token. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. Voice sessions need an existing thread of the user's own. Jobs need `agent:invoke`; the configuration report needs `platform:manage`.
+The routes the UI server calls on someone's behalf (chat threads, voice sessions, jobs, discovery downloads, the configuration report) require the user's session when sign-in is enabled. Development mode uses `INTERNAL_API_KEY`. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. Voice sessions need an existing thread of the user's own. With sign-in disabled, chat and voice requests still require a thread in the selected tenant. Jobs need `agent:invoke`; the configuration report needs `platform:manage`.
 
 A signed-in user calls the API with a session token (`wbs_…`) instead of an API key. API keys a user creates belong to that user: they stop working when the user is deactivated or deleted, and never have more scopes than the user's current role. Keys from configuration, such as `INIT_ADMIN_TOKEN`, have no owner.
 

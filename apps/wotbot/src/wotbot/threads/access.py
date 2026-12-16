@@ -23,16 +23,16 @@ async def ensure_thread_access(
     IDs are handed to the calling agent, and could otherwise be replayed here
     to read, continue or delete another key's conversation. A signed-in user
     (``caller``) may only use their own threads in the active tenant; the UI
-    server itself (``None``) may use any chat thread.
+    server itself (``None``) may use chats in the selected tenant.
     """
     access = await asyncio.to_thread(get_thread_access, thread_id)
     if access is not None and access.kind in _AGENT_API_KINDS:
         raise HTTPException(status_code=404, detail="Thread not found")
-    if caller is None:
-        return
     if access is None:
         if allow_missing:
             return
         raise HTTPException(status_code=404, detail="Thread not found")
-    if access.tenant_id != current_tenant_id() or access.owner_user_id != caller.account_id:
+    if access.tenant_id != current_tenant_id() or (
+        caller is not None and access.owner_user_id != caller.account_id
+    ):
         raise HTTPException(status_code=404, detail="Thread not found")

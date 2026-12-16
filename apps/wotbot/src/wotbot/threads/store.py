@@ -50,6 +50,10 @@ class ThreadAccess:
     owner_user_id: str | None
 
 
+class ThreadOwnershipError(Exception):
+    """The ID already belongs to a different tenant, owner or thread type."""
+
+
 class ThreadStore:
     def __init__(
         self,
@@ -131,6 +135,14 @@ class ThreadStore:
 
         if thread is None:
             raise RuntimeError(f"Thread {record_id} could not be created")
+        # A concurrent creator may have won the insert since the route
+        # checked for a missing ID. Only return a matching existing record.
+        if (
+            thread.tenant_id != current_tenant_id()
+            or thread.kind != kind.value
+            or (owner_user_id is not None and thread.owner_user_id != owner_user_id)
+        ):
+            raise ThreadOwnershipError()
 
         return _to_record(thread)
 

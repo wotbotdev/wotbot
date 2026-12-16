@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.api_keys.store import create_api_key
 from wotbot.core.config import get_settings
 from wotbot.core.database import (
@@ -65,11 +66,7 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
         _close_cached_handles()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute(
-                "TRUNCATE api_keys, users, threads, jobs, panels, panel_data, "
-                "virtual_things CASCADE"
-            )
-            connection.execute("DELETE FROM tenants WHERE id <> 'default'")
+            reset_tenants(connection)
             connection.commit()
         self.sessions = get_session_factory()
         with self.sessions() as session:
@@ -143,6 +140,18 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
         # The scheduler sees the jobs of every tenant.
         self.assertEqual([found.id for found in await store.list_enabled_time_jobs()], [job.id])
 
+    async def test_feature_restrictions_apply_to_direct_routes(self):
+        from wotbot.tenants.store import update_tenant
+
+        alpha = self._key("alpha")
+        beta = self._key("beta")
+        with self.sessions() as session:
+            update_tenant(session, "alpha", features={"panels": False, "virtual_things": False})
+            session.commit()
+        for path in ("/api/panels", "/api/virtual-things/definitions"):
+            self.assertEqual(self.client.get(path, headers=alpha).status_code, 403)
+            self.assertEqual(self.client.get(path, headers=beta).status_code, 200)
+
     async def test_panels_stay_in_their_tenant(self) -> None:
         alpha, beta = self._key("alpha"), self._key("beta")
         created = self.client.post(
@@ -162,17 +171,42 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
             with self.subTest(path):
                 self.assertEqual(self.client.get(path, headers=beta).status_code, 404)
 
-        # Panel hosts render by ID through the UI server's platform credential,
-        # without knowing the tenant.
+        # Only the internal panel renderer may render outside the current tenant.
         with self.sessions() as session:
             _, raw = create_api_key(
-                session, user_id="ui", name="ui", scopes=["things:read", "platform:manage"]
+                session, user_id="ui", name="ui", scopes=["platform:manage"], tenant_id=None
             )
-        rendered = self.client.get(
-            f"/api/panels/{panel_id}/render", headers={"Authorization": f"Bearer {raw}"}
+        self.assertEqual(
+            self.client.get(
+                f"/api/panels/{panel_id}/render", headers={"Authorization": f"Bearer {raw}"}
+            ).status_code,
+            403,
         )
+        from types import SimpleNamespace
+
+        self.client.app.state.settings = SimpleNamespace(
+            internal_api_key="internal-only", sign_in_enabled=True
+        )
+        host_path = f"/api/internal/panels/{panel_id}/render"
+        self.assertEqual(
+            self.client.get(host_path, headers={"Authorization": f"Bearer {raw}"}).status_code, 401
+        )
+        host_headers = {"Authorization": "Bearer internal-only"}
+        rendered = self.client.get(host_path, headers=host_headers)
         self.assertEqual(rendered.status_code, 200, rendered.text)
         self.assertIn("lamp", rendered.text)
+        from wotbot.tenants.store import update_tenant
+
+        with self.sessions() as session:
+            update_tenant(session, "alpha", features={"panels": False})
+            session.commit()
+        self.assertEqual(self.client.get(host_path, headers=host_headers).status_code, 404)
+        self.assertEqual(
+            self.client.get(
+                f"/api/panels/{panel_id}/render", headers={"Authorization": f"Bearer {raw}"}
+            ).status_code,
+            403,
+        )
 
     async def test_panels_are_private_to_whoever_made_them_and_admins(self) -> None:
         from wotbot.auth.actor import Actor, actor_scope

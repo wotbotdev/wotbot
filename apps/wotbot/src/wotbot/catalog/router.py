@@ -210,7 +210,9 @@ async def enrich_owned_thing(
         settings = Settings()
 
     config = load_enrichment_config(settings.thing_enrichment_config_path)
-    llm = make_llm(settings)
+    from wotbot.tenants.profiles import tenant_settings
+
+    llm = make_llm(tenant_settings(settings))
     try:
         result = await enrich_thing_document(
             document,

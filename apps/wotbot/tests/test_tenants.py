@@ -33,6 +33,11 @@ class _Base(DeclarativeBase):
     pass
 
 
+class _Tenant(_Base):
+    __tablename__ = "tenants"
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+
+
 class _Note(TenantScoped, _Base):
     __tablename__ = "tenant_test_notes"
 
@@ -231,7 +236,7 @@ def test_bindings_stay_inside_their_task() -> None:
     ("auth_type", "tenant_id", "expected"),
     [
         ("api_key", "alpha", ("alpha", False)),
-        ("api_key", None, (DEFAULT_TENANT_ID, False)),
+        ("api_key", None, ("", False)),
         ("service", None, (DEFAULT_TENANT_ID, True)),
     ],
 )
@@ -379,9 +384,9 @@ def test_indexer_writes_into_the_event_tenant(
     assert current_tenant_id() == DEFAULT_TENANT_ID
 
 
-# -- use-case guidance ----------------------------------------------------------
+# -- tenant guidance ------------------------------------------------------------
 
-_GUIDANCE = "## Use-case guidance: Energie\nNenne Verbräuche in kWh."
+_GUIDANCE = "## Tenant guidance: Energie\nNenne Verbräuche in kWh."
 
 
 @pytest.fixture

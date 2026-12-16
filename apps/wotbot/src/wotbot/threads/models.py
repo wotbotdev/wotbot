@@ -51,10 +51,10 @@ class Thread(Base):
         ForeignKey("users.id", ondelete="SET NULL", name="fk_threads_owner_user_id"),
         index=True,
     )
-    # Tenant the conversation was started in. Only the chat history list
-    # filters on it; agent API contexts are tied to their API key instead.
+    # Both the history list and individual thread routes enforce this tenant.
     tenant_id: Mapped[str] = mapped_column(
         String,
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
         nullable=False,
         default=current_tenant_id,
         server_default=DEFAULT_TENANT_ID,

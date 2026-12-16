@@ -41,7 +41,7 @@ interface UserAccount {
   id: string;
   email: string;
   display_name: string;
-  role: 'member' | 'admin' | 'platform_admin';
+  role: 'member' | 'admin';
   is_active: boolean;
   signed_in: boolean;
   last_login_at: string | null;
@@ -211,7 +211,6 @@ export function UsersPanel() {
             <TableBody>
               {users.map((account) => {
                 const isSelf = account.id === me?.user_id;
-                const isPlatformAdmin = account.role === 'platform_admin';
                 return (
                   <TableRow key={account.id}>
                     <TableCell>
@@ -230,37 +229,30 @@ export function UsersPanel() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {isPlatformAdmin ? (
-                        <Badge variant="secondary">Platform admin</Badge>
-                      ) : (
-                        <Select
-                          value={account.role}
-                          disabled={isSelf}
-                          onValueChange={(value) =>
-                            void update(account, {
-                              role: value as UserAccount['role'],
-                            })
-                          }
+                      <Select
+                        value={account.role}
+                        disabled={isSelf}
+                        onValueChange={(value) =>
+                          void update(account, {
+                            role: value as UserAccount['role'],
+                          })
+                        }
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className="w-36"
+                          aria-label={`Role of ${account.email}`}
                         >
-                          <SelectTrigger
-                            size="sm"
-                            className="w-36"
-                            aria-label={`Role of ${account.email}`}
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {ASSIGNABLE_ROLES.map((option) => (
-                              <SelectItem
-                                key={option.value}
-                                value={option.value}
-                              >
-                                {option.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {ASSIGNABLE_ROLES.map((option) => (
+                            <SelectItem key={option.value} value={option.value}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {account.signed_in ? (
@@ -272,7 +264,7 @@ export function UsersPanel() {
                     <TableCell>
                       <Switch
                         checked={account.is_active}
-                        disabled={isSelf || isPlatformAdmin}
+                        disabled={isSelf}
                         aria-label={`${account.email} is active`}
                         onCheckedChange={(checked) =>
                           void update(account, { is_active: checked })
@@ -283,7 +275,7 @@ export function UsersPanel() {
                       <Button
                         variant="ghost"
                         size="icon-sm"
-                        disabled={isSelf || isPlatformAdmin}
+                        disabled={isSelf}
                         aria-label={`Remove ${account.email}`}
                         onClick={() => setRemoveTarget(account)}
                       >

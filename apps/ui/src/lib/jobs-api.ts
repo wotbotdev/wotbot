@@ -10,6 +10,7 @@ export interface JobRecord {
   trigger: JobTrigger;
   output: JobOutput;
   enabled: boolean;
+  requires_reassignment?: boolean;
   next_run_at: string | null;
   subscription_id: string | null;
   resource_health: JobResourceHealth | null;

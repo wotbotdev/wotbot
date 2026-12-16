@@ -1,4 +1,5 @@
 'use client';
+import { useSession } from '@/components/session-provider';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -152,7 +153,11 @@ export function ThingDetail({
   const isVirtual = isVirtualThingId(thingId);
   // Credentials and virtual-Thing definitions are for those who manage the
   // Thing; everyone else operates it through the runtime, which checks shares.
-  const manages = thing !== null && managesThing(thing);
+  const { enabled } = useSession();
+  const manages =
+    thing !== null &&
+    managesThing(thing) &&
+    (!isVirtual || enabled('virtual_things'));
 
   useEffect(() => {
     let cancelled = false;

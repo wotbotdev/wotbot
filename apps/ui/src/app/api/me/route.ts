@@ -1,13 +1,14 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { TENANT_COOKIE, TENANT_HEADER } from '@/lib/tenant-selection';
 
 import { getLoginMode, sessionToken } from '@/lib/backend-auth';
 import { wotFetch } from '@/lib/wot-api';
 
 /**
  * Who the browser acts as, and whether sign-in is on. 401 means: sign in.
- * 503 means the backend cannot tell; the app then loads and shows its errors.
+ * 503 means the session cannot be determined.
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   const login = await getLoginMode();
   if (login === null) {
     return NextResponse.json(
@@ -16,9 +17,17 @@ export async function GET() {
     );
   }
   if (login === 'oidc' && !(await sessionToken())) {
-    return NextResponse.json({ login, user: null }, { status: 401 });
+    const res = NextResponse.json({ login, user: null }, { status: 401 });
+    res.cookies.delete(TENANT_COOKIE);
+    return res;
   }
-  const res = await wotFetch('/me');
+  let res = await wotFetch('/me');
+  // A selected tenant may have been suspended or removed in another tab.
+  const stale =
+    login === 'none' &&
+    request.cookies.has(TENANT_COOKIE) &&
+    [401, 403, 404].includes(res.status);
+  if (stale) res = await wotFetch('/me', { headers: { [TENANT_HEADER]: '' } });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     return NextResponse.json(
@@ -26,5 +35,8 @@ export async function GET() {
       { status: res.status },
     );
   }
-  return NextResponse.json({ login, user: body });
+  const result = NextResponse.json({ login, user: body });
+  if (stale || (login === 'oidc' && request.cookies.has(TENANT_COOKIE)))
+    result.cookies.delete(TENANT_COOKIE);
+  return result;
 }

@@ -134,6 +134,17 @@ def test_openai_temperature_is_configurable(monkeypatch):
     get_settings.cache_clear()
 
 
+def test_bootstrap_key_must_be_distinct_from_internal_credential():
+    with pytest.raises(RuntimeError, match="must be different"):
+        Settings(
+            _env_file=None,
+            init_admin_token="same",
+            internal_api_key="same",
+            wot_runtime_registry_token="runtime",
+            wot_runtime_api_token="api",
+        ).validate_runtime_security_settings()
+
+
 def test_sign_in_requires_the_internal_api_key(monkeypatch):
     # Without it, requests that carry no session would act for the operator.
     for name in ("INTERNAL_API_KEY", "OIDC_ISSUER", "OIDC_CLIENT_ID"):

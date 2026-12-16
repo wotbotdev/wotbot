@@ -5,11 +5,11 @@ Accounts are never created for strangers. A login is matched, in order, to
 1. the account already bound to this identity (issuer and subject),
 2. an account an admin created for the login's verified email, which the
    login then binds, or
-3. a new platform admin account in the default tenant, if the verified email
+3. a tenant-independent platform admin account, if the verified email
    is in ``PLATFORM_ADMIN_EMAILS``.
 
-``PLATFORM_ADMIN_EMAILS`` is authoritative: at each login a listed user becomes
-a platform admin and an unlisted platform admin becomes a member.
+``PLATFORM_ADMIN_EMAILS`` is authoritative: an unlisted platform admin loses
+access. Changing this list never transfers existing tenant accounts.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from wotbot.core.settings import Settings
 from wotbot.core.time import utc_now
-from wotbot.tenants.context import DEFAULT_TENANT_ID, all_tenants_scope, tenant_scope
+from wotbot.tenants.context import all_tenants_scope, tenant_scope
 from wotbot.users.roles import platform_admin_emails
 from wotbot.users.models import LoginAttempt, UserAccount
 from wotbot.users.oidc import OidcClient, new_secret
@@ -94,9 +94,15 @@ def finish_login(
         raise LoginError(
             403, "There is no account for this login. Ask an administrator to add you."
         )
+    from wotbot.tenants.models import Tenant
+
+    if account.tenant_id is not None:
+        tenant = session.get(Tenant, account.tenant_id)
+        if tenant is None or tenant.status != "active":
+            raise LoginError(403, "This tenant is suspended.")
     if not account.is_active:
         raise LoginError(403, "This account is deactivated.")
-    with tenant_scope(account.tenant_id):
+    with tenant_scope(account.tenant_id) if account.tenant_id else all_tenants_scope():
         account.last_login_at = utc_now()
         token, expires_at = create_session(
             session, account.id, ttl=timedelta(hours=settings.session_ttl_hours)
@@ -135,10 +141,9 @@ def match_account(
 
         if account is None and verified_email in platform_admins:
             try:
-                with tenant_scope(DEFAULT_TENANT_ID):
-                    account = create_user(
-                        session, email=verified_email, role="platform_admin", display_name=name
-                    )
+                account = create_user(
+                    session, email=verified_email, role="platform_admin", display_name=name
+                )
             except UserConflictError:  # the address is bound to another identity
                 return None
             account.oidc_issuer, account.oidc_subject = issuer, subject
@@ -147,10 +152,9 @@ def match_account(
 
         # By the stored address, which was verified when the identity was bound,
         # so a login without an email claim does not demote anyone.
-        if account.email in platform_admins:
-            account.role = "platform_admin"
-        elif account.role == "platform_admin":
-            account.role = "member"
+        # Do not silently transfer an existing tenant identity or its resources.
+        if (account.email in platform_admins) != (account.role == "platform_admin"):
+            return None
         if not account.display_name and name:
             account.display_name = name
         account.updated_at = utc_now()
