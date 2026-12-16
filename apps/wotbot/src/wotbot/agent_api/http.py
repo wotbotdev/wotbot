@@ -74,7 +74,7 @@ class AgentAuthMiddleware:
                         },
                     )(scope, receive, send)
             else:
-                user = await asyncio.to_thread(get_api_key_user, request)
+                user = await asyncio.to_thread(get_api_key_user, request, allow_session=False)
             if user is None or not user.api_key_id:
                 response = JSONResponse(
                     {

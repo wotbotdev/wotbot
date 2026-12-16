@@ -50,6 +50,8 @@ In explicit `WOTBOT_AUTH_MODE=development` the UI starts at `/platform` using `I
 
 Use `/login` to enter a tenant ID, `/t/{tenant_id}/login` to go directly to the assigned provider, and `/platform/login` for the operator. Named providers return to `/api/auth/callback/{provider_id}`. Only the legacy provider uses the original callback.
 
+With [tenant routing](../../deploy/tenant-routing.md), a customer host skips the tenant form and starts OIDC automatically. The UI proxy restricts platform routes to the central host and overwrites internal routing headers. Session requests carry a signed binding to the validated origin and tenant. The separate customer-domain browser check is documented in that guide.
+
 For browser regression testing use a disposable loopback deployment with the demo Dex accounts and no existing data. The test creates a tenant and resets its administrator’s identity. From `apps/ui`, install Playwright locally if needed with `npm install --no-save --package-lock=false playwright` and `npx playwright install chromium`. Run `OIDC_TEST_DISPOSABLE=1 node scripts/test-oidc.mjs`. Set `OIDC_TEST_UI`, `OIDC_TEST_DEX` and `OIDC_TEST_PROVIDER` for nondefault fixture origins and provider IDs.
 
 ## Development

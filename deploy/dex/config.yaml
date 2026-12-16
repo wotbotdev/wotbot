@@ -27,6 +27,9 @@ staticClients:
     secret: wotbot-dev-secret
     redirectURIs:
       - http://localhost:3000/api/auth/callback
+      - http://alpha.localhost:3000/api/auth/callback
+      - http://beta.localhost:3000/api/auth/callback
+      - http://proxy.localhost:3000/api/auth/callback
 
 staticPasswords:
   - email: admin@example.org

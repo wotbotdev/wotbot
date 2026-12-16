@@ -1,3 +1,4 @@
+import { uiContext } from '@/lib/ui-context';
 import { browserAuthorization } from '@/lib/backend-auth';
 import { backendUnavailableResponse, getWotApiUrl } from '@/lib/backend-env';
 import { tenantHeaders } from '@/lib/tenant';
@@ -22,6 +23,8 @@ export async function wotFetch(
       ? process.env.INTERNAL_API_KEY || ''
       : process.env.INIT_ADMIN_TOKEN || process.env.WOT_REGISTRY_TOKEN || '',
   );
+  for (const [key, value] of Object.entries(await uiContext(authorization)))
+    headers.set(key, value);
   if (authorization) headers.set('Authorization', authorization);
   if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   try {

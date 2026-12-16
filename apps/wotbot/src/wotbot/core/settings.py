@@ -258,6 +258,8 @@ class Settings(BaseSettings):
     registry_public_url: str = "http://localhost:8000"
 
     wotbot_auth_mode: Literal["oidc", "development"] = "oidc"
+    wotbot_tenant_routing_file: str = ""
+    panel_host_template: str = ""
     wotbot_oidc_providers_file: str = ""
     wotbot_platform_oidc_provider: str = "legacy"
     # Compatibility configuration for the original deployment-wide provider.
@@ -462,7 +464,9 @@ class Settings(BaseSettings):
 
         if self.sign_in_enabled:
             from wotbot.users.providers import registry
+            from wotbot.tenants.routing import routes
 
+            routes(self)
             registry(self)
 
     @property

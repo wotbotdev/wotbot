@@ -11,6 +11,7 @@ from wotbot.tenants.binding import (
     TENANT_HEADER,
     bind_principal_tenant,
 )
+from wotbot.tenants.routing import browser_route
 from wotbot.tenants.policy import authorize_request
 from wotbot.tenants.audit import denied
 
@@ -106,7 +107,10 @@ async def authorize_ui_caller(request: Request, scope: str) -> User | None:
 
     session_factory = getattr(request.app.state, "orm_session_factory", None)
     user = await asyncio.to_thread(
-        get_session_user_from_token, token, session_factory=session_factory
+        get_session_user_from_token,
+        token,
+        session_factory=session_factory,
+        route=browser_route(request, token=token),
     )
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired")

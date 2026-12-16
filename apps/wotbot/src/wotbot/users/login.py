@@ -14,6 +14,7 @@ from wotbot.core.config import get_settings
 from wotbot.core.time import utc_now
 from wotbot.tenants.context import all_tenants_scope, tenant_scope
 from wotbot.tenants.models import Tenant
+from wotbot.tenants.routing import BrowserRoute
 from wotbot.users.roles import platform_admin_emails
 from wotbot.users.models import LoginAttempt, UserAccount
 from wotbot.users.oidc import OidcClient, new_secret
@@ -59,9 +60,15 @@ def start_login(
     tenant_id: str | None,
     return_to: str = "/",
     probe: bool = False,
+    route: BrowserRoute | None = None,
 ) -> tuple[str, str]:
+    route = route or BrowserRoute(client.ui_origin)
+    if not route.permits(tenant_id):
+        raise LoginError(403, "Sign-in unavailable")
     state, nonce, verifier = new_secret(), new_secret(), new_secret()
-    url = client.authorization_url(state=state, nonce=nonce, verifier=verifier)
+    url = client.authorization_url(
+        state=state, nonce=nonce, verifier=verifier, ui_origin=route.origin
+    )
     now = utc_now()
     session.execute(delete(LoginAttempt).where(LoginAttempt.expires_at <= now))
     session.add(
@@ -73,6 +80,7 @@ def start_login(
             expires_at=now + LOGIN_ATTEMPT_TTL,
             tenant_id=tenant_id,
             provider_id=client.provider_id,
+            ui_origin=route.origin,
             provider_version=provider_version(client),
             probe=probe,
         )
@@ -82,7 +90,13 @@ def start_login(
 
 
 def finish_login(
-    session: Session, *, code: str, state: str, provider_id: str, issuer: str | None
+    session: Session,
+    *,
+    code: str,
+    state: str,
+    provider_id: str,
+    issuer: str | None,
+    route: BrowserRoute,
 ) -> dict[str, Any]:
     attempt = session.scalar(
         delete(LoginAttempt)
@@ -95,7 +109,9 @@ def finish_login(
     tenant_id = attempt.tenant_id
     client = registry().get(provider_id)
     if (
-        client is None
+        attempt.ui_origin != route.origin
+        or not route.permits(tenant_id)
+        or client is None
         or provider_id != attempt.provider_id
         or provider_version(client) != attempt.provider_version
         or (issuer is not None and issuer != client.issuer)
@@ -105,7 +121,8 @@ def finish_login(
         raise LoginError(400, "Sign-in provider changed")
     session.commit()
     claims = client.verify_id_token(
-        client.exchange_code(code, attempt.code_verifier), nonce=attempt.nonce
+        client.exchange_code(code, attempt.code_verifier, ui_origin=attempt.ui_origin),
+        nonce=attempt.nonce,
     )
     if attempt.probe:
         # A platform-initiated test proves code exchange only. Never issue a session.
@@ -120,7 +137,10 @@ def finish_login(
             account.last_login_at = utc_now()
             account.updated_at = account.last_login_at
             token, expires_at = create_session(
-                session, account.id, ttl=timedelta(hours=get_settings().session_ttl_hours)
+                session,
+                account.id,
+                ttl=timedelta(hours=get_settings().session_ttl_hours),
+                ui_origin=attempt.ui_origin,
             )
             session.commit()
     except (UserConflictError, IntegrityError) as exc:

@@ -129,6 +129,8 @@ Open **Platform sign-in** and log in as `admin@example.org`. In **Tenants → Ma
 `mia@example.org` through **Settings → Users**. The Dex accounts and client
 secret are public. Keep this setup on your machine.
 
+For customer domains, automatic sign-in and trusted reverse-proxy tenant selection, see [Tenant routing](deploy/tenant-routing.md).
+
 For customer SSO or an optional Dex installation with dedicated PostgreSQL storage, see [Deploying OIDC and Dex](./deploy/dex/README.md).
 
 The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).

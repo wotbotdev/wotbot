@@ -22,4 +22,7 @@ staticClients:
     secret: {{ file.Read "/run/secrets/dex_client" | strings.TrimSpace | data.ToJSON }}
     redirectURIs:
       - {{ printf "%s/api/auth/callback/dex" (env.Getenv "DEX_UI_ORIGIN") | data.ToJSON }}
+      {{- range $origin := (env.Getenv "DEX_EXTRA_UI_ORIGINS" "[]" | data.JSONArray) }}
+      - {{ printf "%s/api/auth/callback/dex" $origin | data.ToJSON }}
+      {{- end }}
 staticPasswords: {{ file.Read "/run/secrets/dex_accounts" | data.YAMLArray | data.ToJSON }}

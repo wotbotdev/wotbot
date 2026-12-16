@@ -25,6 +25,7 @@ from wotbot.tenants.context import InvalidTenantIdError, current_tenant_id
 from wotbot.tenants.models import TenantRecord
 from wotbot.tenants.policy import Feature
 from wotbot.tenants.profiles import profiles
+from wotbot.tenants.routing import routes
 from wotbot.tenants.prompting import invalidate_tenant_guidance
 from wotbot.tenants.store import (
     TenantConflictError,
@@ -120,8 +121,10 @@ def list_profiles(_user: User = Depends(_PLATFORM)):
 
 
 def _serialize(record: TenantRecord, *, admin: bool = True) -> dict[str, Any]:
+    routing = routes() if admin else None
     return {
         "id": record.id,
+        **({"login_url": routing.login_url(record.id)} if routing else {}),
         "features": record.features,
         "status": record.status,
         **(

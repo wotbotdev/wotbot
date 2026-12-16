@@ -43,7 +43,8 @@ export async function getLoginMode(): Promise<LoginMode | null> {
 /** The session token of the browser making the current request, if any. */
 export async function sessionToken(): Promise<string | null> {
   try {
-    return (await cookies()).get(SESSION_COOKIE)?.value || null;
+    const value = (await cookies()).get(SESSION_COOKIE)?.value;
+    return value?.startsWith('wbs_') ? value : null;
   } catch {
     // Outside a request there is no browser.
     return null;

@@ -171,7 +171,8 @@ export function TenantAuthentication({
     return <p>Sign-in is off for this development deployment.</p>;
   const current = data.items.find((p) => p.id === tenant.oidc_provider);
   const chosen = data.items.find((p) => p.id === selected);
-  const login = '/t/' + tenant.id + '/login';
+  const direct = '/t/' + tenant.id + '/login';
+  const login = tenant.login_url ?? direct;
   return (
     <div className="grid items-start gap-5 lg:grid-cols-2">
       <Card className="min-w-0">
@@ -212,6 +213,11 @@ export function TenantAuthentication({
           />
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <code className="break-all">{login}</code>
+            {tenant.login_url && (
+              <span className="basis-full text-muted-foreground">
+                Central login <code>{direct}</code>
+              </span>
+            )}
             <Button
               variant="outline"
               size="sm"

@@ -59,6 +59,8 @@ Terminate HTTPS at your reverse proxy. Route the issuer path unchanged to `127.0
 
 To rotate accounts, update the private list and recreate `dex-persistent`. Recreate both the API and Dex when rotating the shared client secret. For the database, change the existing PostgreSQL role password as well as the mounted file. Replacing the initialization file alone leaves an existing role unchanged. Deactivate departing users in WoTBot immediately to end their application sessions and disable owned keys.
 
+For multiple UI domains, register the additional origins with [tenant routing](../tenant-routing.md) and set `DEX_EXTRA_UI_ORIGINS` for persistent Dex.
+
 ## Verify and assign
 
 Sign in at `/platform/login`. Open **Authentication providers** and run **Test connection** and **Test sign-in**. The second test uses a new tab and preserves your administration session. Assign providers under **Tenants → Manage → Authentication**, including for the initial default tenant. Invite an administrator and share the tenant link. Every invited Dex user also needs a corresponding entry in the private account list.

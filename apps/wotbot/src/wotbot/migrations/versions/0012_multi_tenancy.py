@@ -237,6 +237,7 @@ def _create_users() -> None:
         sa.Column("tenant_id", sa.Text()),
         sa.Column("provider_id", sa.Text(), nullable=False),
         sa.Column("provider_version", sa.Text(), nullable=False),
+        sa.Column("ui_origin", sa.Text(), nullable=False),
     )
     op.create_index("ix_user_sessions_user_id", "user_sessions", ["user_id"])
     op.create_table(
@@ -249,6 +250,7 @@ def _create_users() -> None:
         sa.Column("tenant_id", sa.Text()),
         sa.Column("provider_id", sa.Text(), nullable=False),
         sa.Column("provider_version", sa.Text(), nullable=False),
+        sa.Column("ui_origin", sa.Text(), nullable=False),
         sa.Column("probe", sa.Boolean(), nullable=False),
     )
 

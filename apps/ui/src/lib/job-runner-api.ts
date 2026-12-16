@@ -1,3 +1,4 @@
+import { uiContext } from '@/lib/ui-context';
 import { browserAuthorization } from '@/lib/backend-auth';
 import { backendUnavailableResponse, getJobRunnerUrl } from '@/lib/backend-env';
 import { tenantHeaders } from '@/lib/tenant';
@@ -21,6 +22,7 @@ export async function jobRunnerFetch(
         ...(init.headers instanceof Headers
           ? Object.fromEntries(init.headers.entries())
           : (init.headers ?? {})),
+        ...(await uiContext(authorization)),
       },
     });
   } catch (error) {

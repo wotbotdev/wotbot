@@ -1,5 +1,15 @@
 import { NextResponse, type NextRequest } from 'next/server';
 
+import { getWotbotUrl } from '@/lib/backend-env';
+import { TENANT_HEADER } from '@/lib/tenant-selection';
+import {
+  resolveRoute,
+  restrictedPath,
+  type TenantRoutes,
+  UI_ORIGIN,
+  UI_TENANT,
+  UI_SIGNATURE,
+} from '@/lib/tenant-routing';
 import { isPanelHostname, toPanelLabel } from '@/lib/panel-origin';
 
 /**
@@ -43,6 +53,73 @@ function isCrossOriginWrite(request: NextRequest): boolean {
   return site !== null && site !== 'same-origin';
 }
 
+// The API validates the deployment file at startup. Keep its non-secret
+// routing table in memory and retry if the API was still starting.
+let routing: Promise<TenantRoutes> | undefined;
+async function loadRoutes(): Promise<TenantRoutes> {
+  const response = await fetch(getWotbotUrl() + '/api/auth/routing', {
+    headers: { Authorization: 'Bearer ' + process.env.INTERNAL_API_KEY },
+    signal: AbortSignal.timeout(5000),
+    redirect: 'error',
+  });
+  if (!response.ok) throw new Error('Cannot read tenant routing');
+  const config = await response.json();
+  if (
+    !config?.central ||
+    !config.domains ||
+    !Array.isArray(config.proxy_domains)
+  )
+    throw new Error('Missing tenant routing');
+  return config;
+}
+
+async function appRequest(request: NextRequest) {
+  const headers = new Headers(request.headers);
+  for (const header of [UI_ORIGIN, UI_TENANT, UI_SIGNATURE, TENANT_HEADER])
+    headers.delete(header);
+  if (
+    process.env.WOTBOT_TENANT_ROUTING_FILE &&
+    process.env.WOTBOT_AUTH_MODE !== 'development'
+  ) {
+    let routes;
+    try {
+      routing ??= loadRoutes();
+      routes = await routing;
+    } catch {
+      routing = undefined;
+      return new NextResponse('Sign-in unavailable', { status: 503 });
+    }
+    const route = resolveRoute(routes, request.headers);
+    if (typeof route === 'number')
+      return new NextResponse('Access denied', { status: route });
+    headers.set(UI_ORIGIN, route.origin);
+    if (route.tenant) {
+      const { pathname, searchParams } = request.nextUrl;
+      if (restrictedPath(pathname))
+        return new NextResponse('Not found', { status: 404 });
+      headers.set(UI_TENANT, route.tenant);
+      if (
+        pathname === '/login' &&
+        request.method === 'GET' &&
+        !searchParams.has('error') &&
+        !searchParams.has('signedOut')
+      ) {
+        const query = new URLSearchParams({
+          returnTo: searchParams.get('returnTo') ?? '/',
+        });
+        return new NextResponse(null, {
+          status: 303,
+          headers: {
+            Location: route.origin + '/api/auth/login?' + query,
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+    }
+  }
+  return NextResponse.next({ request: { headers } });
+}
+
 export function proxy(request: NextRequest) {
   if (isCrossOriginWrite(request)) {
     return NextResponse.json(
@@ -58,7 +135,7 @@ export function proxy(request: NextRequest) {
   const hostname = host.split(':')[0].toLowerCase();
 
   if (!isPanelHostname(hostname)) {
-    return NextResponse.next();
+    return appRequest(request);
   }
 
   // The host must match the document it is asking for. Without this every panel

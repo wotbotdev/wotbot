@@ -27,6 +27,7 @@ services:
         exec dex serve /tmp/config.yaml
     environment:
       DEX_ISSUER: "${DEX_ISSUER:?Set the public Dex issuer}"
+      DEX_EXTRA_UI_ORIGINS: "${DEX_EXTRA_UI_ORIGINS:-[]}"
       DEX_UI_ORIGIN: "${PUBLIC_UI_ORIGIN:?Set the public UI origin}"
     volumes:
       - ./dex/production.tmpl:/etc/dex/production.tmpl:ro

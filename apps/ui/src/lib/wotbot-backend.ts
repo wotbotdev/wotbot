@@ -1,3 +1,4 @@
+import { uiContext } from '@/lib/ui-context';
 import { browserAuthorization } from '@/lib/backend-auth';
 import { backendUnavailableResponse, getWotbotUrl } from '@/lib/backend-env';
 import { tenantHeaders } from '@/lib/tenant';
@@ -18,6 +19,7 @@ export async function wotbotBrowserHeaders(): Promise<Record<string, string>> {
   return {
     ...(authorization ? { Authorization: authorization } : {}),
     ...(await tenantHeaders()),
+    ...(await uiContext(authorization)),
   };
 }
 
@@ -28,7 +30,7 @@ async function buildHeaders(
   const merged = new Headers(headers);
   const own = asServer
     ? internalApiKey
-      ? { Authorization: `Bearer ${internalApiKey}` }
+      ? { Authorization: 'Bearer ' + internalApiKey, ...(await uiContext()) }
       : {}
     : await wotbotBrowserHeaders();
   for (const [name, value] of Object.entries(own)) {

@@ -97,6 +97,7 @@ class FakeProvider:
             return httpx.Response(200, json={"keys": [jwk]})
         if url == ISSUER + "/token":
             form = parse_qs(request.content.decode())
+            self.exchanged_redirect = form["redirect_uri"][0]
             claims, challenge = self.codes.pop(form["code"][0], (None, None))
             if claims is None or code_challenge(form["code_verifier"][0]) != challenge:
                 return httpx.Response(400, json={"error": "invalid_grant"})
@@ -108,10 +109,12 @@ class FakeProvider:
         algorithm = self.signing.get("algorithm", "RS256")
         return jwt.encode(claims, key, algorithm=algorithm, headers={"kid": "k1"})
 
-    def authorize(self, authorization_url: str, **claims: Any) -> tuple[str, str]:
+    def authorize(
+        self, authorization_url: str, *, origin="https://ui.example.org", **claims: Any
+    ) -> tuple[str, str]:
         """Act as the user signing in; returns the code and state for the callback."""
         query = parse_qs(urlparse(authorization_url).query)
-        assert query["redirect_uri"] == ["https://ui.example.org/api/auth/callback" + self.callback]
+        assert query["redirect_uri"] == [origin + "/api/auth/callback" + self.callback]
         now = int(time.time())
         full = {
             "iss": self.issuer,
@@ -196,6 +199,99 @@ class LoginTestCase(unittest.TestCase):
         return me.json()
 
     # -- tests -----------------------------------------------------------------------
+
+    def test_customer_origin_binds_login_session_and_logout(self):
+        import hashlib
+        import hmac
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "routes.yaml"
+        path.write_text(
+            "domains: {a.example.org: alpha, b.example.org: alpha}\nproxy_domains: [proxy.example.org]"
+        )
+        settings = get_settings()
+        settings.wotbot_tenant_routing_file = str(path)
+        settings.internal_api_key = "test-internal"
+        self.client.app.state.settings = settings
+        self._invite("alpha", "ada@example.org")
+        origin = "https://a.example.org"
+        alias = "https://b.example.org"
+        internal = {"Authorization": "Bearer test-internal"}
+        self.assertEqual(self.client.get("/api/auth/routing").status_code, 401)
+        self.assertEqual(
+            self.client.get("/api/auth/routing", headers=internal).json()["domains"][origin],
+            "alpha",
+        )
+
+        def route(host, tenant="alpha"):
+            return {"X-WoTBot-UI-Origin": host, "X-WoTBot-UI-Tenant": tenant}
+
+        def login():
+            started = self.client.post(
+                "/api/auth/login", json=self.destination, headers={**internal, **route(origin)}
+            )
+            self.assertEqual(started.status_code, 200)
+            code, state = self.provider.authorize(
+                started.json()["authorization_url"],
+                origin=origin,
+                email="ada@example.org",
+                sub="ada",
+                email_verified=True,
+            )
+            return {"code": code, "state": state}
+
+        for destination in [{"context": "platform"}, {"context": "tenant", "tenant_id": "other"}]:
+            self.assertEqual(
+                self.client.post(
+                    "/api/auth/login", json=destination, headers={**internal, **route(origin)}
+                ).status_code,
+                403,
+            )
+        attempt = login()
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/callback", json=attempt, headers={**internal, **route(alias)}
+            ).status_code,
+            400,
+        )
+        self.assertIn(attempt["code"], self.provider.codes)
+        result = self.client.post(
+            "/api/auth/callback", json=login(), headers={**internal, **route(origin)}
+        )
+        token = result.json()["session_token"]
+        self.assertEqual(self.provider.exchanged_redirect, origin + "/api/auth/callback")
+
+        def signed(host):
+            signature = hmac.new(
+                b"test-internal", f"{host}\nalpha\n{token}".encode(), hashlib.sha256
+            ).hexdigest()
+            return {
+                **route(host),
+                "Authorization": "Bearer " + token,
+                "X-WoTBot-UI-Signature": signature,
+            }
+
+        self.assertEqual(self.client.get("/api/me", headers=signed(alias)).status_code, 401)
+        self.assertEqual(
+            self.client.get("/api/me", headers={**signed(alias), **route(origin)}).status_code, 403
+        )
+        self.assertEqual(
+            self.client.get("/api/me", headers={"Authorization": "Bearer " + token}).status_code,
+            403,
+        )
+        self.assertIsNone(
+            self.client.post("/api/auth/logout", headers=signed(alias)).json()["logout_url"]
+        )
+        self.assertEqual(self.client.get("/api/me", headers=signed(origin)).status_code, 200)
+        logout = self.client.post("/api/auth/logout", headers=signed(origin)).json()["logout_url"]
+        self.assertEqual(
+            parse_qs(urlparse(logout).query)["post_logout_redirect_uri"],
+            [origin + "/login?signedOut=1"],
+        )
+        self.assertEqual(self.client.get("/api/me", headers=signed(origin)).status_code, 401)
 
     def test_shared_provider_isolates_invitations_and_bound_identities(self):
         claims = dict(sub="mia", email="mia@example.org", email_verified=True)

@@ -482,6 +482,10 @@ Provide `oidc_provider` on `POST /api/tenants` in OIDC mode. To change it, send 
 
 After switching providers, verify each identity independently. Platform administrators use **Administrators → Reset identity** for tenant admins (`POST /api/tenants/{id}/admins/{user_id}/reset-identity`). Tenant admins do the same for members in **Settings → Users** (`POST /api/users/{user_id}/reset-identity`). This ends the account’s sessions and lets the next verified sign-in for that address bind the new identity. Review the audit log for assignment and reset events. Account IDs, job ownership and API keys remain unchanged. Revoke integration keys separately if ownership is changing.
 
+#### Customer domains
+
+Use [tenant routing](../../deploy/tenant-routing.md) to bind a UI domain to a tenant or accept a tenant from a trusted reverse proxy on designated hosts. The central login remains available. The UI loads the routing table through the internal `GET /api/auth/routing` endpoint. Platform tenant responses include `login_url` when routing is enabled. A null value means the central direct link applies.
+
 #### Upgrading tenant sign-in
 
 Follow the [upgrade sequence](#upgrading-platform-accounts-and-keys) before starting the new services. With both `OIDC_ISSUER` and `OIDC_CLIENT_ID` configured during migration, the default tenant starts with the `legacy` provider. Otherwise, assign a provider under **Tenants → Manage → Authentication** before inviting the first tenant administrator. Platform sign-in uses `WOTBOT_PLATFORM_OIDC_PROVIDER` independently.

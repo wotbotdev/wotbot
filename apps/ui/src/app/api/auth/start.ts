@@ -1,3 +1,4 @@
+import { UI_TENANT } from '@/lib/tenant-routing';
 import { NextRequest } from 'next/server';
 
 import { redirectTo, signInFailed } from '@/app/api/auth/redirect';
@@ -17,6 +18,12 @@ import { fetchWotbot } from '@/lib/wotbot-backend';
  * can slip their own sign-in into someone else's browser.
  */
 export async function startSignIn(req: NextRequest, tenantId: string | null) {
+  const fixed = req.headers.get(UI_TENANT);
+  if (fixed) {
+    if (tenantId === null || (tenantId && tenantId !== fixed))
+      return signInFailed('not-allowed');
+    tenantId = fixed;
+  }
   const returnTo = getLocalReturnTo(
     req.nextUrl.searchParams.get('returnTo') ?? undefined,
     tenantId === null ? '/platform' : '/',

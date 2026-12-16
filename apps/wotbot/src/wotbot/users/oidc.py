@@ -97,9 +97,10 @@ class OidcClient:
         self.client_secret = settings.oidc_client_secret
         self.scopes = settings.oidc_scopes
         self.ui_origin = settings.public_ui_origin.rstrip("/")
-        self.redirect_uri = self.ui_origin + "/api/auth/callback"
+        self.callback_path = "/api/auth/callback"
         if provider_id != "legacy":
-            self.redirect_uri += "/" + provider_id
+            self.callback_path += "/" + provider_id
+        self.redirect_uri = self.ui_origin + self.callback_path
         self.internal_url = settings.oidc_internal_issuer_url.rstrip("/")
         self._http = httpx.Client(transport=transport, timeout=_TIMEOUT_SECONDS)
         self._lock = threading.Lock()
@@ -195,11 +196,13 @@ class OidcClient:
 
     # -- flow ----------------------------------------------------------------------
 
-    def authorization_url(self, *, state: str, nonce: str, verifier: str) -> str:
+    def authorization_url(
+        self, *, state: str, nonce: str, verifier: str, ui_origin: str | None = None
+    ) -> str:
         query = {
             "response_type": "code",
             "client_id": self.client_id,
-            "redirect_uri": self.redirect_uri,
+            "redirect_uri": (ui_origin or self.ui_origin) + self.callback_path,
             "scope": self.scopes,
             "state": state,
             "nonce": nonce,
@@ -210,13 +213,13 @@ class OidcClient:
         separator = "&" if "?" in endpoint else "?"
         return endpoint + separator + urlencode(query)
 
-    def exchange_code(self, code: str, verifier: str) -> str:
+    def exchange_code(self, code: str, verifier: str, *, ui_origin: str | None = None) -> str:
         """Redeem the authorization code; returns the raw ID token."""
         provider = self.provider()
         data = {
             "grant_type": "authorization_code",
             "code": code,
-            "redirect_uri": self.redirect_uri,
+            "redirect_uri": (ui_origin or self.ui_origin) + self.callback_path,
             "client_id": self.client_id,
             "code_verifier": verifier,
         }
@@ -228,7 +231,9 @@ class OidcClient:
                 data["client_secret"] = self.client_secret
         try:
             response = self._http.post(
-                self._backchannel(provider.token_endpoint), data=data, auth=auth
+                self._backchannel(provider.token_endpoint),
+                data=data,
+                auth=auth or httpx.USE_CLIENT_DEFAULT,
             )
         except httpx.HTTPError as exc:
             raise OidcError(f"The token request failed: {exc}") from exc
@@ -269,7 +274,7 @@ class OidcClient:
             raise InvalidIdTokenError("Invalid ID token: nonce mismatch")
         return claims
 
-    def logout_url(self) -> str | None:
+    def logout_url(self, *, ui_origin: str | None = None, routed: bool = False) -> str | None:
         """Where to end the provider session too, if it supports RP-initiated logout."""
         try:
             endpoint = self.provider().end_session_endpoint
@@ -277,7 +282,6 @@ class OidcClient:
             return None
         if not endpoint:
             return None
-        query = urlencode(
-            {"client_id": self.client_id, "post_logout_redirect_uri": self.ui_origin + "/login"}
-        )
+        target = (ui_origin or self.ui_origin) + ("/login?signedOut=1" if routed else "/login")
+        query = urlencode({"client_id": self.client_id, "post_logout_redirect_uri": target})
         return endpoint + ("&" if "?" in endpoint else "?") + query

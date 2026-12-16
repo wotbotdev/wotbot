@@ -1,0 +1,9 @@
+# PUBLIC_UI_ORIGIN stays separate and serves the central login and platform.
+# The first fixed host for each tenant is its preferred login URL.
+domains:
+  acme.copilot.example.org: acme
+  assistent.kunde.de: kunde
+
+# Only enable on hosts behind a proxy that replaces X-WoTBot-Tenant.
+proxy_domains:
+  - embedded.example.org

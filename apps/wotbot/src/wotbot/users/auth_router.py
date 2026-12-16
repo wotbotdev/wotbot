@@ -6,7 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete
 
-from wotbot.core.api_dependencies import SessionDep, verify_internal_api_key
+from wotbot.core.api_dependencies import (
+    SessionDep,
+    require_internal_credential,
+    verify_internal_api_key,
+)
+from wotbot.tenants.routing import browser_route, routes
 from wotbot.core.config import get_settings
 from wotbot.users.login import LOGIN_ATTEMPT_TTL, LoginError, destination, finish_login, start_login
 from wotbot.users.models import UserSession
@@ -53,14 +58,22 @@ def auth_config() -> dict[str, str]:
     return {"login": "oidc" if get_settings().sign_in_enabled else "none"}
 
 
+@router.get("/routing", dependencies=[Depends(require_internal_credential)])
+def routing():
+    return routes()
+
+
 @router.post("/login", dependencies=[Depends(verify_internal_api_key)])
-def login(body: LoginRequest, session: SessionDep) -> dict[str, Any]:
+def login(request: Request, body: LoginRequest, session: SessionDep) -> dict[str, Any]:
     if not get_settings().sign_in_enabled:
         raise HTTPException(404, "Sign-in is not configured")
+    route = browser_route(request)
+    if not route.permits(body.tenant_id):
+        raise HTTPException(403, "Sign-in unavailable")
     try:
         client = destination(session, body.tenant_id)
         url, state = start_login(
-            session, client, tenant_id=body.tenant_id, return_to=body.return_to
+            session, client, tenant_id=body.tenant_id, return_to=body.return_to, route=route
         )
     except LoginError as exc:
         raise HTTPException(exc.status, exc.detail) from exc
@@ -74,9 +87,9 @@ def login(body: LoginRequest, session: SessionDep) -> dict[str, Any]:
 
 
 @router.post("/callback", dependencies=[Depends(verify_internal_api_key)])
-def callback(body: CallbackRequest, session: SessionDep) -> dict[str, Any]:
+def callback(request: Request, body: CallbackRequest, session: SessionDep) -> dict[str, Any]:
     try:
-        return finish_login(session, **body.model_dump())
+        return finish_login(session, route=browser_route(request), **body.model_dump())
     except LoginError as exc:
         raise HTTPException(exc.status, exc.detail) from exc
     except InvalidIdTokenError as exc:
@@ -88,15 +101,20 @@ def callback(body: CallbackRequest, session: SessionDep) -> dict[str, Any]:
 @router.post("/logout")
 def logout(request: Request, session: SessionDep) -> dict[str, str | None]:
     token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-    row = session.scalar(
-        delete(UserSession)
-        .where(UserSession.token_hash == hash_session_token(token))
-        .returning(UserSession)
+    route = browser_route(request, token=token)
+    statement = delete(UserSession).where(
+        UserSession.token_hash == hash_session_token(token),
+        UserSession.ui_origin == route.origin,
     )
+    if route.tenant_id:
+        statement = statement.where(UserSession.tenant_id == route.tenant_id)
+    row = session.scalar(statement.returning(UserSession))
     session.commit()
-    client = registry().get(row.provider_id) if row else None
+    if row is None:
+        return {"logout_url": None}
+    client = registry().get(row.provider_id)
     return {
-        "logout_url": client.logout_url()
+        "logout_url": client.logout_url(ui_origin=route.origin, routed=route.tenant_id is not None)
         if client and row.provider_version == provider_version(client)
         else None
     }

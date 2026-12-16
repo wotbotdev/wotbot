@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from wotbot.core.time import utc_now
 from wotbot.core.config import get_settings
 from wotbot.tenants.models import Tenant
+from wotbot.tenants.routing import BrowserRoute
 from wotbot.users.providers import registry, provider_version
 from wotbot.tenants.context import all_tenants_scope, current_tenant_id
 from wotbot.users.models import UserAccount, UserRecord, UserSession, to_record
@@ -110,11 +111,13 @@ def _binding(session: Session, account: UserAccount) -> tuple[str, str] | None:
     return (name, provider_version(client)) if client else None
 
 
-def create_session(session: Session, user_id: str, *, ttl: timedelta) -> tuple[str, datetime]:
+def create_session(
+    session: Session, user_id: str, *, ttl: timedelta, ui_origin: str | None = None
+) -> tuple[str, datetime]:
     """Store a new session for ``user_id``; returns the bearer token and its expiry."""
     account = get_account(session, user_id)
     binding = _binding(session, account) if account else None
-    if not binding:
+    if account is None or not binding:
         raise ValueError("No account or assigned provider")
     token = SESSION_TOKEN_PREFIX + secrets.token_urlsafe(32)
     now = utc_now()
@@ -127,6 +130,7 @@ def create_session(session: Session, user_id: str, *, ttl: timedelta) -> tuple[s
             tenant_id=account.tenant_id,
             provider_id=binding[0],
             provider_version=binding[1],
+            ui_origin=ui_origin or get_settings().public_ui_origin.rstrip("/"),
             user_id=user_id,
             created_at=now,
             expires_at=expires_at,
@@ -136,7 +140,9 @@ def create_session(session: Session, user_id: str, *, ttl: timedelta) -> tuple[s
     return token, expires_at
 
 
-def resolve_session(session: Session, token: str) -> UserAccount | None:
+def resolve_session(
+    session: Session, token: str, *, route: BrowserRoute | None = None
+) -> UserAccount | None:
     """The active user a live session token belongs to, in any tenant."""
     if not token.startswith(SESSION_TOKEN_PREFIX):
         return None
@@ -152,8 +158,11 @@ def resolve_session(session: Session, token: str) -> UserAccount | None:
     if not pair:
         return None
     account, stored = pair
+    route = route or BrowserRoute(get_settings().public_ui_origin.rstrip("/"))
     if (
-        not account.is_active
+        stored.ui_origin != route.origin
+        or not route.permits(stored.tenant_id)
+        or not account.is_active
         or stored.tenant_id != account.tenant_id
         or _binding(session, account) != (stored.provider_id, stored.provider_version)
     ):
@@ -162,10 +171,12 @@ def resolve_session(session: Session, token: str) -> UserAccount | None:
 
 
 def delete_session(session: Session, token: str) -> bool:
-    result = session.execute(
-        delete(UserSession).where(UserSession.token_hash == hash_session_token(token))
+    removed = session.scalar(
+        delete(UserSession)
+        .where(UserSession.token_hash == hash_session_token(token))
+        .returning(UserSession.id)
     )
-    return bool(result.rowcount)
+    return removed is not None
 
 
 def get_account(session: Session, user_id: str) -> UserAccount | None:

@@ -57,8 +57,8 @@ class UserAccount(TenantScoped, Base):
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    # Accounts always specify the tenant explicitly at the database boundary.
-    tenant_id: Mapped[str | None] = mapped_column(
+    # Keep the tenant filter, but platform accounts explicitly store NULL here.
+    tenant_id: Mapped[str | None] = mapped_column(  # type: ignore[assignment]
         Text,
         ForeignKey("tenants.id", ondelete="RESTRICT", name="fk_users_tenant_id"),
         nullable=True,
@@ -108,6 +108,7 @@ class UserSession(Base):
     tenant_id: Mapped[str | None] = mapped_column(Text)
     provider_id: Mapped[str] = mapped_column(Text)
     provider_version: Mapped[str] = mapped_column(Text)
+    ui_origin: Mapped[str] = mapped_column(Text)
 
 
 class LoginAttempt(Base):
@@ -127,6 +128,7 @@ class LoginAttempt(Base):
     tenant_id: Mapped[str | None] = mapped_column(Text)
     provider_id: Mapped[str] = mapped_column(Text)
     provider_version: Mapped[str] = mapped_column(Text)
+    ui_origin: Mapped[str] = mapped_column(Text)
 
 
 @dataclass(frozen=True)

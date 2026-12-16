@@ -12,6 +12,7 @@ from wotbot.core.time import utc_now
 from wotbot.tenants.models import Tenant
 from wotbot.users.models import UserAccount
 from wotbot.users.roles import current_role
+from wotbot.tenants.routing import BrowserRoute, browser_route
 from wotbot.users.store import SESSION_TOKEN_PREFIX, get_account, resolve_session
 
 SERVICE_NAME_HEADER = "X-Registry-Service"
@@ -49,7 +50,7 @@ def _get_service_user(request: Request) -> User | None:
     )
 
 
-def get_api_key_user(request: Request) -> User | None:
+def get_api_key_user(request: Request, *, allow_session: bool = True) -> User | None:
     """The principal behind the bearer token: a login session or an API key."""
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
@@ -58,7 +59,11 @@ def get_api_key_user(request: Request) -> User | None:
     token = auth_header[7:]
     session_factory = getattr(request.app.state, "orm_session_factory", None)
     if token.startswith(SESSION_TOKEN_PREFIX):
-        return get_session_user_from_token(token, session_factory=session_factory)
+        if not allow_session:
+            return None
+        return get_session_user_from_token(
+            token, session_factory=session_factory, route=browser_route(request, token=token)
+        )
     if token.startswith(RUN_TOKEN_PREFIX):
         if not request.url.path.startswith(RUN_TOKEN_ROUTES):
             return None
@@ -90,9 +95,11 @@ def get_account_principal(user_id: str, *, session_factory=None) -> User | None:
         return principal_for_account(account)
 
 
-def get_session_user_from_token(token: str, *, session_factory=None) -> User | None:
+def get_session_user_from_token(
+    token: str, *, session_factory=None, route: BrowserRoute | None = None
+) -> User | None:
     with (session_factory or get_session_factory())() as session:
-        account = resolve_session(session, token)
+        account = resolve_session(session, token, route=route)
         return (
             principal_for_account(account)
             if account is not None and _account_active(session, account)
