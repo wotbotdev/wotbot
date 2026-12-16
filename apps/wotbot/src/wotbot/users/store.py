@@ -13,6 +13,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from wotbot.core.time import utc_now
+from wotbot.core.config import get_settings
+from wotbot.tenants.models import Tenant
+from wotbot.users.providers import registry, provider_version
 from wotbot.tenants.context import all_tenants_scope, current_tenant_id
 from wotbot.users.models import UserAccount, UserRecord, UserSession, to_record
 
@@ -21,7 +24,7 @@ _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class UserConflictError(ValueError):
-    """Another account already uses this email address."""
+    """Another account already uses this email address in this tenant."""
 
 
 def normalize_email(value: str) -> str:
@@ -45,7 +48,6 @@ def get_user(session: Session, user_id: str) -> UserAccount | None:
 
 def create_user(session: Session, *, email: str, role: str, display_name: str = "") -> UserAccount:
     from wotbot.users.roles import platform_admin_emails
-    from wotbot.core.config import get_settings
 
     email = normalize_email(email)
     if role != "platform_admin" and email in platform_admin_emails(get_settings()):
@@ -87,8 +89,33 @@ def hash_session_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def reset_identity(session: Session, account: UserAccount) -> None:
+    account.oidc_provider = account.oidc_issuer = account.oidc_subject = None
+    account.updated_at = utc_now()
+    delete_sessions_for(session, account.id)
+    # First binding checks updated_at to reject attempts started before approval.
+
+
+def _binding(session: Session, account: UserAccount) -> tuple[str, str] | None:
+    settings = get_settings()
+    if not settings.sign_in_enabled:
+        return ("development", "development")
+    name = settings.wotbot_platform_oidc_provider
+    if account.tenant_id:
+        tenant = session.get(Tenant, account.tenant_id)
+        if not tenant or not tenant.oidc_provider:
+            return None
+        name = tenant.oidc_provider
+    client = registry().get(name)
+    return (name, provider_version(client)) if client else None
+
+
 def create_session(session: Session, user_id: str, *, ttl: timedelta) -> tuple[str, datetime]:
     """Store a new session for ``user_id``; returns the bearer token and its expiry."""
+    account = get_account(session, user_id)
+    binding = _binding(session, account) if account else None
+    if not binding:
+        raise ValueError("No account or assigned provider")
     token = SESSION_TOKEN_PREFIX + secrets.token_urlsafe(32)
     now = utc_now()
     expires_at = now + ttl
@@ -97,6 +124,9 @@ def create_session(session: Session, user_id: str, *, ttl: timedelta) -> tuple[s
         UserSession(
             id=str(uuid.uuid4()),
             token_hash=hash_session_token(token),
+            tenant_id=account.tenant_id,
+            provider_id=binding[0],
+            provider_version=binding[1],
             user_id=user_id,
             created_at=now,
             expires_at=expires_at,
@@ -111,15 +141,22 @@ def resolve_session(session: Session, token: str) -> UserAccount | None:
     if not token.startswith(SESSION_TOKEN_PREFIX):
         return None
     with all_tenants_scope():
-        account = session.scalar(
-            select(UserAccount)
+        pair = session.execute(
+            select(UserAccount, UserSession)
             .join(UserSession, UserSession.user_id == UserAccount.id)
             .where(
                 UserSession.token_hash == hash_session_token(token),
                 UserSession.expires_at > utc_now(),
             )
-        )
-    if account is None or not account.is_active:
+        ).one_or_none()
+    if not pair:
+        return None
+    account, stored = pair
+    if (
+        not account.is_active
+        or stored.tenant_id != account.tenant_id
+        or _binding(session, account) != (stored.provider_id, stored.provider_version)
+    ):
         return None
     return account
 

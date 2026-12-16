@@ -79,7 +79,7 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0015_platform_administration"]
+    assert script.get_heads() == ["0016_tenant_authentication"]
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
 
@@ -502,7 +502,9 @@ def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignme
         command.upgrade(config, "head")
     with get_session_factory()() as session:
         assert resolve_session(session, old) is None
-        assert resolve_session(session, valid).id == admin_id
+        assert resolve_session(session, valid) is None
+        valid, _ = create_session(session, admin_id, ttl=timedelta(hours=1))
+        session.commit()
         assert (
             session.scalar(
                 text("select owner_user_id from threads where id=:id"), {"id": job.job_thread_id}
@@ -533,3 +535,52 @@ def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignme
     recovered = asyncio.run(store.get_job(job.id))
     assert recovered.owner_user_id == admin_id and recovered.owner_api_key_id is None
     assert not recovered.requires_reassignment and not recovered.enabled
+
+
+def test_oidc_upgrade_keeps_legacy_bindings_and_expires_sessions(monkeypatch, capsys):
+    import json
+    from wotbot.core.config import get_settings
+    from wotbot.tenants.preflight import main as inventory
+    from wotbot.users.store import create_session, create_user, resolve_session
+
+    config = _alembic_config()
+    issuer = "https://login.example.org"
+    monkeypatch.setattr(get_settings(), "oidc_issuer", issuer)
+    monkeypatch.setattr(get_settings(), "oidc_client_id", "legacy-ui")
+    with get_session_factory()() as session:
+        user = create_user(session, email="legacy@example.org", role="admin")
+        user.oidc_issuer = issuer
+        user.oidc_subject = "original"
+        session.commit()
+    command.downgrade(config, "0015_platform_administration")
+    try:
+        with get_connection_pool().connection() as conn:
+            conn.execute(
+                """INSERT INTO user_sessions(id,token_hash,user_id,expires_at)
+                VALUES ('session','hash',%s,now()+interval '1 hour')""",
+                (user.id,),
+            )
+        inventory()
+        report = json.loads(capsys.readouterr().out)["authentication"]
+        assert report["existing_tenant_provider"] == "legacy"
+        assert report["sessions_to_expire"] == 1
+        assert report["tenants"][0]["bound_accounts"] == 1
+    finally:
+        command.upgrade(config, "head")
+    with get_connection_pool().connection() as conn:
+        assert conn.execute("SELECT id FROM user_sessions").fetchone() is None
+        row = conn.execute(
+            """SELECT u.id, u.oidc_subject, u.oidc_provider, t.oidc_provider AS assigned
+            FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE u.id=%s""",
+            (user.id,),
+        ).fetchone()
+        assert row == {
+            "id": user.id,
+            "oidc_subject": "original",
+            "oidc_provider": "legacy",
+            "assigned": "legacy",
+        }
+    monkeypatch.setattr(get_settings(), "wotbot_auth_mode", "oidc")
+    with get_session_factory()() as session:
+        token, _ = create_session(session, user.id, ttl=timedelta(minutes=10))
+        assert resolve_session(session, token).id == user.id

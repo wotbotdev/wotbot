@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from wotbot.auth import User, require_scopes
@@ -20,6 +20,7 @@ from wotbot.users.store import (
     UserConflictError,
     create_user,
     delete_sessions_for,
+    reset_identity,
     get_user,
     list_users,
 )
@@ -127,5 +128,27 @@ def delete_user_route(
     # Sessions and the user's API keys go with the account (foreign keys).
     row = _target(session, user_id, caller, changes_access=True)
     session.delete(row)
+    session.commit()
+    return Response(status_code=204)
+
+
+@router.post("/users/{user_id}/reset-identity", status_code=204)
+def reset_member(
+    user_id: str, request: Request, session: SessionDep, caller: User = Depends(_MANAGE)
+):
+    from sqlalchemy import select
+    from wotbot.tenants.audit import audit
+
+    if caller.role != "admin" or caller.auth_type not in {"session", "development"}:
+        raise HTTPException(403, "A tenant administrator is required")
+    row = session.scalar(
+        select(UserAccount)
+        .where(UserAccount.id == user_id, UserAccount.role == "member")
+        .with_for_update()
+    )
+    if not row:
+        raise HTTPException(404, "Member not found")
+    reset_identity(session, row)
+    audit(session, request, caller, "member.reset_identity", row.tenant_id, row.id)
     session.commit()
     return Response(status_code=204)

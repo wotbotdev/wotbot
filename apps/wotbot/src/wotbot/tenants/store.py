@@ -40,6 +40,7 @@ def to_record(row: Tenant) -> TenantRecord:
         prompt_extra=row.prompt_extra,
         branding=dict(row.branding or {}),
         status=row.status,
+        oidc_provider=row.oidc_provider,
         inference_profile=row.inference_profile,
         index_status=row.index_status,
         sync_pending=row.reconcile_id is not None,
@@ -66,6 +67,7 @@ def create_tenant(
     prompt_extra: str = "",
     branding: dict[str, Any] | None = None,
     features: Mapping[Feature, bool] | None = None,
+    oidc_provider: str | None = None,
     inference_profile: str | None = None,
 ) -> TenantRecord:
     now = utc_now()
@@ -76,6 +78,7 @@ def create_tenant(
         prompt_extra=prompt_extra,
         branding=branding or {},
         features={str(k): v for k, v in (features or {}).items()},
+        oidc_provider=oidc_provider,
         inference_profile=inference_profile,
         embedding_signature=signature(resolve(get_settings(), inference_profile)),
         created_at=now,
@@ -99,6 +102,7 @@ def update_tenant(
     branding: dict[str, Any] | None = None,
     status: str | None = None,
     features: Mapping[Feature, bool] | None = None,
+    oidc_provider: str | None = None,
     inference_profile: str | None = None,
     assign_profile: bool = False,
 ) -> TenantRecord | None:
@@ -112,6 +116,12 @@ def update_tenant(
     if row is None:
         return None
     prior = from_row(row)
+    if oidc_provider and row.oidc_provider != oidc_provider:
+        from wotbot.users.models import LoginAttempt, UserSession
+
+        row.oidc_provider = oidc_provider
+        for model in (LoginAttempt, UserSession):
+            session.execute(delete(model).where(model.tenant_id == tenant_id))
     if status is not None:
         if status == "suspended" and tenant_id == DEFAULT_TENANT_ID:
             raise ValueError("The default tenant cannot be suspended")
@@ -228,6 +238,9 @@ def delete_tenant(session: Session, tenant_id: str, *, cleanup=None) -> bool:
         session.execute(delete(RunToken).where(RunToken.tenant_id == tenant_id))
         session.execute(delete(ApiKey).where(ApiKey.id.in_(keys)))
         session.execute(delete(Thread).where(Thread.tenant_id == tenant_id))
+    from wotbot.users.models import LoginAttempt
+
+    session.execute(delete(LoginAttempt).where(LoginAttempt.tenant_id == tenant_id))
     session.delete(row)
     session.flush()
     return True

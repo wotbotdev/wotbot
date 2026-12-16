@@ -20,7 +20,10 @@ from wotbot.tenants.context import tenant_scope
 from wotbot.tenants.models import Tenant
 from wotbot.users.models import UserAccount, to_record
 from wotbot.users.router import _serialize
-from wotbot.users.store import create_user, delete_sessions_for, UserConflictError
+from wotbot.users.providers import registry, ProviderId
+from wotbot.users.oidc import OidcError
+from wotbot.users.login import start_login
+from wotbot.users.store import reset_identity, create_user, delete_sessions_for, UserConflictError
 
 router = APIRouter(tags=["platform"])
 Platform = Annotated[User, Depends(require_platform)]
@@ -246,3 +249,56 @@ def development(operation: str, body: Selection, request: Request, session: Sess
     audit(session, request, User(user_id="development"), f"development.{operation}", body.tenant_id)
     session.commit()
     return {"ok": True}
+
+
+@router.get("/platform/auth-providers")
+def provider_list(session: SessionDep, user: Platform):
+    settings = get_settings()
+    assignments: dict[str, list[str]] = {}
+    for tenant_id, name in session.execute(
+        select(Tenant.id, Tenant.oidc_provider).order_by(Tenant.id)
+    ):
+        if name:
+            assignments.setdefault(name, []).append(tenant_id)
+    return {
+        "enabled": settings.sign_in_enabled,
+        "items": [
+            {
+                "id": name,
+                "issuer": client.issuer,
+                "callback": client.redirect_uri,
+                "platform": name == settings.wotbot_platform_oidc_provider,
+                "tenants": assignments.get(name, []),
+            }
+            for name, client in registry().items()
+        ],
+    }
+
+
+@router.post("/platform/auth-providers/{provider_id}/test")
+def test_provider(
+    provider_id: ProviderId, session: SessionDep, user: Platform, interactive: bool = False
+):
+    client = registry().get(provider_id)
+    if not client:
+        raise HTTPException(404, "Unknown provider")
+    try:
+        if interactive:
+            url, state = start_login(session, client, tenant_id=None, probe=True)
+            return {"authorization_url": url, "state": state}
+        client.test_connection()
+        return {"ok": True}
+    except OidcError as exc:
+        raise HTTPException(502, "Could not verify provider metadata or signing keys") from exc
+
+
+@router.post("/tenants/{tenant_id}/admins/{user_id}/reset-identity", status_code=204)
+def reset_admin(
+    tenant_id: str, user_id: str, request: Request, session: SessionDep, user: Platform
+):
+    with tenant_scope(tenant_id):
+        row = _admin(session, tenant_id, user_id)
+        reset_identity(session, row)
+        audit(session, request, user, "admin.reset_identity", tenant_id, user_id)
+        session.commit()
+    return Response(status_code=204)

@@ -311,7 +311,7 @@ class UsersTestCase(unittest.TestCase):
         )
         self.assertEqual(promoted.json()["role"], "admin")
 
-        # Another tenant's user is invisible, and its email cannot be reused.
+        # Another tenant's user is invisible, but the same address may join this tenant.
         self.assertEqual(
             self.client.patch(
                 f"/api/users/{beta_user}", headers=admin, json={"role": "admin"}
@@ -322,7 +322,14 @@ class UsersTestCase(unittest.TestCase):
             self.client.delete(f"/api/users/{beta_user}", headers=admin).status_code, 404
         )
         taken = self.client.post("/api/users", headers=admin, json={"email": "bob@example.org"})
-        self.assertEqual(taken.status_code, 409)
+        self.assertEqual(taken.status_code, 201)
+        self.assertNotEqual(taken.json()["id"], beta_user)
+        self.assertEqual(
+            self.client.post(
+                "/api/users", headers=admin, json={"email": "bob@example.org"}
+            ).status_code,
+            409,
+        )
 
         for body in (
             {"email": "not-an-email"},

@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 import jwt
@@ -68,15 +68,39 @@ def new_secret() -> str:
     return secrets.token_urlsafe(32)
 
 
+def _signing_keys(document):
+    try:
+        return jwt.PyJWKSet.from_dict(document).keys
+    except (jwt.PyJWTError, ValueError, TypeError, AttributeError) as exc:
+        raise OidcError("Invalid signing keys") from exc
+
+
+def _origin(url: str) -> str:
+    parsed = urlsplit(url)
+    return parsed.scheme + "://" + parsed.netloc
+
+
 class OidcClient:
-    def __init__(self, settings: Settings, *, transport: httpx.BaseTransport | None = None):
-        self.issuer = settings.oidc_issuer.rstrip("/")
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        provider_id: str = "legacy",
+        additional_origins: list[str] | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ):
+        self.issuer = settings.oidc_issuer
+        self.provider_id = provider_id
+        self.trust_email = settings.oidc_trust_email
+        self.origins = {_origin(raw) for raw in [self.issuer, *(additional_origins or [])]}
         self.client_id = settings.oidc_client_id
         self.client_secret = settings.oidc_client_secret
         self.scopes = settings.oidc_scopes
         self.ui_origin = settings.public_ui_origin.rstrip("/")
         self.redirect_uri = self.ui_origin + "/api/auth/callback"
-        self._internal = settings.oidc_internal_issuer_url.rstrip("/")
+        if provider_id != "legacy":
+            self.redirect_uri += "/" + provider_id
+        self.internal_url = settings.oidc_internal_issuer_url.rstrip("/")
         self._http = httpx.Client(transport=transport, timeout=_TIMEOUT_SECONDS)
         self._lock = threading.Lock()
         self._provider: tuple[float, Provider] | None = None
@@ -89,15 +113,19 @@ class OidcClient:
     # -- provider metadata ---------------------------------------------------------
 
     def _backchannel(self, url: str) -> str:
-        if self._internal and url.startswith(self.issuer):
-            return self._internal + url[len(self.issuer) :]
+        base = self.issuer.rstrip("/")
+        if self.internal_url and url.startswith(base + "/"):
+            return self.internal_url + url[len(base) :]
         return url
 
     def _get_json(self, url: str) -> dict[str, Any]:
         try:
             response = self._http.get(self._backchannel(url))
             response.raise_for_status()
-            return response.json()
+            document = response.json()
+            if not isinstance(document, dict):
+                raise ValueError()
+            return document
         except (httpx.HTTPError, ValueError) as exc:
             raise OidcError(f"Could not read {url}: {exc}") from exc
 
@@ -105,10 +133,25 @@ class OidcClient:
         with self._lock:
             if self._provider and time.monotonic() - self._provider[0] < _CACHE_SECONDS:
                 return self._provider[1]
-        document = self._get_json(self.issuer + "/.well-known/openid-configuration")
-        if str(document.get("issuer", "")).rstrip("/") != self.issuer:
+        document = self._get_json(self.issuer.rstrip("/") + "/.well-known/openid-configuration")
+        if document.get("issuer") != self.issuer:
             raise OidcError("The provider's discovery document names a different issuer")
         try:
+            for key in (
+                "authorization_endpoint",
+                "token_endpoint",
+                "jwks_uri",
+                "end_session_endpoint",
+            ):
+                if key == "end_session_endpoint" and not document.get(key):
+                    continue
+                endpoint = document[key]
+                if (
+                    not isinstance(endpoint, str)
+                    or "\\" in endpoint
+                    or _origin(endpoint) not in self.origins
+                ):
+                    raise OidcError("Unexpected provider endpoint")
             provider = Provider(
                 issuer=str(document["issuer"]),
                 authorization_endpoint=document["authorization_endpoint"],
@@ -120,11 +163,18 @@ class OidcClient:
                     or ("client_secret_basic",)
                 ),
             )
-        except KeyError as exc:
+        except (KeyError, ValueError, TypeError) as exc:
             raise OidcError(f"The provider's discovery document lacks {exc}") from exc
         with self._lock:
             self._provider = (time.monotonic(), provider)
         return provider
+
+    def test_connection(self) -> None:
+        with self._lock:
+            self._provider = self._keys = None
+        keys = self._get_json(self.provider().jwks_uri)
+        if not any(k.public_key_use in (None, "sig") for k in _signing_keys(keys)):
+            raise OidcError("No signing keys")
 
     def _signing_key(self, kid: str | None) -> jwt.PyJWK:
         for refresh in (False, True):
@@ -134,11 +184,7 @@ class OidcClient:
                 cached = (time.monotonic(), self._get_json(self.provider().jwks_uri))
                 with self._lock:
                     self._keys = cached
-            keys = [
-                key
-                for key in jwt.PyJWKSet.from_dict(cached[1]).keys
-                if key.public_key_use in (None, "sig")
-            ]
+            keys = [key for key in _signing_keys(cached[1]) if key.public_key_use in (None, "sig")]
             if kid is not None:
                 matching = [key for key in keys if key.key_id == kid]
             else:  # without a key ID only a single key is unambiguous
@@ -188,7 +234,10 @@ class OidcClient:
             raise OidcError(f"The token request failed: {exc}") from exc
         if response.status_code != 200:
             raise OidcError(f"The provider refused the code ({response.status_code})")
-        id_token = response.json().get("id_token")
+        try:
+            id_token = response.json().get("id_token")
+        except (ValueError, AttributeError) as exc:
+            raise OidcError("Invalid token response") from exc
         if not isinstance(id_token, str):
             raise OidcError("The provider returned no ID token")
         return id_token
@@ -212,9 +261,11 @@ class OidcClient:
         except jwt.PyJWTError as exc:
             raise InvalidIdTokenError(f"Invalid ID token: {exc}") from exc
         audiences = claims["aud"] if isinstance(claims["aud"], list) else [claims["aud"]]
-        if len(audiences) > 1 and claims.get("azp") != self.client_id:
+        if (len(audiences) > 1 or "azp" in claims) and claims.get("azp") != self.client_id:
             raise InvalidIdTokenError("Invalid ID token: azp does not name this client")
-        if not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
+        if not isinstance(claims["sub"], str) or not claims["sub"].strip():
+            raise InvalidIdTokenError("Invalid subject")
+        if not hmac.compare_digest(str(claims.get("nonce", "")).encode(), nonce.encode()):
             raise InvalidIdTokenError("Invalid ID token: nonce mismatch")
         return claims
 

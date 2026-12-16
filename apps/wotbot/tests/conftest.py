@@ -5,6 +5,14 @@ from typing import Any
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _auth_environment(monkeypatch):
+    # Development is an explicit choice in tests too. OIDC suites supply their own issuers.
+    monkeypatch.setenv("WOTBOT_AUTH_MODE", "development")
+    monkeypatch.setenv("WOTBOT_OIDC_PROVIDERS_FILE", "")
+    monkeypatch.setenv("WOTBOT_PLATFORM_OIDC_PROVIDER", "legacy")
+
+
 class _NoopEnrichmentScheduler:
     """Stand-in that swallows scheduling so tests never make a real enrichment LLM call."""
 

@@ -257,8 +257,10 @@ class Settings(BaseSettings):
     registry_database_url: str = "postgresql://wotbot:wotbot@localhost:5432/wotbot"
     registry_public_url: str = "http://localhost:8000"
 
-    # Sign-in through an OpenID Connect provider. Off while OIDC_ISSUER is empty:
-    # the UI then acts for everyone with its own credentials, as before.
+    wotbot_auth_mode: Literal["oidc", "development"] = "oidc"
+    wotbot_oidc_providers_file: str = ""
+    wotbot_platform_oidc_provider: str = "legacy"
+    # Compatibility configuration for the original deployment-wide provider.
     oidc_issuer: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
@@ -268,6 +270,7 @@ class Settings(BaseSettings):
     # requests to URLs under OIDC_ISSUER go here instead; tokens must still
     # name OIDC_ISSUER.
     oidc_internal_issuer_url: str = ""
+    oidc_additional_origins: str = ""
     # Count the provider's email claim as verified without email_verified
     # (Microsoft Entra ID never sends it). Only for providers whose directory
     # controls its users' addresses.
@@ -453,14 +456,19 @@ class Settings(BaseSettings):
             # Requests without a session pass the internal key check; with no
             # key they would act for the operator.
             raise RuntimeError(
-                "Sign-in (OIDC_ISSUER) requires INTERNAL_API_KEY, the secret the UI "
+                "Sign-in requires INTERNAL_API_KEY, the secret the UI "
                 "server uses for its own requests."
             )
+
+        if self.sign_in_enabled:
+            from wotbot.users.providers import registry
+
+            registry(self)
 
     @property
     def sign_in_enabled(self) -> bool:
         """Whether people sign in (OIDC); otherwise the UI acts for everyone."""
-        return bool(self.oidc_issuer and self.oidc_client_id)
+        return self.wotbot_auth_mode == "oidc"
 
     @property
     def llm(self) -> LlmSettings:

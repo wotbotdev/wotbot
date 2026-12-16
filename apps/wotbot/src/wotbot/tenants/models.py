@@ -28,6 +28,7 @@ class Tenant(Base):
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
     reconcile_id: Mapped[str | None] = mapped_column(Text)
+    oidc_provider: Mapped[str | None] = mapped_column(Text)
     inference_profile: Mapped[str | None] = mapped_column(Text)
     embedding_signature: Mapped[str | None] = mapped_column(Text)
     index_status: Mapped[str] = mapped_column(
@@ -61,5 +62,6 @@ class TenantRecord:
     features: dict[str, bool] = field(default_factory=dict)
     status: str = "active"
     sync_pending: bool = False
+    oidc_provider: str | None = None
     inference_profile: str | None = None
     index_status: str = "ready"

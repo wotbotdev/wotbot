@@ -1,4 +1,4 @@
-"""Read-only inventory before upgrading a database on migration 0014."""
+"""Read-only inventory before upgrading a database on migration 0014 or 0015."""
 
 import json
 
@@ -20,6 +20,16 @@ def main():
         report["platform_accounts"] = conn.execute(
             "SELECT id,email,tenant_id FROM users WHERE role='platform_admin'"
         ).fetchall()
+        legacy = bool(settings.oidc_issuer and settings.oidc_client_id)
+        report["authentication"] = {
+            "existing_tenant_provider": "legacy" if legacy else None,
+            "sessions_to_expire": conn.execute(
+                "SELECT count(*) AS total FROM user_sessions"
+            ).fetchone()["total"],
+            "tenants": conn.execute("""SELECT t.id, count(u.id) AS accounts,
+                count(u.oidc_subject) AS bound_accounts FROM tenants t
+                LEFT JOIN users u ON u.tenant_id=t.id GROUP BY t.id ORDER BY t.id""").fetchall(),
+        }
         affected = """SELECT id FROM api_keys WHERE key_hash = %s
             OR scopes @> '["platform:manage"]'::jsonb
             OR owner_user_id IN (SELECT id FROM users WHERE role='platform_admin')"""

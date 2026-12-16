@@ -10,6 +10,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Text,
     UniqueConstraint,
     text,
@@ -34,7 +35,23 @@ class UserAccount(TenantScoped, Base):
         CheckConstraint(
             "(role='platform_admin') = (tenant_id IS NULL)", name="ck_users_membership"
         ),
-        UniqueConstraint("oidc_issuer", "oidc_subject", name="uq_users_oidc_identity"),
+        UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
+        UniqueConstraint(
+            "tenant_id", "oidc_issuer", "oidc_subject", name="uq_users_tenant_identity"
+        ),
+        Index(
+            "uq_users_platform_email",
+            "email",
+            unique=True,
+            postgresql_where=text("tenant_id IS NULL"),
+        ),
+        Index(
+            "uq_users_platform_identity",
+            "oidc_issuer",
+            "oidc_subject",
+            unique=True,
+            postgresql_where=text("tenant_id IS NULL"),
+        ),
         # Target of tenant-consistent foreign keys (thing_shares).
         UniqueConstraint("tenant_id", "id", name="uq_users_tenant_id_id"),
     )
@@ -47,8 +64,8 @@ class UserAccount(TenantScoped, Base):
         nullable=True,
         index=True,
     )
-    # Stored lowercased; one account per address across the whole platform.
-    email: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    email: Mapped[str] = mapped_column(Text, nullable=False)
+    oidc_provider: Mapped[str | None] = mapped_column(Text)
     display_name: Mapped[str] = mapped_column(
         Text, nullable=False, default="", server_default=text("''")
     )
@@ -88,6 +105,9 @@ class UserSession(Base):
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    tenant_id: Mapped[str | None] = mapped_column(Text)
+    provider_id: Mapped[str] = mapped_column(Text)
+    provider_version: Mapped[str] = mapped_column(Text)
 
 
 class LoginAttempt(Base):
@@ -98,11 +118,15 @@ class LoginAttempt(Base):
 
     __tablename__ = "login_attempts"
 
+    probe: Mapped[bool] = mapped_column(Boolean, default=False)
     state_hash: Mapped[str] = mapped_column(Text, primary_key=True)
     nonce: Mapped[str] = mapped_column(Text, nullable=False)
     code_verifier: Mapped[str] = mapped_column(Text, nullable=False)
     return_to: Mapped[str] = mapped_column(Text, nullable=False, default="/")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    tenant_id: Mapped[str | None] = mapped_column(Text)
+    provider_id: Mapped[str] = mapped_column(Text)
+    provider_version: Mapped[str] = mapped_column(Text)
 
 
 @dataclass(frozen=True)

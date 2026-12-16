@@ -37,6 +37,7 @@ from wotbot.tenants.store import (
 )
 
 from wotbot.tenants import administration
+from wotbot.users.providers import ProviderId, registry
 
 router = APIRouter(prefix="/api", tags=["tenants"])
 router.include_router(administration.router)
@@ -74,6 +75,7 @@ def _branding(value: TenantBranding | None) -> dict[str, Any] | None:
 
 class AdminSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    oidc_provider: ProviderId | None = None
     inference_profile: str | None = None
     features: dict[Feature, StrictBool] = Field(default_factory=dict)
 
@@ -124,6 +126,7 @@ def _serialize(record: TenantRecord, *, admin: bool = True) -> dict[str, Any]:
         "status": record.status,
         **(
             {
+                "oidc_provider": record.oidc_provider,
                 "sync_pending": record.sync_pending,
                 "inference_profile": record.inference_profile,
                 "index_status": record.index_status,
@@ -152,10 +155,14 @@ def create_tenant_record(
     session: SessionDep,
     _user: User = Depends(_PLATFORM),
 ) -> dict[str, Any]:
+    if get_settings().sign_in_enabled or body.oidc_provider is not None:
+        if body.oidc_provider not in registry():
+            raise HTTPException(422, "Choose a configured OIDC provider")
     try:
         record = create_tenant(
             session,
             tenant_id=body.id,
+            oidc_provider=body.oidc_provider,
             features=body.features,
             inference_profile=body.inference_profile,
             title=body.title,
@@ -164,6 +171,8 @@ def create_tenant_record(
             branding=_branding(body.branding),
         )
         audit(session, request, _user, "tenant.create", record.id)
+        if body.oidc_provider:
+            audit(session, request, _user, "tenant.provider", record.id, body.oidc_provider)
         if body.administrator:
             administration.invite(session, record.id, body.administrator, request, _user)
         session.commit()
@@ -194,12 +203,15 @@ def update_tenant_record(
     session: SessionDep,
     _user: User = Depends(_PLATFORM),
 ) -> dict[str, Any]:
+    if "oidc_provider" in body.model_fields_set and body.oidc_provider not in registry():
+        raise HTTPException(422, "Choose a configured OIDC provider")
     if body.status == "suspended" and tenant_id == "default":
         raise HTTPException(422, "The default tenant cannot be suspended")
     record = update_tenant(
         session,
         tenant_id,
         status=body.status,
+        oidc_provider=body.oidc_provider,
         features=body.features,
         inference_profile=body.inference_profile,
         assign_profile="inference_profile" in body.model_fields_set,
@@ -210,6 +222,8 @@ def update_tenant_record(
     )
     if record is None:
         raise HTTPException(status_code=404, detail="Tenant not found")
+    if body.oidc_provider:
+        audit(session, request, _user, "tenant.provider", tenant_id, body.oidc_provider)
     if body.status:
         audit(
             session,

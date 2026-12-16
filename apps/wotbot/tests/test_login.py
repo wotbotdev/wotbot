@@ -7,6 +7,7 @@ import os
 import secrets
 import time
 import unittest
+from unittest.mock import patch
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -30,7 +31,6 @@ from wotbot.core.database import (
 )
 from wotbot.tenants import all_tenants_scope, tenant_scope
 from wotbot.tenants.store import create_tenant
-from wotbot.users.auth_router import get_oidc_client
 from wotbot.users.auth_router import router as auth_router
 from wotbot.users.models import UserAccount
 from wotbot.users.oidc import OidcClient, code_challenge
@@ -45,6 +45,7 @@ ISSUER = "https://idp.example.org/realms/test"
 CLIENT_ID = "wotbot-ui"
 CLIENT_SECRET = "client-secret"
 _ENV = {
+    "WOTBOT_AUTH_MODE": "oidc",
     "OIDC_ISSUER": ISSUER,
     "OIDC_INTERNAL_ISSUER_URL": "",
     "OIDC_TRUST_EMAIL": "false",
@@ -68,13 +69,16 @@ def _close_cached_handles() -> None:
 class FakeProvider:
     """Discovery, keys and a token endpoint that checks the PKCE verifier."""
 
-    def __init__(self) -> None:
+    def __init__(self, issuer=ISSUER, callback="") -> None:
+        self.issuer = issuer
+        self.callback = callback
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.codes: dict[str, tuple[dict[str, Any], str]] = {}
         # Overrides for the next ID token: a different key, algorithm or secret.
         self.signing: dict[str, Any] = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        ISSUER = self.issuer
         url = str(request.url)
         if url == ISSUER + "/.well-known/openid-configuration":
             return httpx.Response(
@@ -107,10 +111,10 @@ class FakeProvider:
     def authorize(self, authorization_url: str, **claims: Any) -> tuple[str, str]:
         """Act as the user signing in; returns the code and state for the callback."""
         query = parse_qs(urlparse(authorization_url).query)
-        assert query["redirect_uri"] == ["https://ui.example.org/api/auth/callback"]
+        assert query["redirect_uri"] == ["https://ui.example.org/api/auth/callback" + self.callback]
         now = int(time.time())
         full = {
-            "iss": ISSUER,
+            "iss": self.issuer,
             "aud": CLIENT_ID,
             "iat": now,
             "exp": now + 300,
@@ -136,15 +140,24 @@ class LoginTestCase(unittest.TestCase):
             connection.commit()
         self.sessions = get_session_factory()
         with self.sessions() as session:
-            create_tenant(session, tenant_id="alpha", title="Alpha")
+            create_tenant(session, tenant_id="alpha", title="Alpha", oidc_provider="legacy")
             session.commit()
         self.provider = FakeProvider()
         app = FastAPI()
-        for router in (auth_router, me_router):
+        from wotbot.tenants.router import router as tenants_router
+        from wotbot.users.router import router as users_router
+
+        for router in (auth_router, me_router, tenants_router, users_router):
             app.include_router(router)
-        app.dependency_overrides[get_oidc_client] = lambda: OidcClient(
-            get_settings(), transport=httpx.MockTransport(self.provider.handler)
+        factory = patch(
+            "wotbot.users.providers.OidcClient",
+            side_effect=lambda settings, **kw: OidcClient(
+                settings, transport=httpx.MockTransport(self.provider.handler), **kw
+            ),
         )
+        factory.start()
+        self.addCleanup(factory.stop)
+        self.destination = {"context": "tenant", "tenant_id": "alpha"}
         self.client = TestClient(app)
 
     def tearDown(self) -> None:
@@ -165,7 +178,9 @@ class LoginTestCase(unittest.TestCase):
             return row.id
 
     def _begin(self, return_to: str = "/") -> str:
-        started = self.client.post("/api/auth/login", json={"return_to": return_to})
+        started = self.client.post(
+            "/api/auth/login", json={**self.destination, "return_to": return_to}
+        )
         self.assertEqual(started.status_code, 200, started.text)
         return started.json()["authorization_url"]
 
@@ -182,6 +197,155 @@ class LoginTestCase(unittest.TestCase):
 
     # -- tests -----------------------------------------------------------------------
 
+    def test_shared_provider_isolates_invitations_and_bound_identities(self):
+        claims = dict(sub="mia", email="mia@example.org", email_verified=True)
+        self._invite("alpha", claims["email"])
+        a = self._me(self._sign_in(**claims))
+        with self.sessions() as session:
+            create_tenant(session, tenant_id="other", title="Other", oidc_provider="legacy")
+            session.commit()
+        self.destination = {"context": "tenant", "tenant_id": "other"}
+        self.assertEqual(self._sign_in(**claims).status_code, 403)
+        self._invite("other", claims["email"])
+        b = self._me(self._sign_in(**claims))
+        self.assertNotEqual(a["user_id"], b["user_id"])
+        self.assertEqual(b["tenant_id"], "other")
+        self.assertEqual(
+            self._sign_in(sub="root", email="root@example.org", email_verified=True).status_code,
+            403,
+        )
+        self.destination = {"context": "platform"}
+        self.assertEqual(self._sign_in(**claims).status_code, 403)
+
+    def test_provider_change_and_explicit_relink(self):
+        import tempfile
+        from pathlib import Path
+        from wotbot.users.providers import registry
+
+        self.destination = {"context": "platform"}
+        root = self._sign_in(sub="root", email="root@example.org", email_verified=True)
+        headers = {"Authorization": "Bearer " + root.json()["session_token"]}
+        self.destination = {"context": "tenant", "tenant_id": "alpha"}
+        self._invite("alpha", "ada@example.org", "admin")
+        claims = dict(sub="same-id", email="ada@example.org", email_verified=True)
+        old = self._sign_in(**claims)
+        old_id = self._me(old)["user_id"]
+        url = self._begin()
+        code, state = self.provider.authorize(url, **claims)
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "providers.yaml"
+            config.write_text(
+                "providers:\n  company:\n    issuer: https://company.example.org\n    client_id: wotbot-ui\n"
+            )
+            with patch.dict(os.environ, {"WOTBOT_OIDC_PROVIDERS_FILE": str(config)}):
+                get_settings.cache_clear()
+                other = FakeProvider("https://company.example.org", "/company")
+                registry()["company"] = OidcClient(
+                    get_settings().model_copy(update={"oidc_issuer": other.issuer}),
+                    provider_id="company",
+                    transport=httpx.MockTransport(other.handler),
+                )
+                response = self.client.get("/api/platform/auth-providers", headers=headers)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn(CLIENT_SECRET, response.text)
+                self.assertEqual(
+                    self.client.post(
+                        "/api/platform/auth-providers/company/test", headers=headers
+                    ).status_code,
+                    200,
+                )
+                probe = self.client.post(
+                    "/api/platform/auth-providers/company/test?interactive=true", headers=headers
+                ).json()
+
+                def complete(url, provider="company"):
+                    code, state = other.authorize(url, **claims)
+                    return self.client.post(
+                        "/api/auth/callback",
+                        json={"code": code, "state": state, "provider_id": provider},
+                    )
+
+                result = complete(probe["authorization_url"])
+                self.assertEqual(result.json(), {"probe": True, "provider_id": "company"})
+                self.assertEqual(
+                    self.client.post(
+                        "/api/tenants", headers=headers, json={"id": "extra", "title": "Extra"}
+                    ).status_code,
+                    422,
+                )
+                from wotbot.users.oidc import OidcError
+
+                with patch.object(
+                    registry()["company"], "provider", side_effect=OidcError("offline")
+                ):
+                    self.assertEqual(
+                        self.client.post(
+                            "/api/platform/auth-providers/company/test", headers=headers
+                        ).status_code,
+                        502,
+                    )
+                    self.assertEqual(self._me(self._sign_in(**claims))["user_id"], old_id)
+                response = self.client.patch(
+                    "/api/tenants/alpha", headers=headers, json={"oidc_provider": "company"}
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(
+                    self.client.get(
+                        "/api/me",
+                        headers={"Authorization": "Bearer " + old.json()["session_token"]},
+                    ).status_code,
+                    401,
+                )
+                self.assertEqual(
+                    self.client.post(
+                        "/api/auth/callback", json={"code": code, "state": state}
+                    ).status_code,
+                    400,
+                )
+                self.assertEqual(complete(self._begin(), "legacy").status_code, 400)
+                self.assertEqual(complete(self._begin()).status_code, 403)
+                self.assertEqual(
+                    self.client.post(
+                        f"/api/tenants/alpha/admins/{old_id}/reset-identity", headers=headers
+                    ).status_code,
+                    204,
+                )
+                self.assertEqual(self._me(complete(self._begin()))["user_id"], old_id)
+
+    def test_member_relink_is_scoped_and_expires_old_session(self):
+        admin_id = self._invite("alpha", "ada@example.org", "admin")
+        admin = self._sign_in(sub="admin", email="ada@example.org", email_verified=True)
+        headers = {"Authorization": "Bearer " + admin.json()["session_token"]}
+        member_id = self._invite("alpha", "mia@example.org")
+        member = self._sign_in(sub="mia", email="mia@example.org", email_verified=True)
+        url = f"/api/users/{member_id}/reset-identity"
+        previous = {"Authorization": "Bearer " + member.json()["session_token"]}
+        code, state = self.provider.authorize(
+            self._begin(), sub="new", email="mia@example.org", email_verified=True
+        )
+        self.assertEqual(self.client.post(url, headers=previous).status_code, 403)
+        self.assertEqual(
+            self.client.post(f"/api/users/{admin_id}/reset-identity", headers=headers).status_code,
+            404,
+        )
+        self.assertEqual(self.client.post(url, headers=headers).status_code, 204)
+        self.assertEqual(self.client.get("/api/me", headers=previous).status_code, 401)
+        self.assertEqual(
+            self.client.post("/api/auth/callback", json={"code": code, "state": state}).status_code,
+            403,
+        )
+        new = self._sign_in(sub="new", email="mia@example.org", email_verified=True)
+        self.assertEqual(self._me(new)["user_id"], member_id)
+
+    def test_wrong_response_issuer_is_rejected_before_code_exchange(self):
+        code, state = self.provider.authorize(self._begin(), sub="mia")
+        denied = self.client.post(
+            "/api/auth/callback",
+            json={"code": code, "state": state, "issuer": "https://other.example.org"},
+        )
+        self.assertEqual(denied.status_code, 400)
+        self.assertIn(code, self.provider.codes)
+
     def test_suspension_blocks_existing_sessions_and_new_sign_ins(self):
         from wotbot.tenants.store import update_tenant
 
@@ -195,14 +359,18 @@ class LoginTestCase(unittest.TestCase):
             self.client.get("/api/me", headers={"Authorization": f"Bearer {token}"}).status_code,
             401,
         )
-        self.assertEqual(self._sign_in(**claims).status_code, 403)
+        self.assertEqual(
+            self.client.post("/api/auth/login", json=self.destination).status_code, 403
+        )
 
     def test_config_says_whether_sign_in_is_on(self) -> None:
         self.assertEqual(self.client.get("/api/auth/config").json(), {"login": "oidc"})
-        os.environ["OIDC_ISSUER"] = ""
+        os.environ["WOTBOT_AUTH_MODE"] = "development"
         get_settings.cache_clear()
         self.assertEqual(self.client.get("/api/auth/config").json(), {"login": "none"})
-        self.assertEqual(self.client.post("/api/auth/login", json={}).status_code, 404)
+        self.assertEqual(
+            self.client.post("/api/auth/login", json=self.destination).status_code, 404
+        )
 
     def test_an_invited_user_signs_in_and_keeps_their_identity(self) -> None:
         user_id = self._invite("alpha", "mia@example.org")
@@ -244,6 +412,7 @@ class LoginTestCase(unittest.TestCase):
         self.assertEqual((me["email"], me["tenant_id"]), ("mia@example.org", "alpha"))
 
     def test_platform_admins_come_from_configuration(self) -> None:
+        self.destination = {"context": "platform"}
         me = self._me(self._sign_in(sub="root", email="root@example.org", email_verified=True))
         self.assertEqual((me["tenant_id"], me["role"]), (None, "platform_admin"))
         self.assertIn("platform:manage", me["scopes"])
@@ -279,6 +448,7 @@ class LoginTestCase(unittest.TestCase):
         identity = {"sub": "mia", "email": "mia@example.org", "email_verified": True}
         cases = {
             "wrong audience": {"aud": "another-client"},
+            "wrong authorized party": {"azp": "another-client"},
             "wrong issuer": {"iss": "https://evil.example.org"},
             "expired": {"exp": int(time.time()) - 3600, "iat": int(time.time()) - 7200},
             "replayed nonce": {"nonce": "from-another-login"},
@@ -299,9 +469,16 @@ class LoginTestCase(unittest.TestCase):
         self.assertEqual(self._sign_in(**identity).status_code, 200)
 
     def test_return_to_stays_on_the_site(self) -> None:
-        for target in ("https://evil.example.org/", "//evil.example.org/", "/\\evil.example.org"):
+        for target in (
+            "https://evil.example.org/",
+            "//evil.example.org/",
+            "/\\evil.example.org",
+            "/\t/evil.example.org",
+        ):
             with self.subTest(target):
-                started = self.client.post("/api/auth/login", json={"return_to": target})
+                started = self.client.post(
+                    "/api/auth/login", json={**self.destination, "return_to": target}
+                )
                 self.assertEqual(started.status_code, 422)
         self._invite("alpha", "mia@example.org")
         code, state = self.provider.authorize(

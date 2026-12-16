@@ -150,9 +150,15 @@ def test_sign_in_requires_the_internal_api_key(monkeypatch):
     for name in ("INTERNAL_API_KEY", "OIDC_ISSUER", "OIDC_CLIENT_ID"):
         monkeypatch.delenv(name, raising=False)
     tokens = {"wot_runtime_registry_token": "rt", "wot_runtime_api_token": "api"}
-    signed_in = {"oidc_issuer": "https://id.example.org", "oidc_client_id": "wotbot-ui"}
+    signed_in = {
+        "wotbot_auth_mode": "oidc",
+        "oidc_issuer": "https://id.example.org",
+        "oidc_client_id": "wotbot-ui",
+    }
 
-    Settings(_env_file=None, **tokens).validate_runtime_security_settings()
+    Settings(
+        _env_file=None, wotbot_auth_mode="development", **tokens
+    ).validate_runtime_security_settings()
     Settings(
         _env_file=None, internal_api_key="k", **tokens, **signed_in
     ).validate_runtime_security_settings()
@@ -173,8 +179,62 @@ def test_with_sign_in_a_missing_internal_key_refuses_requests_without_a_session(
     tokens = {"wot_runtime_registry_token": "rt", "wot_runtime_api_token": "api"}
     verify_internal_api_key(request_with(Settings(_env_file=None, **tokens)))
     signed_in = Settings(
-        _env_file=None, oidc_issuer="https://id.example.org", oidc_client_id="ui", **tokens
+        _env_file=None,
+        wotbot_auth_mode="oidc",
+        oidc_issuer="https://id.example.org",
+        oidc_client_id="ui",
+        **tokens,
     )
     with pytest.raises(HTTPException) as refused:
         verify_internal_api_key(request_with(signed_in))
     assert refused.value.status_code == 401
+
+
+def test_default_auth_mode_requires_configured_provider(monkeypatch):
+    for name in ("WOTBOT_AUTH_MODE", "OIDC_ISSUER", "OIDC_CLIENT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(
+        _env_file=None,
+        wot_runtime_registry_token="rt",
+        wot_runtime_api_token="api",
+        internal_api_key="k",
+    )
+    assert settings.sign_in_enabled
+    with pytest.raises(RuntimeError, match="platform OIDC provider"):
+        settings.validate_runtime_security_settings()
+
+
+def test_oidc_profile_validation_and_secret_rotation(monkeypatch, tmp_path):
+    from wotbot.users.providers import registry, provider_version
+
+    config = tmp_path / "providers.yaml"
+    config.write_text("""providers:
+  staff:
+    issuer: https://login.example.org
+    client_id: staff-ui
+    client_secret_env: TEST_OIDC_SECRET
+""")
+
+    def load():
+        return registry(
+            Settings(
+                _env_file=None,
+                wotbot_auth_mode="oidc",
+                oidc_issuer="",
+                oidc_client_id="",
+                wotbot_oidc_providers_file=str(config),
+                wotbot_platform_oidc_provider="staff",
+            )
+        )["staff"]
+
+    monkeypatch.delenv("TEST_OIDC_SECRET", raising=False)
+    with pytest.raises(RuntimeError, match="missing client secret"):
+        load()
+    monkeypatch.setenv("TEST_OIDC_SECRET", "first")
+    version = provider_version(load())
+    monkeypatch.setenv("TEST_OIDC_SECRET", "second")
+    assert version != provider_version(load())
+    config.write_text(config.read_text() + "    client_secret: do-not-log\n")
+    with pytest.raises(RuntimeError) as error:
+        load()
+    assert "do-not-log" not in str(error.value)
