@@ -328,9 +328,15 @@ The migrations create `wotbot_app` and grant it to the configured user, which th
 
 ### Upgrading platform accounts and keys
 
-1. Back up the database. With the new code and a database at revision `0014_tenant_integrity`, run `python -m wotbot.tenants.preflight` against the deployment's `REGISTRY_DATABASE_URL` using the migration role. This read-only report lists affected accounts, keys, jobs, threads and panels by ID. Keep the report private.
-2. Check that `INIT_ADMIN_TOKEN` and `INTERNAL_API_KEY` are distinct. Stop the old API and workers before upgrading them together. Migration `0015_platform_administration` removes platform memberships, sessions and direct Thing shares. It preserves the IDs on historical threads, panels and job definitions. Platform accounts have no tenant and need a new login.
-3. Keys with `platform:manage` retain only that scope. Tenant keys owned by platform accounts are revoked. As a tenant administrator, issue replacement integration keys through **Settings → API keys** or `POST /api/keys`. Update clients including MCP and A2A. A platform key cannot mint a tenant key.
+1. Stop the API and workers and back up the database. Keep them stopped until the inventory is complete because startup automatically upgrades to the latest revision. Use the deployment's `REGISTRY_DATABASE_URL`, migration role and current `INIT_ADMIN_TOKEN` throughout the upgrade. The token identifies the bootstrap key on releases before multi-tenancy. If the internal credential has the same value, change `INTERNAL_API_KEY` across services.
+2. From `apps/wotbot` in the new checkout, run the following commands for a database on revision `0014_tenant_integrity` or earlier. The first command applies any missing migrations through 0014. The second prints a read-only inventory of affected accounts, keys, jobs, threads and panels. Review it privately before proceeding.
+
+   ```bash
+   python -m alembic -c src/wotbot/alembic.ini upgrade 0014_tenant_integrity
+   python -m wotbot.tenants.preflight
+   ```
+
+3. Run `python -m alembic -c src/wotbot/alembic.ini upgrade head` and start the updated services together. Migration `0015_platform_administration` removes platform memberships, sessions and direct Thing shares. It preserves the IDs on historical threads, panels and job definitions. Platform accounts need a new login. The configured bootstrap key and keys with `platform:manage` retain only platform access. Tenant keys owned by platform accounts are revoked. As a tenant administrator, issue replacement integration keys through **Settings → API keys** or `POST /api/keys`. Update clients including MCP and A2A. A platform key cannot mint a tenant key.
 4. Jobs whose owner lost workspace access stay disabled. In the tenant workspace open each affected job and review its actions. **Take ownership** assigns it to the signed-in tenant administrator. In development mode provide an active tenant administrator's email. The equivalent request is `POST /api/tenant/jobs/{id}/reassign` with `{}` for signed-in administrators or `{"administrator_email":"ada@example.org"}` in development. Resume the job separately. Old queue entries remain invalid.
 5. For a full rollback restore the backup. A schema downgrade cannot recover removed grants or sessions and refuses to discard existing audit records.
 

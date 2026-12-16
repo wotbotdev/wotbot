@@ -5,32 +5,36 @@ import json
 import psycopg
 from psycopg.rows import dict_row
 
+from wotbot.api_keys.store import hash_api_key
 from wotbot.core.config import get_settings
 from wotbot.core.database import psycopg_conninfo
 
 
 def main():
-    with psycopg.connect(
-        psycopg_conninfo(get_settings().DATABASE_URL), row_factory=dict_row
-    ) as conn:
+    settings = get_settings()
+    token = settings.INIT_ADMIN_TOKEN
+    bootstrap_hash = hash_api_key(token) if token else None
+    with psycopg.connect(psycopg_conninfo(settings.DATABASE_URL), row_factory=dict_row) as conn:
         conn.read_only = True
         report = {}
         report["platform_accounts"] = conn.execute(
             "SELECT id,email,tenant_id FROM users WHERE role='platform_admin'"
         ).fetchall()
-        report["keys_requiring_replacement"] = (
-            conn.execute("""SELECT id,name,tenant_id FROM api_keys WHERE is_active AND
-            ((scopes @> '["platform:manage"]'::jsonb AND jsonb_array_length(scopes)>1)
-            OR (owner_user_id IN (SELECT id FROM users WHERE role='platform_admin')
-            AND NOT scopes @> '["platform:manage"]'::jsonb))""").fetchall()
-        )
+        affected = """SELECT id FROM api_keys WHERE key_hash = %s
+            OR scopes @> '["platform:manage"]'::jsonb
+            OR owner_user_id IN (SELECT id FROM users WHERE role='platform_admin')"""
+        report["keys_requiring_replacement"] = conn.execute(
+            f"""SELECT id,name,tenant_id FROM api_keys WHERE is_active
+                AND scopes <> '["platform:manage"]'::jsonb AND id IN ({affected})""",
+            (bootstrap_hash,),
+        ).fetchall()
         for table in ("jobs", "threads", "panels"):
-            report[table] = (
-                conn.execute(f"""SELECT id,tenant_id,owner_user_id,owner_api_key_id FROM {table}
+            report[table] = conn.execute(
+                f"""SELECT id,tenant_id,owner_user_id,owner_api_key_id FROM {table}
                 WHERE owner_user_id IN (SELECT id FROM users WHERE role='platform_admin')
-                OR owner_api_key_id IN (SELECT id FROM api_keys WHERE scopes @> '["platform:manage"]'::jsonb
-                OR owner_user_id IN (SELECT id FROM users WHERE role='platform_admin'))""").fetchall()
-            )
+                OR owner_api_key_id IN ({affected})""",
+                (bootstrap_hash,),
+            ).fetchall()
         print(json.dumps(report, indent=2))
 
 

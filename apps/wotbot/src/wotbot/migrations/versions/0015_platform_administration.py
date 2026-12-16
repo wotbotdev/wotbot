@@ -1,7 +1,11 @@
 """Separate platform identities from tenant membership and execution."""
 
+import hashlib
+
 import sqlalchemy as sa
 from alembic import op
+
+from wotbot.core.config import get_settings
 
 revision = "0015_platform_administration"
 down_revision = "0014_tenant_integrity"
@@ -17,8 +21,14 @@ def upgrade() -> None:
     op.execute("""DELETE FROM thing_shares WHERE user_id IN
         (SELECT id FROM users WHERE role='platform_admin')""")
     op.execute("""UPDATE users SET tenant_id=NULL WHERE role='platform_admin'""")
-    op.execute("""UPDATE api_keys SET tenant_id=NULL, scopes='["platform:manage"]'::jsonb
-        WHERE scopes @> '["platform:manage"]'::jsonb""")
+    # Before 0012 the bootstrap key had only workspace scopes. Identify it
+    # before checking job owners, using the same token as application startup.
+    token = get_settings().INIT_ADMIN_TOKEN
+    op.get_bind().execute(
+        sa.text("""UPDATE api_keys SET tenant_id=NULL, scopes='["platform:manage"]'::jsonb
+            WHERE scopes @> '["platform:manage"]'::jsonb OR key_hash = :bootstrap_hash"""),
+        {"bootstrap_hash": hashlib.sha256(token.encode()).hexdigest() if token else None},
+    )
     # Keys with an incompatible owner must never outlive a role change.
     op.execute("""UPDATE api_keys k SET is_active=false FROM users u
         WHERE u.id=k.owner_user_id AND u.tenant_id IS DISTINCT FROM k.tenant_id""")

@@ -385,6 +385,62 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
     command.upgrade(config, "head")
 
 
+def test_upgrade_from_0011_recognizes_bootstrap_key_without_platform_scope(monkeypatch, capsys):
+    import json
+
+    from wotbot.api_keys.store import hash_api_key
+    from wotbot.auth.providers import get_api_key_user_from_token
+    from wotbot.core.config import get_settings
+    from wotbot.tenants.preflight import main as inventory
+
+    config = _alembic_config()
+    token = "release-bootstrap-token"
+    monkeypatch.setattr(get_settings(), "init_admin_token", token)
+    command.downgrade(config, "0011_panel_narrow_screenshot")
+    try:
+        # A key issued by the bootstrap account can have the same name and user ID.
+        with get_connection_pool().connection() as conn:
+            for key, raw in (("bootstrap", token), ("integration", "tenant-token")):
+                conn.execute(
+                    """INSERT INTO api_keys (id, key_prefix, key_hash, name, scopes, user_id)
+                    VALUES (%s, %s, %s, 'Init Admin Token', '["agent:invoke"]', 'init-admin')""",
+                    (key, raw[:12], hash_api_key(raw)),
+                )
+            conn.execute("""INSERT INTO threads
+                (id, title, created_at, updated_at, kind, visible, owner_api_key_id)
+                VALUES ('source', 'Agent', now()::text, now()::text, 'a2a', false, 'bootstrap')""")
+            conn.execute("""INSERT INTO jobs (id, name, created_from_thread_id, job_thread_id,
+                action, trigger_kind, trigger, output, created_at, updated_at, next_run_at)
+                VALUES ('legacy-job', 'Report', 'source', 'job:legacy', '{"kind":"prompt"}',
+                'time', '{"kind":"time"}', '{"kind":"narrative"}', now(), now(), now())""")
+        command.upgrade(config, "0014_tenant_integrity")
+        inventory()
+        output = capsys.readouterr().out
+    finally:
+        command.upgrade(config, "head")
+
+    report = json.loads(output)
+    assert [row["id"] for row in report["keys_requiring_replacement"]] == ["bootstrap"]
+    assert [row["id"] for row in report["jobs"]] == ["legacy-job"]
+    assert [row["id"] for row in report["threads"]] == ["source"]
+    assert token not in output and hash_api_key(token) not in output
+    principal = get_api_key_user_from_token(token)
+    assert principal.tenant_id is None and principal.scopes == ["platform:manage"]
+    other = get_api_key_user_from_token("tenant-token")
+    assert other.tenant_id == "default" and other.scopes == ["agent:invoke"]
+    with get_connection_pool().connection() as conn:
+        row = conn.execute(
+            """SELECT enabled, requires_reassignment, next_run_at, queue_revision
+            FROM jobs WHERE id='legacy-job'"""
+        ).fetchone()
+        assert row == {
+            "enabled": False,
+            "requires_reassignment": True,
+            "next_run_at": None,
+            "queue_revision": 1,
+        }
+
+
 def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignment(capsys):
     import asyncio
     import json
