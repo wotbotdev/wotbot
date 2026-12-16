@@ -1,0 +1,25 @@
+issuer: {{ env.Getenv "DEX_ISSUER" | data.ToJSON }}
+storage:
+  type: postgres
+  config:
+    host: dex-postgres
+    port: 5432
+    database: dex
+    user: dex
+    password: {{ file.Read "/run/secrets/dex_database" | strings.TrimSpace | data.ToJSON }}
+    ssl:
+      mode: disable
+web:
+  http: 0.0.0.0:5556
+telemetry:
+  http: 127.0.0.1:5558
+oauth2:
+  skipApprovalScreen: true
+enablePasswordDB: true
+staticClients:
+  - id: wotbot-ui
+    name: WoTBot
+    secret: {{ file.Read "/run/secrets/dex_client" | strings.TrimSpace | data.ToJSON }}
+    redirectURIs:
+      - {{ printf "%s/api/auth/callback/dex" (env.Getenv "DEX_UI_ORIGIN") | data.ToJSON }}
+staticPasswords: {{ file.Read "/run/secrets/dex_accounts" | data.YAMLArray | data.ToJSON }}

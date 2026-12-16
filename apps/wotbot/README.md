@@ -411,7 +411,7 @@ Members and tenant admins belong to one tenant. Platform admins have a separate 
 | `admin` | every scope except `platform:manage` |
 | `platform_admin` | `platform:manage` only |
 
-Keys with `users:manage` add, change and remove the users of their tenant through `/api/users` (`email`, `role` of `member` or `admin`, `display_name`, `is_active`). Email addresses are unique across the platform. Nobody can change their own role, deactivate or delete themselves. Platform accounts never appear in tenant user lists. Deactivating or deleting a user ends their sessions.
+Keys with `users:manage` add, change and remove the users of their tenant through `/api/users` (`email`, `role` of `member` or `admin`, `display_name`, `is_active`). Email addresses are unique within each tenant. Platform administrator addresses are reserved. Nobody can change their own role, deactivate or delete themselves. Platform accounts never appear in tenant user lists. Deactivating or deleting a user ends their sessions.
 
 ### What the agent may do for someone
 
@@ -463,16 +463,28 @@ Panels are private the same way: a panel the agent generates in a chat or for an
 
 ### Sign-in
 
-Sign-in uses an OpenID Connect provider and is on when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set. Register `<PUBLIC_UI_ORIGIN>/api/auth/callback` as the client's redirect URI and `<PUBLIC_UI_ORIGIN>/login` as its post-logout redirect URI. How the UI keeps and forwards the session is in the [UI README](../ui/README.md#sign-in). The UI server drives the flow through `/api/auth` (`login` and `callback` require `INTERNAL_API_KEY`, so only the UI can start or finish a sign-in):
+WoTBot delegates authentication to OpenID Connect. Set `WOTBOT_AUTH_MODE=oidc` (the default), a distinct `INTERNAL_API_KEY`, `PUBLIC_UI_ORIGIN` and the operator’s `PLATFORM_ADMIN_EMAILS`. Explicit `WOTBOT_AUTH_MODE=development` enables unrestricted local development access. Missing or invalid provider configuration in OIDC mode stops API startup. Provider outages affect sign-ins through that provider.
 
-1. `POST /api/auth/login` returns the provider's authorization URL (authorization code flow with PKCE, a state and a nonce, remembered for ten minutes and usable once).
-2. The provider sends the browser back to the UI, which posts `code` and `state` to `POST /api/auth/callback`. wotbot redeems the code and verifies the ID token's signature against the provider's published keys, its issuer, audience, expiry and nonce.
-3. The login is matched to the account already bound to this identity, else to an account an admin created for the login's verified email (which it then binds), else, for an address in `PLATFORM_ADMIN_EMAILS`, to a new platform admin without a tenant. Anyone else is refused. An email counts as verified when the ID token says `email_verified: true`. Microsoft Entra ID never says so: set `OIDC_TRUST_EMAIL=true` there, and only for a provider whose directory controls its users' addresses (a single-tenant Entra ID app). Removing an email from `PLATFORM_ADMIN_EMAILS` blocks that account, its sessions and its keys when the new configuration loads. Editing the list never transfers an existing identity into a workspace or promotes a tenant member. Use a separate identity for each role.
-4. wotbot returns a session token, valid for `SESSION_TTL_HOURS`. `POST /api/auth/logout` ends it and returns the provider's logout URL, if it has one.
+Use [named providers or bundled Dex](../../deploy/dex/README.md). The API loads `WOTBOT_OIDC_PROVIDERS_FILE` at startup and selects `WOTBOT_PLATFORM_OIDC_PROVIDER` for platform sign-in. Existing `OIDC_ISSUER` and `OIDC_CLIENT_ID` settings define the reserved `legacy` provider with the original callback. Named providers use `<PUBLIC_UI_ORIGIN>/api/auth/callback/{provider_id}`. Register `<PUBLIC_UI_ORIGIN>/login` for post-logout redirects.
 
-`GET /api/auth/config` tells the UI whether sign-in is on. Set `OIDC_INTERNAL_ISSUER_URL` when the issuer's public URL does not resolve inside the deployment; wotbot then sends discovery, key and token requests there. ID tokens are checked against the issuer exactly as the provider's discovery document names it, so issuers that end in `/` (Auth0, for example) work.
+1. `/login` asks for a tenant ID. `/t/{tenant_id}/login` and `/platform/login` start sign-in directly. The UI sends `POST /api/auth/login` with `{"context":"tenant","tenant_id":"acme","return_to":"/settings"}` or `{"context":"platform"}`. A one-use state, PKCE verifier, nonce, destination and provider version are bound for ten minutes. The browser holds a matching HttpOnly state cookie.
+2. The UI sends the code, state, provider ID and optional response issuer to `POST /api/auth/callback`. Both routes require the UI server credential. The backend checks the intended provider before redeeming the code and validates the signed token, exact issuer, audience, expiry and nonce.
+3. Identity matching is scoped to the destination. A verified email can bind an invitation on first login. Subsequent logins require the bound issuer and subject. Only the platform login can provision an allowlisted platform account. Removing that address from the list disables platform access after restart. Each tenant has independent invitations, roles and ownership even if the same person uses one provider across several tenants.
+4. A WoTBot session lasts up to `SESSION_TTL_HOURS`. Logout revokes it and uses the original provider’s logout endpoint if available. A provider assignment change ends tenant sessions and invalidates outstanding logins. Changing a provider’s credentials or settings invalidates existing sessions through its configuration version.
 
-Sign-in needs `INTERNAL_API_KEY`: the service refuses to start with `OIDC_ISSUER` set and no key, since routes the UI calls would otherwise accept anyone as the operator.
+#### Managing authentication
+
+Platform administrators list providers and assignments at `GET /api/platform/auth-providers` and test discovery and signing keys at `POST /api/platform/auth-providers/{id}/test`. The interactive test uses `?interactive=true` and a separate browser tab. It verifies an actual sign-in without issuing a session or binding an account. Test using an authorized account for that provider.
+
+Provide `oidc_provider` on `POST /api/tenants` in OIDC mode. To change it, send `PATCH /api/tenants/{id}` with e.g. `{"oidc_provider":"customer"}` or use **Tenants → Manage → Authentication**. The pre-created default tenant and development tenants without a provider remain inaccessible until assigned. No fallback provider is selected.
+
+After switching providers, verify each identity independently. Platform administrators use **Administrators → Reset identity** for tenant admins (`POST /api/tenants/{id}/admins/{user_id}/reset-identity`). Tenant admins do the same for members in **Settings → Users** (`POST /api/users/{user_id}/reset-identity`). This ends the account’s sessions and lets the next verified sign-in for that address bind the new identity. Review the audit log for assignment and reset events. Account IDs, job ownership and API keys remain unchanged. Revoke integration keys separately if ownership is changing.
+
+#### Upgrading tenant sign-in
+
+Back up the database and stop the old services first. On revision 0014 or 0015 run `python -m wotbot.tenants.preflight` with the migration role and the current OIDC settings. See [the full upgrade sequence](#upgrading-platform-accounts-and-keys) for older databases. Review the authentication section for affected tenants, bindings and sessions.
+
+Keep the original `OIDC_*` settings on all migrating processes and select `legacy` for platform sign-in during upgrade. Revision `0016_tenant_authentication` assigns existing authenticated tenants to `legacy`, preserves identity bindings and expires all browser sessions and pending logins. Keep provider IDs stable. Before moving platform sign-in to a different provider, provision a new allowlisted operator address there and verify access before retiring the old one. Existing bound addresses cannot automatically transfer to another provider. For rollback restore the backup. Downgrade refuses overlapping identities and cannot restore expired sessions.
 
 The routes the UI server calls on someone's behalf (chat threads, voice sessions, jobs, discovery downloads, the configuration report) require the user's session when sign-in is enabled. Development mode uses `INTERNAL_API_KEY`. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. Voice sessions need an existing thread of the user's own. With sign-in disabled, chat and voice requests still require a thread in the selected tenant. Jobs need `agent:invoke`; the configuration report needs `platform:manage`.
 

@@ -100,9 +100,9 @@ credentials for anything external.
 
 ### Sign-in
 
-With sign-in off, everyone who can open the UI starts on **Platform administration** at `/platform`. Select **Enter workspace** on an active tenant, including `default`, to use its data. **Return to platform** clears the selection. Use this mode only in a trusted development environment.
+The local example sets `WOTBOT_AUTH_MODE=development`. In this mode everyone who can open the UI starts on **Platform administration** at `/platform`. Select **Enter workspace** on an active tenant, including `default`, to use its data. **Return to platform** clears the selection. Use this mode only in a trusted development environment.
 
-With [OpenID Connect](./apps/wotbot/README.md#sign-in), platform administrators manage tenant settings and tenant administrators. They have no workspace membership. Tenant users open their own workspace automatically. A tenant administrator manages members and integration keys under **Settings**.
+Use [OpenID Connect](./apps/wotbot/README.md#sign-in) outside local development. This is the default when `WOTBOT_AUTH_MODE` is unset. Each tenant has an assigned provider. Open `/login` to enter a tenant ID, or use `/t/{tenant_id}/login` directly. At `/platform/login`, platform administrators manage tenant settings and tenant administrators. They have no workspace membership. Tenant users open their own workspace automatically. A tenant administrator manages members and integration keys under **Settings**.
 
 **Upgrading an existing deployment?** Run the [platform migration inventory](./apps/wotbot/README.md#upgrading-platform-accounts-and-keys) before starting the new backend. Mixed keys retain only platform administration. Issue new tenant keys for MCP and A2A.
 
@@ -112,6 +112,7 @@ with the password `password` ([`deploy/dex/config.yaml`](./deploy/dex/config.yam
 Add to `.env`:
 
 ```dotenv
+WOTBOT_AUTH_MODE=oidc
 OIDC_ISSUER=http://localhost:5556/dex
 OIDC_INTERNAL_ISSUER_URL=http://dex:5556/dex
 OIDC_CLIENT_ID=wotbot-ui
@@ -123,10 +124,12 @@ PLATFORM_ADMIN_EMAILS=admin@example.org
 docker compose --profile login up -d
 ```
 
-Sign in as `admin@example.org`, open **Tenants → Administrators** and invite
-`ada@example.org` to an existing tenant. Sign in as Ada and invite
+Open **Platform sign-in** and log in as `admin@example.org`. In **Tenants → Manage → Authentication**, assign `legacy` to the default tenant if needed. Open **Administrators** and invite
+`ada@example.org` to an existing tenant. In a separate browser session, open `/t/default/login` as Ada and invite
 `mia@example.org` through **Settings → Users**. The Dex accounts and client
 secret are public. Keep this setup on your machine.
+
+For customer SSO or an optional Dex installation with dedicated PostgreSQL storage, see [Deploying OIDC and Dex](./deploy/dex/README.md).
 
 The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).
 
