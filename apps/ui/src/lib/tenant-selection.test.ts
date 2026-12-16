@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { signInHref } from './sign-in';
 import { sessionRedirect, tenantHeaderFor } from './tenant-selection';
 
 test('workspace selection requires development mode and an explicit tenant', () => {
@@ -27,4 +28,16 @@ test('workspace deep links never mount for the platform', () => {
   assert.equal(sessionRedirect('/platform-extra', 'platform'), '/platform');
   assert.equal(sessionRedirect('/login', 'platform'), null);
   assert.equal(sessionRedirect('/platform', undefined), null);
+});
+
+test('expired sessions retain deep links and select the correct sign-in page', () => {
+  for (const [path, login] of [
+    ['/settings?tab=users', '/login'],
+    ['/platform/tenants/acme/edit?tab=authentication', '/platform/login'],
+    ['/platform-extra', '/login'],
+  ]) {
+    const next = new URL(signInHref(path), 'https://app.example.org');
+    assert.equal(next.pathname, login);
+    assert.equal(next.searchParams.get('returnTo'), path);
+  }
 });

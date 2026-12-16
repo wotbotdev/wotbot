@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { TENANT_HEADER } from '@/lib/tenant-selection';
+import { redirectToProvider } from '@/app/api/auth/start';
 import { wotFetch } from '@/lib/wot-api';
 
 async function handle(
@@ -8,7 +9,7 @@ async function handle(
 ) {
   const path = (await context.params).path.join('/');
   if (
-    !/^(?:tenants\/[a-z0-9][a-z0-9_-]{0,62}\/admins(?:\/[0-9a-f-]{36})?|platform\/(?:keys(?:\/[0-9a-f-]{36})?|audit-logs))$/.test(
+    !/^(?:tenants\/[a-z0-9][a-z0-9_-]{0,62}\/admins(?:\/[0-9a-f-]{36}(?:\/reset-identity)?)?|platform\/(?:auth-providers(?:\/[a-z0-9][a-z0-9_-]{0,62}\/test)?|keys(?:\/[0-9a-f-]{36})?|audit-logs))$/.test(
       path,
     )
   ) {
@@ -21,6 +22,13 @@ async function handle(
     headers: { [TENANT_HEADER]: '', 'Content-Type': 'application/json' },
     body: ['POST', 'PATCH'].includes(method) ? await request.text() : undefined,
   });
+  if (
+    method === 'POST' &&
+    path.startsWith('platform/auth-providers/') &&
+    request.nextUrl.searchParams.has('interactive')
+  ) {
+    return redirectToProvider(request, result);
+  }
   return new Response(result.body, {
     status: result.status,
     headers: {

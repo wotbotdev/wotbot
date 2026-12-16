@@ -100,6 +100,14 @@ export function TenantsPanel() {
                       <Badge variant={active ? 'secondary' : 'outline'}>
                         {active ? 'Active' : 'Suspended'}
                       </Badge>
+                      {login === 'oidc' && !tenant.oidc_provider && (
+                        <Link
+                          className="text-sm underline"
+                          href={href + '?tab=authentication'}
+                        >
+                          Assign sign-in provider
+                        </Link>
+                      )}
                       {tenant.sync_pending && (
                         <Badge variant="outline" role="status">
                           Sync pending

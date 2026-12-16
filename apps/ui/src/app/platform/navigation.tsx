@@ -2,7 +2,14 @@
 
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { Building2, Cpu, Info, KeyRound, ScrollText } from 'lucide-react';
+import {
+  Building2,
+  Cpu,
+  ShieldCheck,
+  Info,
+  KeyRound,
+  ScrollText,
+} from 'lucide-react';
 import {
   SidebarGroup,
   SidebarGroupContent,
@@ -15,6 +22,11 @@ import {
 
 const sections = [
   { id: 'tenants', label: 'Tenants', icon: Building2 },
+  {
+    id: 'authentication',
+    label: 'Authentication providers',
+    icon: ShieldCheck,
+  },
   { id: 'profiles', label: 'Inference profiles', icon: Cpu },
   { id: 'keys', label: 'Platform keys', icon: KeyRound },
   { id: 'audit', label: 'Audit log', icon: ScrollText },

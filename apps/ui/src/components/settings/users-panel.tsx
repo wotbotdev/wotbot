@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Plus, Trash2, Users } from 'lucide-react';
 import { toast } from 'sonner';
 
+import { ConfirmDialog } from '@/components/confirm-dialog';
 import { useSession } from '@/components/session-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -178,7 +179,8 @@ export function UsersPanel() {
         {login === 'none' && (
           <p className="text-sm text-muted-foreground">
             Sign-in is off for this WoTBot, so invited users cannot sign in yet.
-            Set <code>OIDC_ISSUER</code> to turn it on.
+            Configure OIDC and assign a provider before inviting people to sign
+            in.
           </p>
         )}
 
@@ -272,6 +274,34 @@ export function UsersPanel() {
                       />
                     </TableCell>
                     <TableCell>
+                      {account.role === 'member' &&
+                        account.signed_in &&
+                        !isSelf && (
+                          <ConfirmDialog
+                            title={'Reset identity for ' + account.email + '?'}
+                            description="This ends existing sessions and lets the next verified sign-in with this address claim this account."
+                            confirmLabel="Reset identity"
+                            trigger={
+                              <Button size="sm" variant="outline">
+                                Reset identity
+                              </Button>
+                            }
+                            onConfirm={async () => {
+                              try {
+                                await httpClient(
+                                  '/users/' + account.id + '/reset-identity',
+                                  { method: 'POST' },
+                                );
+                                await loadUsers();
+                                toast.success('Identity reset');
+                              } catch (err) {
+                                toast.error(
+                                  errorMessage(err, 'Unable to reset identity'),
+                                );
+                              }
+                            }}
+                          />
+                        )}
                       <Button
                         variant="ghost"
                         size="icon-sm"

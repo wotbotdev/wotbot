@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
-import { ArrowLeft, Settings, Users } from 'lucide-react';
+import { ArrowLeft, Settings, Users, ShieldCheck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -19,6 +19,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { platformRequest, usePlatformData } from './platform-api';
+import { TenantAuthentication, NewTenantProvider } from './authentication';
 import { TenantAdmins } from './tenant-admins';
 import {
   featureLabels,
@@ -50,14 +51,23 @@ export function TenantEditor({ id }: { id?: string }) {
     );
   }
   if (!data) return <p role="status">Loading tenant settings…</p>;
-  return <Editor {...data} />;
+  return <Editor key={id} {...data} refresh={refresh} />;
 }
 
-function Editor({ tenant, profiles }: EditorData) {
+function Editor({
+  tenant,
+  profiles,
+  refresh,
+}: EditorData & { refresh: () => void }) {
   const router = useRouter();
   const pathname = usePathname();
   const search = useSearchParams();
-  const showAdmins = !!tenant && search.get('tab') === 'administrators';
+  const tab = search.get('tab');
+  const currentTab =
+    tenant && (tab === 'administrators' || tab === 'authentication')
+      ? tab
+      : 'settings';
+  const showSettings = currentTab === 'settings';
   const [saving, setSaving] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -78,7 +88,10 @@ function Editor({ tenant, profiles }: EditorData) {
         tenant ? 'tenants?id=' + tenant.id : 'tenants',
         tenant ? 'PATCH' : 'POST',
         {
-          ...(!tenant && { id: fields.get('id') }),
+          ...(!tenant && {
+            id: fields.get('id'),
+            oidc_provider: fields.get('oidc_provider') ?? undefined,
+          }),
           ...(fields.get('admin') && {
             administrator: { email: fields.get('admin') },
           }),
@@ -132,10 +145,10 @@ function Editor({ tenant, profiles }: EditorData) {
         <div className="flex shrink-0 items-center gap-2">
           <Button asChild variant="outline">
             <Link href="/platform">
-              {showAdmins ? 'All tenants' : 'Cancel'}
+              {showSettings ? 'Cancel' : 'All tenants'}
             </Link>
           </Button>
-          {!showAdmins && (
+          {showSettings && (
             <Button type="submit" form="tenant-settings" disabled={saving}>
               {saving ? 'Saving…' : tenant ? 'Save changes' : 'Create tenant'}
             </Button>
@@ -144,16 +157,18 @@ function Editor({ tenant, profiles }: EditorData) {
       </header>
       {tenant ? (
         <Tabs
-          value={showAdmins ? 'administrators' : 'settings'}
+          value={currentTab}
           onValueChange={(tab) =>
             router.replace(
-              pathname +
-                (tab === 'administrators' ? '?tab=administrators' : ''),
+              pathname + (tab === 'settings' ? '' : '?tab=' + tab),
               { scroll: false },
             )
           }
         >
-          <TabsList variant="line" className="w-full border-b border-border">
+          <TabsList
+            variant="line"
+            className="w-full flex-wrap border-b border-border [&_svg]:hidden sm:[&_svg]:inline [&_button]:px-2 [&_button]:text-xs sm:[&_button]:text-sm"
+          >
             <TabsTrigger value="settings">
               <Settings />
               Settings
@@ -161,6 +176,10 @@ function Editor({ tenant, profiles }: EditorData) {
             <TabsTrigger value="administrators">
               <Users />
               Administrators
+            </TabsTrigger>
+            <TabsTrigger value="authentication">
+              <ShieldCheck />
+              Authentication
             </TabsTrigger>
           </TabsList>
           <TabsContent
@@ -172,6 +191,9 @@ function Editor({ tenant, profiles }: EditorData) {
           </TabsContent>
           <TabsContent value="administrators">
             <TenantAdmins tenant={tenant} />
+          </TabsContent>
+          <TabsContent value="authentication">
+            <TenantAuthentication tenant={tenant} onSaved={refresh} />
           </TabsContent>
         </Tabs>
       ) : (
@@ -222,6 +244,7 @@ function TenantFields({ tenant, profiles }: EditorData) {
                 defaultValue={tenant?.description}
               />
             </label>
+            {!tenant && <NewTenantProvider />}
             {!tenant && (
               <label className="block space-y-1.5">
                 First administrator email (optional)

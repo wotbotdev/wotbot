@@ -17,7 +17,8 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { getLocalReturnTo } from '@/lib/return-to';
-import { SIGN_IN_ERRORS, signInHref, type SignInError } from '@/lib/sign-in';
+import { Input } from '@/components/ui/input';
+import { SIGN_IN_ERRORS, type SignInError } from '@/lib/sign-in';
 
 function isSignInError(value: string | null): value is SignInError {
   return value !== null && Object.hasOwn(SIGN_IN_ERRORS, value);
@@ -60,7 +61,7 @@ function SignIn() {
         <CardDescription>
           {isSignInError(error)
             ? 'The last sign-in did not complete.'
-            : 'You are signed out.'}
+            : 'Enter your tenant ID to continue with your organization.'}
         </CardDescription>
       </CardHeader>
       {isSignInError(error) && (
@@ -71,11 +72,35 @@ function SignIn() {
           </Alert>
         </CardContent>
       )}
-      <CardFooter>
-        <Button asChild className="w-full">
-          {/* A plain link: the sign-in leaves the app for the provider. */}
-          <a href={signInHref(returnTo)}>Sign in</a>
-        </Button>
+      <CardFooter className="flex-col gap-4">
+        <form
+          action="/api/auth/login"
+          method="get"
+          className="w-full space-y-4"
+        >
+          <label className="block space-y-1.5 text-sm font-medium">
+            Tenant ID
+            <Input
+              required
+              name="tenant"
+              autoCapitalize="none"
+              spellCheck={false}
+              maxLength={63}
+              placeholder="example-team"
+              pattern="[a-z0-9][a-z0-9_\-]{0,62}"
+            />
+          </label>
+          <input type="hidden" name="returnTo" value={returnTo} />
+          <Button type="submit" className="w-full">
+            Continue
+          </Button>
+        </form>
+        <a
+          className="text-sm text-muted-foreground hover:underline"
+          href="/platform/login"
+        >
+          Platform sign-in
+        </a>
       </CardFooter>
     </Card>
   );

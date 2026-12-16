@@ -12,6 +12,7 @@ export interface Tenant {
   title: string;
   description: string;
   prompt_extra: string;
+  oidc_provider: string | null;
   inference_profile: string | null;
   index_status: string;
   sync_pending: boolean;

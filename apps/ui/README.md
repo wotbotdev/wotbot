@@ -31,7 +31,7 @@ The browser talks to the Next.js app. The Next.js app forwards internal requests
 
 ## Sign-in
 
-When `wotbot` has sign-in configured (`OIDC_ISSUER`; see the [wotbot README](../wotbot/README.md#sign-in)), the UI acts for each person instead of for everyone:
+When `wotbot` has sign-in configured (see the [wotbot README](../wotbot/README.md#sign-in)), the UI acts for each person instead of for everyone:
 
 - `/api/auth/login` starts a sign-in at the provider and `/api/auth/callback` finishes it, keeping the session in the HttpOnly cookie `wotbot-session`. The callback only accepts the sign-in this browser started (its `state` is in a short-lived cookie). `/api/auth/logout` ends the session. `/login` explains failed sign-ins and is where the provider's logout returns.
 - The server-side helpers (`fetchWotbot`, `wotFetch`, `jobRunnerFetch`) forward the browser's session as its bearer token, so the backend applies the user's role, tenant and chat ownership. Without a session they send no credential. The UI uses `INTERNAL_API_KEY` for the sign-in handshake and isolated panel hosts. The UI is not on the code executor's network: generated files come through wotbot (`/api/artifacts/{id}`), and deleting a chat lets wotbot remove its code session. When the UI cannot learn whether sign-in is on, it behaves as if it were.
@@ -42,11 +42,15 @@ When `wotbot` has sign-in configured (`OIDC_ISSUER`; see the [wotbot README](../
 
 Signed-in platform admins land at `/platform`. The platform uses the same sidebar and header as tenant workspaces. Only the platform navigation loads for platform accounts. Chat history, job notifications and other workspace requests stay disabled.
 
-Use **New tenant** to open the creation page. **Manage** opens the tenant editor with **Settings** and **Administrators** tabs. Switching tabs keeps unsaved settings on the page. The **Administrators** link on a tenant row opens that tab directly. The row’s **More actions** menu contains suspension, reactivation and deletion.
+Use **New tenant** to open the creation page. **Manage** opens the tenant editor with **Settings**, **Administrators** and **Authentication** tabs. Switching tabs keeps unsaved settings on the page. The **Administrators** link on a tenant row opens that tab directly. The row’s **More actions** menu contains suspension, reactivation and deletion.
 
 Tenant users land in their workspace. The backend returns the current context and optional tenant ID through `/api/me`.
 
-Without sign-in the UI starts at `/platform` using `INIT_ADMIN_TOKEN`. **Enter workspace** records an explicit choice in a session-only HttpOnly cookie. The UI server uses the distinct `INTERNAL_API_KEY` for workspace requests. **Return to platform** clears the choice. If the tenant is suspended or deleted, the next session check clears it as well. A signed-in session ignores development selections.
+In explicit `WOTBOT_AUTH_MODE=development` the UI starts at `/platform` using `INIT_ADMIN_TOKEN`. **Enter workspace** records an explicit choice in a session-only HttpOnly cookie. The UI server uses the distinct `INTERNAL_API_KEY` for workspace requests. **Return to platform** clears the choice. If the tenant is suspended or deleted, the next session check clears it as well. A signed-in session ignores development selections.
+
+Use `/login` to enter a tenant ID, `/t/{tenant_id}/login` to go directly to the assigned provider, and `/platform/login` for the operator. Named providers return to `/api/auth/callback/{provider_id}`. Only the legacy provider uses the original callback.
+
+For browser regression testing use a disposable loopback deployment with the demo Dex accounts and no existing data. The test creates a tenant and resets its administrator’s identity. From `apps/ui`, install Playwright locally if needed with `npm install --no-save --package-lock=false playwright` and `npx playwright install chromium`. Run `OIDC_TEST_DISPOSABLE=1 node scripts/test-oidc.mjs`. Set `OIDC_TEST_UI`, `OIDC_TEST_DEX` and `OIDC_TEST_PROVIDER` for nondefault fixture origins and provider IDs.
 
 ## Development
 

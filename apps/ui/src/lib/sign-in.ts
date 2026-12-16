@@ -17,5 +17,8 @@ export const UNAUTHORIZED_EVENT = 'wotbot:unauthorized';
 
 /** Where to start a sign-in that returns to `returnTo` afterwards. */
 export function signInHref(returnTo: string): string {
-  return `/api/auth/login?returnTo=${encodeURIComponent(returnTo)}`;
+  const path = /^\/platform(?:[/?#]|$)/.test(returnTo)
+    ? '/platform/login'
+    : '/login';
+  return path + `?returnTo=${encodeURIComponent(returnTo)}`;
 }

@@ -13,6 +13,7 @@ export function getLocalReturnTo(
     !returnTo ||
     !returnTo.startsWith('/') ||
     returnTo.startsWith('//') ||
+    returnTo.split('').some((char) => char.charCodeAt(0) < 32) ||
     returnTo.includes('\\')
   ) {
     return fallback;

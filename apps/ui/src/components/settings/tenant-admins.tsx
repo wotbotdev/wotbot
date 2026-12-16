@@ -65,7 +65,7 @@ export function TenantAdmins({
                         : 'Invited'}
                   </p>
                 </div>
-                <div className="flex gap-1">
+                <div className="flex flex-wrap gap-1">
                   <Button
                     size="sm"
                     variant="ghost"
@@ -88,6 +88,26 @@ export function TenantAdmins({
                   >
                     {admin.is_active ? 'Disable' : 'Enable'}
                   </Button>
+                  {admin.signed_in && (
+                    <ConfirmDialog
+                      title={'Reset identity for ' + admin.email + '?'}
+                      description="This signs the administrator out. The next verified sign-in with this address will bind a new identity and retain all access."
+                      confirmLabel="Reset identity"
+                      trigger={
+                        <Button size="sm" variant="outline" disabled={saving}>
+                          Reset identity
+                        </Button>
+                      }
+                      onConfirm={() =>
+                        save(() =>
+                          platformRequest(
+                            path + '/' + admin.id + '/reset-identity',
+                            'POST',
+                          ),
+                        )
+                      }
+                    />
+                  )}
                   <ConfirmDialog
                     destructive
                     title={'Remove ' + admin.email + '?'}
