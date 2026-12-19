@@ -109,8 +109,13 @@ The authenticated `/artifacts/{id}/metadata` route describes an artifact;
 and HTML, while legacy charts retain their preview behavior. The UI streams
 downloads and displays filenames, sizes and expiry in chat, jobs and live mode.
 
+Each artifact belongs to the tenant it was made for. WoTBot names the tenant as
+`owner` when it runs code or stores an interface, and as `X-Artifact-Owner` when it
+reads one; another tenant's artifact is answered like a missing one (404). Artifacts
+without an owner, from before tenants existed, belong to the `default` tenant.
+
 Compose stores artifacts on the `executor-artifacts` volume at
-`/tmp/code-executor-artifacts`, preserving the path used by uploaded attachments.
+`/tmp/code-executor-artifacts`.
 Build updated executor images before using this volume, so its directory belongs
 to `appuser` in both development and production. Existing temporary previews and
 uploads in an old container's `/tmp` are not migrated; preserve any needed files
@@ -125,10 +130,25 @@ required by `save_artifact`.
 
 This service is safer than running code in the main agent process, but it is not a strong sandbox or micro-VM.
 
-Current protections include per-session worker processes, rollback on failure, a non-root production image, read-only Compose configuration, dropped Linux capabilities, `no-new-privileges`, and CPU, memory, and PID limits.
+Current protections include per-session worker processes and Unix users, rollback on failure, read-only Compose configuration, `no-new-privileges`, and CPU, memory, and PID limits.
 
-Executed code runs as the same Unix user as the server, so the server keeps its secrets out of reach:
+### Session isolation
 
+With `ISOLATE_SESSIONS=true`, as Compose sets it, every session runs as its own Unix user (`20000`–`59999`) without any capabilities:
+
+- Code reads and writes only what its own session made. It cannot list, read, change or delete published artifacts, what other sessions stage, or their files in `/tmp`.
+- It cannot signal the processes of other sessions. When a session ends, everything it still runs is killed and its files are removed.
+- `HOME` and `TMPDIR` point to a directory only the session can open. Use `tempfile` for scratch files: a fixed name directly in `/tmp` fails with `PermissionError` while another live session uses it.
+
+To start processes as other users, the server runs as root with only the capabilities `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `KILL`, `SETGID` and `SETUID`. It refuses to start if they are missing. Deployments that do not use [`deploy/compose.yaml`](../../deploy/compose.yaml) must set the variable, the user and the capabilities themselves.
+
+The image itself still defaults to the unprivileged `appuser` with isolation off, for development outside Compose. All sessions then share one user and code can reach the files of every session, so do not run more than one tenant that way. The server logs a warning.
+
+### Secrets
+
+The server also keeps its secrets out of reach of executed code:
+
+- It accepts only JSON from its workers and checks every file they publish, because executed code can write to the worker's connection.
 - Workers start as fresh interpreters, holding none of the server's memory, with only an allowlist of environment variables (`PATH`, `HOME`, locale, a few Python and Matplotlib settings; see `SANDBOX_ENV_NAMES` in [`constants.py`](./code_executor/constants.py)).
 - The server marks itself non-dumpable, so its `/proc` entries (environment with `INTERNAL_API_KEY`, memory) are unreadable to other processes of that user.
 - The container has no init process holding the environment; the server adopts and reaps the worker processes it retires. Start it with `python -m code_executor`, which also covers the `--reload` supervisor.

@@ -15,6 +15,7 @@ from multiprocessing.connection import Connection
 from typing import Any
 
 from code_executor.constants import SANDBOX_ENV_NAMES, SANDBOX_ENV_PREFIXES
+from code_executor.session_users import SessionUser
 
 _PR_SET_DUMPABLE = 4
 _PR_SET_CHILD_SUBREAPER = 36
@@ -33,15 +34,28 @@ def sandbox_environment(environ: Mapping[str, str] | None = None) -> dict[str, s
     }
 
 
-def start_worker(config: dict[str, Any]) -> tuple[Connection, int]:
+def start_worker(
+    config: dict[str, Any], user: SessionUser | None = None
+) -> tuple[Connection, int]:
     """Start a session worker as a fresh interpreter with the sandbox environment.
 
     Unlike a fork of this server, a fresh process holds none of the server's
-    memory (such as its API key), and its environment carries no secrets.
+    memory (such as its API key), and its environment carries no secrets. With
+    ``user`` it runs as that Unix user, and its files are private to it.
     Returns the connection to the worker and its pid.
     """
     parent_conn, child_conn = mp.Pipe()
     environment = sandbox_environment()
+    identity: dict[str, Any] = {}
+    if user is not None:
+        home = str(user.home)
+        environment.update(HOME=home, TMPDIR=home, MPLCONFIGDIR=f"{home}/matplotlib")
+        identity = {
+            "user": user.uid,
+            "group": user.uid,
+            "extra_groups": [],
+            "umask": 0o077,
+        }
     # Import the same code as this server.
     environment["PYTHONPATH"] = os.pathsep.join(path for path in sys.path if path)
     try:
@@ -56,6 +70,7 @@ def start_worker(config: dict[str, Any]) -> tuple[Connection, int]:
             env=environment,
             pass_fds=(child_conn.fileno(),),
             stdin=subprocess.DEVNULL,
+            **identity,
         )
     except BaseException:
         parent_conn.close()
@@ -69,8 +84,8 @@ def start_worker(config: dict[str, Any]) -> tuple[Connection, int]:
 def harden_server_process() -> None:
     """Keep code run by this server's workers away from the server itself.
 
-    Executed code runs as the same user as the server. Marking the server
-    non-dumpable makes its /proc entries (environment, memory) unreadable to
+    Without ``ISOLATE_SESSIONS``, executed code runs as the same user as the
+    server. Marking the server non-dumpable makes its /proc entries (environment, memory) unreadable to
     other processes of that user. As a subreaper, the server adopts workers'
     successors when a retired worker exits; :func:`reap_children` collects them.
     """
@@ -81,8 +96,8 @@ def harden_server_process() -> None:
 def harden_worker_process() -> None:
     """Keep code of other sessions away from this worker.
 
-    All workers run as the same user, and a worker holds its session's run
-    token while code runs. Non-dumpable, the worker's /proc entries (memory,
+    Without ``ISOLATE_SESSIONS`` all workers run as the same user, and a worker
+    holds its session's run token while code runs. Non-dumpable, the worker's /proc entries (memory,
     environment) are unreadable to other processes of that user, so code in
     one session cannot take another session's token. Code still reaches its
     own process through Python.

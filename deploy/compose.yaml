@@ -227,8 +227,8 @@ services:
 
   code-executor:
     image: ${CODE_EXECUTOR_IMAGE:-localhost/wotbot-code-executor:0.3.0}
-    # Executed code runs as the same user as the server. So this container gets
-    # no env_file and no init process: nothing in it may hold more than the
+    # Executed code shares this container with the server. So it gets no
+    # env_file and no init process: nothing in it may hold more than the
     # settings below. The server hides its own environment from executed code
     # and reaps the workers it starts.
     volumes:
@@ -236,8 +236,19 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=100M
+    # The server starts each session as a Unix user of its own, so code of one
+    # tenant cannot reach the files or processes of another. Only the server
+    # has these capabilities; executed code has none and cannot gain any.
+    user: "0:0"
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+      - SETGID
+      - SETUID
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -251,6 +262,7 @@ services:
       - sandbox
     environment:
       INTERNAL_API_KEY: "${INTERNAL_API_KEY:-}"
+      ISOLATE_SESSIONS: "true"
       IDLE_TIMEOUT_SECONDS: "1800"
       MAX_SESSIONS: "50"
       LOG_LEVEL: "INFO"

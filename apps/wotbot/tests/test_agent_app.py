@@ -329,6 +329,61 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         self.assertEqual(FakeExecutor.requested, ["chart-1.png"])
         self.assertIn(invalid.status_code, (400, 404))
 
+    def test_panel_hosts_load_documents_of_active_tenants_by_id_alone(self) -> None:
+        from wotbot.tenants.context import current_tenant_id
+        from wotbot.tenants.policy import Policy
+
+        html = {"content-type": "text/html; charset=utf-8"}
+        artifacts = {
+            "chart.json": ("alpha", html),
+            "export.html": ("alpha", html | {"content-disposition": "attachment"}),
+            "image.png": ("alpha", {"content-type": "image/png"}),
+            "paused.json": ("paused", html),
+        }
+        read_as: list[str] = []
+
+        class FakeExecutor:
+            def __init__(self, _settings) -> None:
+                pass
+
+            async def artifact_owner(self, artifact_id: str):
+                return artifacts.get(artifact_id, (None,))[0]
+
+            @asynccontextmanager
+            async def stream_artifact_view(self, artifact_id: str):
+                read_as.append(current_tenant_id())
+
+                async def content():
+                    yield b"<html>"
+
+                yield Mock(status_code=200, headers=artifacts[artifact_id][1], aiter_raw=content)
+
+        settings = Settings(internal_api_key="test-internal-key")
+        self._set_settings(settings)
+        wotbot_app.app.state.settings = settings
+        headers = {"Authorization": "Bearer test-internal-key"}
+
+        def load(tenant_id, _factory=None):
+            return Policy(tenant_id, status="suspended" if tenant_id == "paused" else "active")
+
+        with (
+            patch("wotbot.api.artifacts.CodeExecutorClient", FakeExecutor),
+            patch("wotbot.tenants.policy.load_policy", load),
+        ):
+
+            def get(artifact_id: str, **kwargs):
+                return self.client.get(f"/api/internal/artifacts/{artifact_id}", **kwargs)
+
+            chart = get("chart.json", headers=headers)
+            self.assertEqual((chart.status_code, chart.content), (200, b"<html>"))
+            self.assertEqual(read_as, ["alpha"])
+            for other in ("export.html", "image.png", "paused.json", "missing.json"):
+                self.assertEqual(get(other, headers=headers).status_code, 404, other)
+            # Neither a browser nor a session gets in here.
+            self.assertEqual(get("chart.json").status_code, 401)
+            session = {"Authorization": "Bearer wbs_session"}
+            self.assertEqual(get("chart.json", headers=session).status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

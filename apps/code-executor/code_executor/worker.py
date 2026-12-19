@@ -37,7 +37,7 @@ def worker_loop(
 
             if not hasattr(os, "fork"):
                 result = environment.execute_code(code, execution_id, wot_token)
-                conn.send(_session_response(result))
+                _send(conn, _session_response(result))
                 continue
 
             outcome = _execute_with_rollback(
@@ -51,7 +51,7 @@ def worker_loop(
                 continue
 
             response, promoted_child = outcome
-            conn.send(response)
+            _send(conn, response)
             if promoted_child:
                 # The successful fork now owns the live session, including
                 # inherited resources and their atexit hooks. A normal return
@@ -63,7 +63,12 @@ def worker_loop(
         except EOFError:
             break
         except Exception as e:
-            conn.send({"error": str(e), "stdout": "", "images": [], "plotly": []})
+            _send(conn, {"error": str(e), "stdout": "", "images": [], "plotly": []})
+
+
+def _send(conn: mp.connection.Connection, response: dict[str, Any]) -> None:
+    """Answer the server in JSON: it must not unpickle what executed code sends."""
+    conn.send_bytes(json.dumps(response, default=str, skipkeys=True).encode())
 
 
 def _execute_with_rollback(

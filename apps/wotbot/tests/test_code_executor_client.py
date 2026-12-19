@@ -274,3 +274,49 @@ def test_code_gets_no_device_access_without_an_actor_or_a_single_tenant(monkeypa
     sent = _run(_client(tokens), lambda request: httpx.Response(200, json={"ok": True}))
     assert sent[0]["wot_token"] is None
     assert tokens.issued == []
+
+
+def test_artifacts_are_made_for_and_read_by_the_current_tenant():
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path == "/web-artifacts":
+            return httpx.Response(200, json={"filename": "page.html"})
+        return httpx.Response(200, json={"ok": True, "expires_at": "2026-01-01T00:00:00Z"})
+
+    async def use(client):
+        await client.execute(session_id="chat-1", code="1")
+        await client.store_web_artifact(html="<p>")
+        await client.artifact_metadata("a.csv")
+        await client.read_artifact("a.csv", max_bytes=1000)
+        async with client.stream_artifact_view("a.csv"):
+            pass
+
+    real_client = httpx.AsyncClient
+    with (
+        patch(
+            "wotbot.clients.code_executor.httpx.AsyncClient",
+            side_effect=lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw),
+        ),
+        tenant_scope("alpha"),
+    ):
+        asyncio.run(use(_client()))
+
+    made, read = requests[:2], requests[2:]
+    assert [json.loads(request.content)["owner"] for request in made] == ["alpha", "alpha"]
+    assert [request.headers["x-artifact-owner"] for request in read] == ["alpha"] * 3
+
+
+def test_reading_an_artifact_outside_a_tenant_names_an_owner_that_has_none():
+    from wotbot.tenants.context import bind_platform
+
+    def read_headers():
+        bind_platform()
+        return _client()._read_headers()
+
+    import contextvars
+
+    headers = contextvars.copy_context().run(read_headers)
+    # Never left out: without it the executor would serve anyone's.
+    assert headers["X-Artifact-Owner"] == ""

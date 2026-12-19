@@ -101,6 +101,16 @@ class CodeExecutorClient:
         token = self._settings.internal_api_key
         return {"Authorization": f"Bearer {token}"} if token else {}
 
+    def _read_headers(self) -> dict[str, str]:
+        """For reading an artifact: the executor serves only the tenant's own."""
+        # Outside a tenant the name is empty, which owns nothing.
+        return {**self._headers(), "X-Artifact-Owner": current_tenant_id()}
+
+    @staticmethod
+    def _owner() -> str | None:
+        """The tenant that what the current run produces belongs to."""
+        return None if all_tenants_active() else current_tenant_id() or None
+
     def _artifact_url(self, identifier: str, suffix: str) -> str:
         return f"{self._base_url}/artifacts/{quote(identifier, safe='')}/{suffix}"
 
@@ -109,7 +119,7 @@ class CodeExecutorClient:
             timeout=self._settings.code_executor_timeout_seconds
         ) as client:
             response = await client.get(
-                self._artifact_url(identifier, "metadata"), headers=self._headers()
+                self._artifact_url(identifier, "metadata"), headers=self._read_headers()
             )
             response.raise_for_status()
             descriptor = response.json()
@@ -123,7 +133,7 @@ class CodeExecutorClient:
         async with (
             httpx.AsyncClient(timeout=self._settings.code_executor_timeout_seconds) as client,
             client.stream(
-                "GET", self._artifact_url(identifier, "content"), headers=self._headers()
+                "GET", self._artifact_url(identifier, "content"), headers=self._read_headers()
             ) as response,
         ):
             yield response
@@ -136,10 +146,26 @@ class CodeExecutorClient:
             client.stream(
                 "GET",
                 f"{self._base_url}/artifacts/{quote(identifier, safe='')}",
-                headers=self._headers(),
+                headers=self._read_headers(),
             ) as response,
         ):
             yield response
+
+    async def artifact_owner(self, identifier: str) -> str | None:
+        """The tenant an artifact belongs to; None if there is no such artifact.
+
+        Only for callers that hold nothing but a random ID, as panel hosts do.
+        """
+        async with httpx.AsyncClient(
+            timeout=self._settings.code_executor_timeout_seconds
+        ) as client:
+            response = await client.get(
+                self._artifact_url(identifier, "owner"), headers=self._headers()
+            )
+        if response.status_code in (400, 404):
+            return None
+        response.raise_for_status()
+        return response.json()["owner"]
 
     async def delete_session(self, session_id: str) -> None:
         """End a chat's code session; its variables and worker go away."""
@@ -169,7 +195,7 @@ class CodeExecutorClient:
         ) as client:
             response = await client.post(
                 f"{self._base_url}/web-artifacts",
-                json={"html": html},
+                json={"html": html, "owner": self._owner()},
                 headers=self._headers(),
             )
             response.raise_for_status()
@@ -236,7 +262,12 @@ class CodeExecutorClient:
                 try:
                     response = await client.post(
                         f"{self._base_url}/execute",
-                        json={"session_id": session_id, "code": code, "wot_token": wot_token},
+                        json={
+                            "session_id": session_id,
+                            "code": code,
+                            "wot_token": wot_token,
+                            "owner": self._owner(),
+                        },
                         headers=self._headers(),
                     )
                     response.raise_for_status()

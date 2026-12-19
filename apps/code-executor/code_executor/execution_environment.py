@@ -35,7 +35,6 @@ class ExecutionEnvironment:
         wotbot_url: str,
         file_settings: dict[str, Any] | None = None,
     ) -> None:
-        self.artifacts_dir = artifacts_dir
         self.images: list[str] = []
         self.plotly: list[str] = []
         self.files: list[dict[str, Any]] = []
@@ -118,7 +117,6 @@ class ExecutionEnvironment:
         records = self.records.copy()
         reports = self.reports.copy()
         if not success:
-            self._delete_artifacts(images + plotly)
             images = []
             plotly = []
             records = []
@@ -127,6 +125,7 @@ class ExecutionEnvironment:
         if execution_id is None:
             try:
                 self.files = self.file_store.publish(self.execution_id, self.files)
+                self.file_store.publish_previews(self.execution_id, images + plotly)
             finally:
                 self.file_store.discard(self.execution_id)
 
@@ -301,14 +300,14 @@ class ExecutionEnvironment:
 
     def _capture_matplotlib_figure(self) -> None:
         filename = f"{uuid.uuid4()}.png"
-        filepath = os.path.join(self.artifacts_dir, filename)
+        filepath = self._staged_path(filename)
         self.plt.savefig(filepath, format="png", bbox_inches="tight", dpi=150)
         self.images.append(filename)
         self.plt.close("all")
 
     def save_image(self, image: Any) -> None:
         filename = f"{uuid.uuid4()}.png"
-        filepath = os.path.join(self.artifacts_dir, filename)
+        filepath = self._staged_path(filename)
         if hasattr(image, "save"):
             image.save(filepath, format="PNG")
         elif hasattr(image, "read"):
@@ -328,18 +327,16 @@ class ExecutionEnvironment:
 
     def _save_plotly_figure(self, fig: Any) -> None:
         filename = f"{uuid.uuid4()}.json"
-        filepath = os.path.join(self.artifacts_dir, filename)
+        filepath = self._staged_path(filename)
         if hasattr(fig, "write_json"):
             fig.write_json(filepath)
             self.plotly.append(filename)
 
-    def _delete_artifacts(self, filenames: list[str]) -> None:
-        for filename in filenames:
-            filepath = os.path.join(self.artifacts_dir, filename)
-            try:
-                os.remove(filepath)
-            except OSError:
-                pass
+    def _staged_path(self, filename: str) -> str:
+        """Where to write a chart or image; published only after success."""
+        stage = self.file_store.stage_dir(self.execution_id)
+        stage.mkdir(exist_ok=True)
+        return str(stage / filename)
 
     @staticmethod
     def _print_short_traceback(stdout_buffer: io.StringIO) -> str:
