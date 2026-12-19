@@ -333,19 +333,44 @@ class ExecutionEnvironment:
 
     @staticmethod
     def _print_short_traceback(stdout_buffer: io.StringIO) -> str:
-        with redirect_stdout(stdout_buffer):
-            tb = traceback.format_exc()
-            lines = tb.strip().splitlines()
-            error_line = lines[-1] if lines else "Unknown error"
-            source_line = ""
-            for i, line in enumerate(lines):
-                if 'File "<string>"' in line and i + 1 < len(lines):
-                    source_line = lines[i + 1].strip()
-            if source_line:
-                print(f"Error: {error_line}\nAt: {source_line}")
-            else:
-                print(f"Error: {error_line}")
-            return error_line[:MAX_STDOUT_CHARS]
+        exc = sys.exception()
+        if exc is None:
+            return "Unknown error"
+        line = next(
+            (
+                frame.lineno
+                for frame in reversed(traceback.extract_tb(exc.__traceback__))
+                if frame.filename == "<string>"
+            ),
+            None,
+        )
+        if isinstance(exc, ValidationError):
+            # Keep validation input, raw data and documentation URLs private.
+            errors = exc.errors(
+                include_url=False, include_input=False, include_context=False
+            )
+            error_line = "ValidationError"
+            if errors:
+                issue = errors[0]
+                field = ".".join(map(str, issue["loc"])) or exc.title
+                error_line = f"ValidationError: {field}: {issue['msg']}"
+        elif isinstance(exc, SyntaxError):
+            line = exc.lineno
+            error_line = f"{type(exc).__name__}: {exc.msg}"
+        else:
+            # Plotly can end a long diagnostic with just a caret. Keep the
+            # exception heading and first details, never the whole property list.
+            lines = "".join(traceback.format_exception_only(exc)).splitlines()
+            details = [part.strip() for part in lines if part.strip()]
+            brief = details[:3]
+            if len(brief) == 3 and brief[-1].endswith(":"):
+                brief.pop()
+            error_line = " ".join(brief)
+        error_line = error_line[:MAX_STDOUT_CHARS]
+        print(f"Error: {error_line}", file=stdout_buffer)
+        if line is not None:
+            print(f"At: run_code line {line}", file=stdout_buffer)
+        return error_line
 
     @staticmethod
     def _trim_stdout(stdout: str) -> str:

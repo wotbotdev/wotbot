@@ -148,6 +148,30 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
         for key in ("images", "plotly", "records", "reports"):
             self.assertEqual(wire[key], [])
 
+    def test_multiline_plotly_error_preserves_reason_and_user_line(self):
+        failed = self.env.execute_code(
+            "import plotly.graph_objects as go\n"
+            "go.Bar(x=[1], y=[2], invalid_field=True)"
+        )
+        self.assertFalse(failed["ok"])
+        self.assertIn("Invalid property", failed["error"])
+        self.assertIn("invalid", failed["error"])
+        self.assertIn("run_code line 2", failed["stdout"])
+        self.assertNotIn("Valid properties", failed["error"])
+        self.assertNotIn("site-packages", failed["stdout"])
+        self.assertLess(len(failed["error"]), 500)
+
+    def test_multiline_diagnostic_stays_bounded_and_syntax_error_keeps_line(self):
+        failed = self.env.execute_code(
+            "raise ValueError('bad type\\nexpected float\\ncheck field\\n' + 'x'*5000 + '\\n^^^')"
+        )
+        self.assertEqual(
+            failed["error"], "ValueError: bad type expected float check field"
+        )
+        syntax = self.env.execute_code("x=2\nprint(")
+        self.assertIn("SyntaxError", syntax["error"])
+        self.assertIn("run_code line 2", syntax["stdout"])
+
     def test_successful_output_containing_error_text_stays_successful(self) -> None:
         result = self.env.execute_code("print('Error: an example, not an exception')")
         wire = ExecuteResponse(**_session_response(result))
