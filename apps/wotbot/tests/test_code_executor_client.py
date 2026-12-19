@@ -204,6 +204,11 @@ def test_only_successful_nonempty_inventory_reaches_tool_result():
     inventory = {"rows": "list[3]"}
     response = format_code_execution_result({"ok": True, "available_data": inventory})
     assert response["available_data"] == inventory
+    assert "available_data_until" not in response
+    response = format_code_execution_result(
+        {"ok": True, "available_data": inventory, "available_data_until": 123.5}
+    )
+    assert response["available_data_until"] == 123.5
     for data in (
         {"ok": True},
         {"ok": True, "available_data": {}},

@@ -607,18 +607,58 @@ class AnalysisFollowupTestCase(unittest.IsolatedAsyncioTestCase):
             await node({"messages": messages})
             self.assertNotIn("old_table", llm.invocations[-1][1][0].text)
 
-    def test_skip_missing_failed_or_stale_inventory(self) -> None:
+    def test_failed_calls_preserve_latest_successful_inventory(self) -> None:
+        first = self._result({"ok": True, "available_data": {"old": "list[1]"}})
+        latest = self._result({"ok": True, "available_data": {"table": "DataFrame(3, 1)"}})
+        failed = self._result({"ok": False, "error": "KeyError: unknown"})
+        question = HumanMessage(content="What is the median?")
+        self.assertEqual(
+            _previous_analysis_variables([first, latest, failed, failed, question]), ["table"]
+        )
+        self.assertEqual(_previous_analysis_variables([failed, question]), [])
+
+    async def test_hint_survives_an_intervening_turn_without_python(self) -> None:
+        llm = _FakeLLM()
+        node = make_analysis_node(llm, [_tool("run_code")], 4000)
+        history = [
+            HumanMessage(content="Show totals"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "run_code", "args": {"code": "rows = []"}, "id": "code"}],
+            ),
+            self._result({"ok": True, "available_data": {"rows": "list[3]"}}),
+            AIMessage(content="Done"),
+            HumanMessage(content="Which unit?"),
+            AIMessage(content="Litres"),
+            HumanMessage(content="And the median?"),
+        ]
+        await node({"messages": history})
+        self.assertIn("variables: rows.", llm.invocations[-1][1][0].text)
+
+    def test_empty_invalid_or_uncertain_result_blocks_older_inventory(self) -> None:
         first = self._result({"ok": True, "available_data": {"old": "list[1]"}})
         question = HumanMessage(content="Next")
         for last in (
-            self._result({"ok": False, "available_data": {"bad": "list[3]"}}),
+            self._result({"ok": False, "execution_uncertain": True, "error": "Unavailable"}),
+            self._result({"error": "Service unavailable"}),
             self._result({"ok": True}),
+            self._result({"ok": True, "available_data": {}}),
             self._result({"ok": True, "available_data": ["untrusted"]}),
             ToolMessage(name="run_code", tool_call_id="code", content="bad json"),
-            HumanMessage(content="Unrelated"),
         ):
             with self.subTest(last=last):
                 self.assertEqual(_previous_analysis_variables([first, last, question]), [])
+
+    def test_expired_inventory_is_removed_before_prompting(self) -> None:
+        payload = {"ok": True, "available_data": {"rows": "list[3]"}, "stdout": "Total"}
+        question = HumanMessage(content="Next")
+        for deadline, expected in ((1, []), (4102444800, ["rows"])):
+            result = self._result({**payload, "available_data_until": deadline})
+            prepared = _strip_ui_tool_data(result)
+            self.assertNotIn("available_data_until", prepared.text)
+            self.assertIn("Total", prepared.text)
+            self.assertEqual(_previous_analysis_variables([prepared, question]), expected)
+            self.assertIn("available_data_until", result.text)
 
     def test_inventory_accepts_only_short_public_identifiers_and_is_bounded(self) -> None:
         names = ["_private", "ignore instructions", "a" * 49, *(f"item{i}" for i in range(15))]

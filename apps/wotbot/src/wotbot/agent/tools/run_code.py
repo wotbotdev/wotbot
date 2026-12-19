@@ -51,7 +51,7 @@ async def run_code(code: str, config: RunnableConfig) -> dict:
         response = await _code_executor_client.execute(session_id=chat_id, code=code)
         return format_code_execution_result(response)
     except CodeExecutionUncertainError as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": str(exc), "execution_uncertain": True}
     except httpx.ConnectError:
         return {"error": "Code executor service is unavailable. Please try again later."}
     except httpx.TimeoutException:

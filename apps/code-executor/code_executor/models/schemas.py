@@ -34,6 +34,7 @@ class ExecuteResponse(BaseModel):
     wot_calls: list[WotCall] = Field(default_factory=list)
     records: list[StoredRecord] = Field(default_factory=list)
     available_data: dict[str, str] = Field(default_factory=dict, max_length=12)
+    available_data_until: float | None = None
     reports: list[str] = Field(default_factory=list)
 
 

@@ -106,6 +106,11 @@ def _strip_ui_tool_data(message: BaseMessage) -> BaseMessage:
     if not isinstance(parsed, dict):
         return message
     stripped = {k: v for k, v in parsed.items() if k != "wot_calls"}
+    if message.name == "run_code" and "available_data_until" in stripped:
+        # Keep the executor deadline local. An expired success still supersedes older data.
+        deadline = stripped.pop("available_data_until")
+        if type(deadline) not in (int, float) or not deadline > utc_now().timestamp():
+            stripped.pop("available_data", None)
     if message.name == "run_code" and isinstance(parsed.get("artifacts"), list):
         stripped["artifacts"] = [
             {k: v for k, v in artifact.items() if k not in {"uri", "content_uri"}}
@@ -638,12 +643,10 @@ def make_control_node(
 
 
 def _previous_analysis_variables(messages: Sequence[BaseMessage]) -> list[str]:
-    """Only hint on the first step, using the previous turn's last code result."""
+    """On the first step, use the most recent successful inventory still in context."""
     if not messages or not isinstance(messages[-1], HumanMessage):
         return []
     for msg in reversed(messages[:-1]):
-        if isinstance(msg, HumanMessage):
-            break
         if not isinstance(msg, ToolMessage) or msg.name != "run_code":
             continue
         if not isinstance(msg.content, str):
@@ -652,7 +655,12 @@ def _previous_analysis_variables(messages: Sequence[BaseMessage]) -> list[str]:
             result = json.loads(msg.content)
         except ValueError:
             return []
-        if not isinstance(result, dict) or result.get("ok") is not True or result.get("error"):
+        if not isinstance(result, dict) or result.get("execution_uncertain"):
+            return []
+        # Failed Python blocks roll back. A successful block may have deleted every variable.
+        if result.get("ok") is False and not result.get("available_data"):
+            continue
+        if result.get("ok") is not True or result.get("error"):
             return []
         available = result.get("available_data")
         if not isinstance(available, dict):
