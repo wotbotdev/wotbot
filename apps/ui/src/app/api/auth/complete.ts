@@ -3,11 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 
 import { redirectTo, signInFailed } from '@/app/api/auth/redirect';
-import {
-  LOGIN_STATE_COOKIE,
-  secureCookiesFor,
-  SESSION_COOKIE,
-} from '@/lib/backend-auth';
+import { loginStateCookie, sessionCookie } from '@/lib/backend-auth';
 import { getLocalReturnTo } from '@/lib/return-to';
 import type { SignInError } from '@/lib/sign-in';
 import { TENANT_COOKIE } from '@/lib/tenant-selection';
@@ -40,10 +36,11 @@ export async function completeSignIn(req: NextRequest, providerId: string) {
   const params = req.nextUrl.searchParams;
   const state = params.get('state');
   const code = params.get('code');
-  const expected = req.cookies.get(LOGIN_STATE_COOKIE)?.value;
+  const loginState = loginStateCookie(req.headers);
+  const expected = req.cookies.get(loginState.name)?.value;
 
   const finish = (response: ReturnType<typeof redirectTo>) => {
-    response.cookies.delete({ name: LOGIN_STATE_COOKIE, path: '/api/auth' });
+    response.cookies.delete(loginState);
     return response;
   };
 
@@ -84,8 +81,7 @@ export async function completeSignIn(req: NextRequest, providerId: string) {
         },
       },
     );
-    response.cookies.delete({ name: LOGIN_STATE_COOKIE, path: '/api/auth' });
-    return response;
+    return finish(response);
   }
   if (!res.ok || typeof body.session_token !== 'string') {
     return finish(
@@ -100,11 +96,9 @@ export async function completeSignIn(req: NextRequest, providerId: string) {
   const expires =
     typeof body.expires_at === 'string' ? new Date(body.expires_at) : undefined;
   const response = finish(redirectTo(returnTo));
-  response.cookies.set(SESSION_COOKIE, body.session_token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: secureCookiesFor(req),
-    path: '/',
+  response.cookies.set({
+    ...sessionCookie(req.headers),
+    value: body.session_token,
     ...(expires && !Number.isNaN(expires.getTime()) ? { expires } : {}),
   });
   // A tenant picked before signing in belongs to whoever used the browser

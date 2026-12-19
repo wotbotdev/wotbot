@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getLoginMode, secureCookiesFor } from '@/lib/backend-auth';
+import { getLoginMode, secureCookies } from '@/lib/backend-auth';
 import { TENANT_COOKIE } from '@/lib/tenant-selection';
 import { fetchWotbot } from '@/lib/wotbot-backend';
 
@@ -31,7 +31,7 @@ async function select(req: NextRequest) {
   if (enter)
     response.cookies.set(TENANT_COOKIE, id, {
       httpOnly: true,
-      secure: secureCookiesFor(req),
+      secure: secureCookies(req.headers),
       path: '/',
       sameSite: 'lax',
     });

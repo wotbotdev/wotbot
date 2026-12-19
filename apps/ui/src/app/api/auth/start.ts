@@ -2,11 +2,7 @@ import { UI_TENANT } from '@/lib/tenant-routing';
 import { NextRequest } from 'next/server';
 
 import { redirectTo, signInFailed } from '@/app/api/auth/redirect';
-import {
-  getLoginMode,
-  LOGIN_STATE_COOKIE,
-  secureCookiesFor,
-} from '@/lib/backend-auth';
+import { getLoginMode, loginStateCookie } from '@/lib/backend-auth';
 import { getLocalReturnTo } from '@/lib/return-to';
 import { fetchWotbot } from '@/lib/wotbot-backend';
 
@@ -65,11 +61,9 @@ export async function redirectToProvider(req: NextRequest, res: Response) {
   }
 
   const response = redirectTo(body.authorization_url);
-  response.cookies.set(LOGIN_STATE_COOKIE, body.state, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: secureCookiesFor(req),
-    path: '/api/auth',
+  response.cookies.set({
+    ...loginStateCookie(req.headers),
+    value: body.state,
     maxAge: typeof body.expires_in === 'number' ? body.expires_in : 600,
   });
   return response;

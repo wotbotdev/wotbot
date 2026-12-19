@@ -1,11 +1,42 @@
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 
 import { getWotbotUrl } from '@/lib/backend-env';
 
-/** HttpOnly cookie holding the browser's WoTBot session token. */
-export const SESSION_COOKIE = 'wotbot-session';
-/** Short-lived cookie binding a started sign-in to the browser that started it. */
-export const LOGIN_STATE_COOKIE = 'wotbot-login-state';
+/** Whether cookies must be `Secure`: the UI is served over HTTPS. */
+export function secureCookies(request: Headers): boolean {
+  const origin = process.env.PUBLIC_UI_ORIGIN;
+  if (origin) {
+    return origin.startsWith('https:');
+  }
+  return request.get('x-forwarded-proto')?.includes('https') ?? false;
+}
+
+/**
+ * Name and attributes of a sign-in cookie, to read, set and delete it with.
+ *
+ * Panels run generated code on subdomains of the UI, and a subdomain may set
+ * cookies for its parent domain: it could put its own session in place of the
+ * user's. Over HTTPS the name therefore starts with `__Host-`. Browsers take
+ * such a cookie only from the host itself, and only with exactly these
+ * attributes; without them they also ignore its deletion.
+ */
+function signInCookie(name: string, request: Headers) {
+  const secure = secureCookies(request);
+  return {
+    name: secure ? `__Host-${name}` : name,
+    httpOnly: true,
+    sameSite: 'lax',
+    secure,
+    path: '/',
+  } as const;
+}
+
+/** Holds the browser's WoTBot session token. */
+export const sessionCookie = (request: Headers) =>
+  signInCookie('wotbot-session', request);
+/** Short-lived, binds a started sign-in to the browser that started it. */
+export const loginStateCookie = (request: Headers) =>
+  signInCookie('wotbot-login-state', request);
 
 export type LoginMode = 'oidc' | 'none';
 
@@ -43,7 +74,8 @@ export async function getLoginMode(): Promise<LoginMode | null> {
 /** The session token of the browser making the current request, if any. */
 export async function sessionToken(): Promise<string | null> {
   try {
-    const value = (await cookies()).get(SESSION_COOKIE)?.value;
+    const { name } = sessionCookie(await headers());
+    const value = (await cookies()).get(name)?.value;
     return value?.startsWith('wbs_') ? value : null;
   } catch {
     // Outside a request there is no browser.
@@ -67,13 +99,4 @@ export async function browserAuthorization(
   }
   const token = await sessionToken();
   return token ? `Bearer ${token}` : null;
-}
-
-/** Whether cookies must be `Secure`: the UI is served over HTTPS. */
-export function secureCookiesFor(request: Request): boolean {
-  const origin = process.env.PUBLIC_UI_ORIGIN;
-  if (origin) {
-    return origin.startsWith('https:');
-  }
-  return new URL(request.url).protocol === 'https:';
 }
