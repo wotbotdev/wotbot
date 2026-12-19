@@ -30,6 +30,14 @@ class AnalysisGuidanceTestCase(unittest.TestCase):
         )
         self.assertIn("get_current_time", ANALYSIS_PROMPT)
 
+    def test_analysis_prompt_keeps_diagnostic_reads_in_the_requested_interval(self) -> None:
+        text = " ".join(ANALYSIS_PROMPT.split())
+        self.assertIn(
+            "Keep every read within that interval, including retries and diagnostics", text
+        )
+        self.assertIn("Distinguish missing observations from measured zeros", text)
+        self.assertIn("Ask before querying neighbouring dates or widening the range", text)
+
     def test_analysis_prompt_describes_breakdown_workflow(self) -> None:
         self.assertIn("same asset, process, fleet, dataset", ANALYSIS_PROMPT)
         self.assertIn("stacked area chart", ANALYSIS_PROMPT)

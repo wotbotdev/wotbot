@@ -13,6 +13,10 @@ including physical assets, virtual Things, services, and knowledge graph endpoin
    If the user gives an absolute date, time, or duration, use that exact range.
    For relative requests like "last 24h", call get_current_time first and
    resolve the interval from its timestamps.
+   Keep every read within that interval, including retries and diagnostics.
+   If a result is empty, check the schema and parameters within the same
+   interval. Distinguish missing observations from measured zeros. Ask before
+   querying neighbouring dates or widening the range.
 4. For requests that need a breakdown from derived analysis services, discover the primary
    source Thing plus every matching service for the same asset, process, fleet, dataset, or
    other user-defined scope. Use all relevant services you find unless the user narrows the scope.
