@@ -52,7 +52,10 @@ class ThingSearchService:
                 )
             selected = self._profiles[policy.profile]
         expected = signature(selected._settings)
-        if policy.index_status != "ready" or (policy.signature and policy.signature != expected):
+        # A partial index lacks only Things that could not be indexed.
+        if policy.index_status not in ("ready", "partial") or (
+            policy.signature and policy.signature != expected
+        ):
             raise HTTPException(503, "Tenant search index is not ready")
         results = await selected._vector_store.query_similar(query, limit=k)
         if any(

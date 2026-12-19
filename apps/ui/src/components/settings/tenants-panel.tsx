@@ -25,9 +25,11 @@ export function TenantsPanel() {
   const { data, error, save, saving, refresh } =
     usePlatformData<TenantData>('tenants');
   const [query, setQuery] = useState('');
+  // A partial index is in use and only retried now and then.
   const pending = data?.tenants.some(
     (t) =>
-      t.sync_pending || (t.index_status !== 'ready' && t.status === 'active'),
+      t.sync_pending ||
+      (!['ready', 'partial'].includes(t.index_status) && t.status === 'active'),
   );
   useEffect(() => {
     if (!pending) return;
