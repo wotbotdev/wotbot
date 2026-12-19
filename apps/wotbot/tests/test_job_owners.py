@@ -50,6 +50,13 @@ _REQUEST = CreateJobRequest(
 )
 
 
+def _watching(thing: str) -> dict:
+    return {
+        "action": {"kind": "prompt", "prompt": "Say who came"},
+        "trigger": {"kind": "event", "thing_id": f"urn:alpha:{thing}", "event_name": "opened"},
+    }
+
+
 def _close_cached_handles() -> None:
     if get_connection_pool.cache_info().currsize:
         get_connection_pool().close()
@@ -69,6 +76,34 @@ def _truncate() -> None:
 class _Publisher:
     async def publish_job_run(self, job_id: str, *, run_id: str | None = None) -> None:
         return None
+
+
+class _Runtime:
+    """The WoT runtime's subscriptions: one per namespace and event."""
+
+    def __init__(self) -> None:
+        self.active: dict[str, tuple[str, str, str]] = {}
+        self._started = 0
+
+    async def request(self, _method, path, payload=None, **_kwargs):
+        if path == "/runtime/subscribe-event":
+            key = (
+                payload["subscription_namespace"] or "",
+                payload["thing_id"],
+                payload["event_name"],
+            )
+            for subscription_id, active in self.active.items():
+                if active == key:
+                    return {"subscription": {"subscriptionId": subscription_id}}
+            self._started += 1
+            self.active[f"s-{self._started}"] = key
+            return {"subscription": {"subscriptionId": f"s-{self._started}"}}
+        active = self.active.get(payload["subscription_id"])
+        if path == "/runtime/subscription-status":
+            return {"exists": True, "namespace": active[0]} if active else {"exists": False}
+        assert path == "/runtime/remove-subscription"
+        self.active.pop(payload["subscription_id"], None)
+        return {"removed": active is not None}
 
 
 class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
@@ -272,6 +307,122 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
         with patch.object(WotRuntimeClient, "_request", AsyncMock(return_value=answer)) as calls:
             self.assertEqual(await reconciler.sync(), 0)
         self.assertEqual(calls.await_count, 1)  # removing the old subscription only
+
+    def _event_jobs(self) -> _Runtime:
+        """Serve event jobs on Alpha's door and gate against a fake runtime."""
+        with tenant_scope("alpha"), self.sessions() as session:
+            for name in ("door", "gate"):
+                create_thing(
+                    session,
+                    {
+                        "@context": "https://www.w3.org/2022/wot/td/v1.1",
+                        "id": f"urn:alpha:{name}",
+                        "title": name,
+                        "securityDefinitions": {"nosec_sc": {"scheme": "nosec"}},
+                        "security": "nosec_sc",
+                    },
+                )
+            session.commit()
+        runtime = _Runtime()
+        mocked = patch.object(WotRuntimeClient, "_request", AsyncMock(side_effect=runtime.request))
+        mocked.start()
+        self.addCleanup(mocked.stop)
+        self.client.app.state.service = JobService(
+            Settings(),
+            repo=self.store,
+            runtime_client=WotRuntimeClient(Settings()),
+            schedule_manager=AsyncMock(),
+            record_store=Mock(),
+        )
+        return runtime
+
+    def _share(self, thing_id: str, *actors: Actor) -> None:
+        with tenant_scope("alpha"), self.sessions() as session:
+            shares = [Share(actor.user_id, "view") for actor in actors]
+            replace_shares(session, thing_id, shares, created_by=None)
+            session.commit()
+
+    def _request(self, method: str, path: str, headers, body=None, *, status: int = 200) -> dict:
+        response = self.client.request(method, path, headers=headers, json=body)
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json()
+
+    def _watch(self, headers, thing: str = "door") -> dict:
+        return self._request("POST", "/jobs", headers, _watching(thing) | {"name": "Watch"})
+
+    async def test_admins_stop_and_restart_the_subscription_of_a_members_job(self) -> None:
+        runtime = self._event_jobs()
+        mia, mia_headers = self._user("mia@example.org")
+        _, ada_headers = self._user("ada@example.org", "admin")
+        self._share("urn:alpha:door", mia)
+        self._share("urn:alpha:gate", mia)
+        as_mia = f"user:alpha:{mia.user_id}"
+        door = (as_mia, "urn:alpha:door", "opened")
+        gate = (as_mia, "urn:alpha:gate", "opened")
+        job = self._watch(mia_headers)
+        path = f"/jobs/{job['id']}"
+        self.assertEqual(list(runtime.active.values()), [door])
+
+        self._request("PATCH", path, ada_headers, {"enabled": False})
+        self.assertEqual(runtime.active, {})
+        # Enabled again it still runs for Mia, so it subscribes for her too.
+        resumed = self._request("PATCH", path, ada_headers, {"enabled": True})
+        self.assertEqual(runtime.active, {resumed["subscription_id"]: door})
+
+        moved = self._request("PATCH", path, ada_headers, {"definition": _watching("gate")})
+        self.assertEqual(runtime.active, {moved["subscription_id"]: gate})
+        # Mia can therefore still stop it herself, and so can Ada.
+        self._request("PATCH", path, mia_headers, {"enabled": False})
+        self.assertEqual(runtime.active, {})
+        self._request("PATCH", path, mia_headers, {"enabled": True})
+        self._request("DELETE", path, ada_headers)
+        self.assertEqual(runtime.active, {})
+
+    async def test_admins_cannot_subscribe_a_job_to_what_its_owner_may_not_see(self) -> None:
+        runtime = self._event_jobs()
+        mia, mia_headers = self._user("mia@example.org")
+        _, ada_headers = self._user("ada@example.org", "admin")
+        self._share("urn:alpha:door", mia)
+        job = self._watch(mia_headers)
+        path = f"/jobs/{job['id']}"
+        before = dict(runtime.active)
+
+        body = {"definition": _watching("gate")}
+        refused = self._request("PATCH", path, ada_headers, body, status=502)
+        self.assertIn("'urn:alpha:gate' was not found", refused["detail"])
+        self.assertEqual(runtime.active, before)
+        unchanged = self._request("GET", path, ada_headers)
+        self.assertEqual(unchanged["trigger"]["thing_id"], "urn:alpha:door")
+
+        self._request("PATCH", path, ada_headers, {"enabled": False})
+        with tenant_scope("alpha"), self.sessions() as session:
+            get_account(session, mia.user_id).is_active = False
+            session.commit()
+        answer = self._request("PATCH", path, ada_headers, {"enabled": True}, status=400)
+        self.assertIn("owner has been deactivated", answer["detail"])
+        self.assertEqual(runtime.active, {})
+
+    async def test_a_subscription_stays_while_another_job_uses_it(self) -> None:
+        runtime = self._event_jobs()
+        mia, mia_headers = self._user("mia@example.org")
+        self._share("urn:alpha:door", mia)
+        first, second = self._watch(mia_headers), self._watch(mia_headers)
+        self.assertEqual(first["subscription_id"], second["subscription_id"])
+
+        self._request("DELETE", f"/jobs/{first['id']}", mia_headers)
+        self.assertEqual(list(runtime.active), [second["subscription_id"]])
+        # Neither does an edit that cannot be stored stop the job being edited.
+        with patch.object(JobStore, "replace_job_definition", side_effect=RuntimeError("db down")):
+            self._request(
+                "PATCH",
+                f"/jobs/{second['id']}",
+                mia_headers,
+                {"definition": _watching("door")},
+                status=502,
+            )
+        self.assertEqual(list(runtime.active), [second["subscription_id"]])
+        self._request("PATCH", f"/jobs/{second['id']}", mia_headers, {"enabled": False})
+        self.assertEqual(runtime.active, {})
 
     async def test_jobs_created_through_a_key_act_with_its_scopes_until_revoked(self) -> None:
         with self.sessions() as session:

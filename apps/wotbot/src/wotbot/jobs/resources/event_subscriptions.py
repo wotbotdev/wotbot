@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import nullcontext
 
-from wotbot.auth.actor import OPERATOR, actor_scope
+from wotbot.auth.actor import OPERATOR, Actor, actor_scope
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.jobs.access import job_actor
 from wotbot.jobs.resources.constants import RESOURCE_EVENT_SUBSCRIPTION
@@ -48,25 +49,19 @@ class EventSubscriptionReconciler:
                 policy = await asyncio.to_thread(load_policy, tenant_id)
                 if not policy.allows(*job_features(job)):
                     if job.subscription_id:
-                        with actor_scope(OPERATOR):
-                            await self._runtime_client.remove_subscription(
-                                subscription_id=job.subscription_id
-                            )
+                        await self._stop(job.subscription_id)
                         await self._repo.set_subscription_id(job.id, None)
                     continue
                 actor = await asyncio.to_thread(job_actor, job)
-                with actor_scope(actor or OPERATOR):
-                    synced += await self._sync_job(
-                        job, owner_gone=actor is None, strict=only_tenant is not None
-                    )
+                synced += await self._sync_job(job, actor, strict=only_tenant is not None)
         return synced
 
-    async def _sync_job(self, job: Job, *, owner_gone: bool, strict: bool = False) -> int:
+    async def _sync_job(self, job: Job, actor: Actor | None, *, strict: bool = False) -> int:
         if job.subscription_id:
+            # Even if another job shares it: every enabled job is synced, and
+            # each then subscribes again.
             try:
-                await self._runtime_client.remove_subscription(
-                    subscription_id=job.subscription_id,
-                )
+                await self._stop(job.subscription_id)
             except Exception as exc:
                 if strict:
                     raise
@@ -76,14 +71,14 @@ class EventSubscriptionReconciler:
                     exc,
                 )
 
-        if owner_gone:
+        if actor is None:
             await self._repo.set_subscription_id(job.id, None)
             await mark_resource_health(
                 self._repo, job.id, RESOURCE_EVENT_SUBSCRIPTION, "degraded", _OWNER_GONE
             )
             return 0
         try:
-            subscription_response = await self.subscribe_event_job(job)
+            subscription_response = await self._subscribe(job.trigger, actor)
             subscription_id = subscription_id_from_response(subscription_response)
             await self._repo.set_subscription_id(job.id, subscription_id)
             await mark_resource_health(
@@ -107,19 +102,44 @@ class EventSubscriptionReconciler:
             return 0
 
     async def subscribe_event_request(self, request: CreateJobRequest) -> dict:
-        if not isinstance(request.trigger, EventTrigger):
-            raise ValueError("event subscription requires event trigger")
-        return await self._runtime_client.subscribe_event(
-            thing_id=request.trigger.thing_id,
-            event_name=request.trigger.event_name,
-            subscription_input=request.trigger.subscription_input,
-        )
+        """Subscribe for a new job, which will belong to the caller."""
+        return await self._subscribe(request.trigger)
 
-    async def subscribe_event_job(self, job: Job) -> dict:
-        if not isinstance(job.trigger, EventTrigger):
+    async def subscribe_event_job(self, job: Job, trigger: EventTrigger | None = None) -> dict:
+        """Subscribe ``job`` (to ``trigger``, if it is about to change) for its owner.
+
+        The job runs for its owner, so an admin who edits or enables it must not
+        subscribe it to a Thing only they can see, or in their own name.
+        """
+        actor = await asyncio.to_thread(job_actor, job)
+        if actor is None:
+            raise ValueError(_OWNER_GONE)
+        return await self._subscribe(trigger or job.trigger, actor)
+
+    async def remove(self, subscription_id: str, *, job_id: str | None = None) -> None:
+        """Stop the subscription of job ``job_id``, whoever manages the job.
+
+        Jobs of one owner that wait for the same event share a subscription, so
+        it stays for as long as another enabled job uses it.
+        """
+        users = await self._repo.list_event_jobs_for_subscription(subscription_id)
+        if any(job.id != job_id for job in users):
+            return
+        await self._stop(subscription_id)
+
+    async def _stop(self, subscription_id: str) -> None:
+        # The runtime client lets people stop only what they started themselves
+        # and otherwise does nothing. Who may manage the job is already settled
+        # here, so an admin can stop the subscription of a member's job.
+        with actor_scope(OPERATOR):
+            await self._runtime_client.remove_subscription(subscription_id=subscription_id)
+
+    async def _subscribe(self, trigger: object, actor: Actor | None = None) -> dict:
+        if not isinstance(trigger, EventTrigger):
             raise ValueError("event subscription requires event trigger")
-        return await self._runtime_client.subscribe_event(
-            thing_id=job.trigger.thing_id,
-            event_name=job.trigger.event_name,
-            subscription_input=job.trigger.subscription_input,
-        )
+        with actor_scope(actor) if actor else nullcontext():
+            return await self._runtime_client.subscribe_event(
+                thing_id=trigger.thing_id,
+                event_name=trigger.event_name,
+                subscription_input=trigger.subscription_input,
+            )

@@ -1334,6 +1334,9 @@ class _FakeServiceRepo:
         self.jobs = [self.job if job.id == job_id else job for job in self.jobs]
         return self.job
 
+    async def list_event_jobs_for_subscription(self, subscription_id: str) -> list[Job]:
+        return [job for job in self.jobs if job.subscription_id == subscription_id and job.enabled]
+
     async def set_subscription_id(self, job_id: str, subscription_id: str | None) -> None:
         self.subscription_updates.append((job_id, subscription_id))
         if job_id != self.job.id:
@@ -1921,7 +1924,7 @@ class JobServiceTaskiqTestCase(unittest.IsolatedAsyncioTestCase):
                 schedule_kind=None,
                 interval_seconds=None,
                 next_run_at=None,
-                subscription_id="sub-1",
+                subscription_id="sub-of-another-job",
             ),
             create_error=RuntimeError("db down"),
         )

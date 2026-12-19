@@ -74,7 +74,6 @@ class JobResourceManager:
         record_store: VirtualRecordStore,
     ) -> None:
         self._repo = repo
-        self._runtime_client = runtime_client
         self._schedule_manager = schedule_manager
         self._record_store = record_store
         self._event_subscriptions = EventSubscriptionReconciler(
@@ -201,10 +200,12 @@ class JobResourceManager:
 
     async def prepare_definition(
         self,
+        job: Job,
         definition: JobDefinition,
         *,
         enabled: bool,
     ) -> PreparedJobResources:
+        """Prepare a new definition for the existing ``job``."""
         if isinstance(definition.trigger, TimeTrigger):
             return PreparedJobResources(
                 next_run_at=definition.initial_next_run_at(now=utc_now(), enabled=enabled),
@@ -212,10 +213,8 @@ class JobResourceManager:
             )
         if not enabled:
             return PreparedJobResources(next_run_at=None, subscription_id=None)
-        subscription_response = await self._runtime_client.subscribe_event(
-            thing_id=definition.trigger.thing_id,
-            event_name=definition.trigger.event_name,
-            subscription_input=definition.trigger.subscription_input,
+        subscription_response = await self._event_subscriptions.subscribe_event_job(
+            job, definition.trigger
         )
         return PreparedJobResources(
             next_run_at=None,
@@ -254,9 +253,7 @@ class JobResourceManager:
             not isinstance(updated.trigger, EventTrigger)
             or previous.subscription_id != updated.subscription_id
         ):
-            await self._runtime_client.remove_subscription(
-                subscription_id=previous.subscription_id,
-            )
+            await self._event_subscriptions.remove(previous.subscription_id, job_id=previous.id)
             if previous.subscription_id == updated.subscription_id:
                 await self._repo.set_subscription_id(updated.id, None)
                 updated = await self._repo.get_job(updated.id)
@@ -308,8 +305,8 @@ class JobResourceManager:
         if not updated.enabled:
             if updated.subscription_id:
                 try:
-                    await self._runtime_client.remove_subscription(
-                        subscription_id=updated.subscription_id,
+                    await self._event_subscriptions.remove(
+                        updated.subscription_id, job_id=updated.id
                     )
                     await self._repo.set_subscription_id(updated.id, None)
                 except Exception as exc:
@@ -341,10 +338,6 @@ class JobResourceManager:
             return updated
 
         try:
-            if updated.subscription_id:
-                await self._runtime_client.remove_subscription(
-                    subscription_id=updated.subscription_id,
-                )
             subscription_response = await self._event_subscriptions.subscribe_event_job(updated)
             subscription_id = subscription_id_from_response(subscription_response)
             await self._repo.set_subscription_id(updated.id, subscription_id)
@@ -374,9 +367,7 @@ class JobResourceManager:
         if isinstance(job.trigger, TimeTrigger):
             await self._schedule_manager.remove_job(job.id)
         if job.subscription_id:
-            await self._runtime_client.remove_subscription(
-                subscription_id=job.subscription_id,
-            )
+            await self._event_subscriptions.remove(job.subscription_id, job_id=job.id)
         if isinstance(job.output, StructuredRecordOutput) and job.output.virtual_thing_id:
             await asyncio.to_thread(
                 self._record_store.delete_thing,
@@ -387,9 +378,7 @@ class JobResourceManager:
         if not prepared.subscription_id:
             return
         try:
-            await self._runtime_client.remove_subscription(
-                subscription_id=prepared.subscription_id,
-            )
+            await self._event_subscriptions.remove(prepared.subscription_id)
         except Exception as exc:
             logger.warning(
                 "Failed to remove runtime subscription %s after job creation failed: %s",

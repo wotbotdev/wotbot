@@ -169,6 +169,7 @@ class JobService:
                 default_cron_timezone=self._settings.jobs_default_timezone,
             )
             prepared = await self._resources.prepare_definition(
+                previous,
                 definition,
                 enabled=updated.enabled,
             )
