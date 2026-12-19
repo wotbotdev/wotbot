@@ -1,6 +1,7 @@
 import hashlib
 import secrets
 import uuid
+from dataclasses import replace
 from datetime import datetime
 
 from sqlalchemy import select
@@ -10,6 +11,7 @@ from wotbot.api_keys.models import ApiKey, ApiKeyRecord, ApiKeyRow
 from wotbot.core.scopes import VALID_SCOPES
 from wotbot.core.time import utc_now
 from wotbot.tenants.context import DEFAULT_TENANT_ID, current_tenant_id
+from wotbot.users.models import UserAccount
 
 
 def _validate_scopes(scopes: list[str]) -> None:
@@ -100,30 +102,26 @@ def create_api_key(
     return _to_record(_row_from_model(row)), raw_key
 
 
-def list_api_keys(session: Session, user_id: str) -> list[ApiKeyRecord]:
-    """Active keys of ``user_id`` in the active tenant.
+def list_api_keys(session: Session) -> list[ApiKeyRecord]:
+    """The active tenant's active keys, whoever created them.
 
-    The same external user ID can have keys in more than one
-    tenant, so the tenant has to be matched explicitly.
+    Keys outlive the access of their creators (integration keys from before
+    tenants existed belong to no account), so a tenant's admins see them all.
     """
-    rows = session.scalars(
-        select(ApiKey)
-        .where(
-            ApiKey.user_id == user_id,
-            ApiKey.tenant_id == current_tenant_id(),
-            ApiKey.is_active.is_(True),
-        )
+    rows = session.execute(
+        select(ApiKey, UserAccount.email)
+        .outerjoin(UserAccount, UserAccount.id == ApiKey.owner_user_id)
+        .where(ApiKey.tenant_id == current_tenant_id(), ApiKey.is_active.is_(True))
         .order_by(ApiKey.created_at.desc())
     ).all()
-    return [_to_record(_row_from_model(row)) for row in rows]
+    return [replace(_to_record(_row_from_model(row)), owner_email=email) for row, email in rows]
 
 
-def revoke_api_key(session: Session, key_id: str, user_id: str) -> bool:
-    """Revoke a key of ``user_id`` in the active tenant (see ``list_api_keys``)."""
+def revoke_api_key(session: Session, key_id: str) -> bool:
+    """Revoke a key of the active tenant (see ``list_api_keys``)."""
     row = session.scalar(
         select(ApiKey).where(
             ApiKey.id == key_id,
-            ApiKey.user_id == user_id,
             ApiKey.tenant_id == current_tenant_id(),
             ApiKey.is_active.is_(True),
         )

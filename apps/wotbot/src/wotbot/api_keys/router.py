@@ -78,10 +78,14 @@ def create_key(
 @router.get("/keys")
 def list_keys(
     session: SessionDep,
-    user: User = Depends(require_scopes(["keys:manage"])),
+    _user: User = Depends(require_scopes(["keys:manage"])),
 ) -> dict[str, Any]:
-    records = ApiKeyManagementService(session).list_for_user(user.user_id)
-    return {"items": [_serialize_api_key(record) for record in records]}
+    records = ApiKeyManagementService(session).list()
+    return {
+        "items": [
+            {**_serialize_api_key(record), "owner_email": record.owner_email} for record in records
+        ]
+    }
 
 
 @router.get("/keys/scopes")
@@ -95,7 +99,7 @@ def list_key_scopes(
 def revoke_key(
     key_id: str,
     session: SessionDep,
-    user: User = Depends(require_scopes(["keys:manage"])),
+    _user: User = Depends(require_scopes(["keys:manage"])),
 ) -> dict[str, str]:
-    ApiKeyManagementService(session).revoke_for_user(key_id, user.user_id)
+    ApiKeyManagementService(session).revoke(key_id)
     return {"id": key_id, "status": "revoked"}

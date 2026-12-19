@@ -70,10 +70,9 @@ class ApiKeyManagementService:
             raise HTTPException(403, "A tenant key must belong to the caller's tenant")
         return user.tenant_id
 
-    def list_for_user(self, user_id: str) -> list[ApiKeyRecord]:
-        return list_api_keys(self._session, user_id)
+    def list(self) -> list[ApiKeyRecord]:
+        return list_api_keys(self._session)
 
-    def revoke_for_user(self, key_id: str, user_id: str) -> None:
-        revoked = revoke_api_key(self._session, key_id, user_id)
-        if not revoked:
+    def revoke(self, key_id: str) -> None:
+        if not revoke_api_key(self._session, key_id):
             raise HTTPException(status_code=404, detail="API key not found")

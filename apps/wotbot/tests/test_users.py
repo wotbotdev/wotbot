@@ -14,6 +14,7 @@ from sqlalchemy import select, text, update
 
 from tests.tenant_helpers import reset_tenants
 from wotbot.api_keys.models import ApiKey
+from wotbot.api_keys.store import create_api_key
 from wotbot.api_keys.router import router as api_keys_router
 from wotbot.auth.router import router as me_router
 from wotbot.catalog.router import router as things_router
@@ -191,7 +192,6 @@ class UsersTestCase(unittest.TestCase):
 
     def test_development_selection_needs_a_distinct_internal_credential_and_no_login(self):
         from types import SimpleNamespace
-        from wotbot.api_keys.store import create_api_key
 
         settings = SimpleNamespace(internal_api_key="internal-only", sign_in_enabled=False)
         self.client.app.state.settings = settings
@@ -394,6 +394,44 @@ class UsersTestCase(unittest.TestCase):
         self.assertEqual(emails, ["ada@example.org"])
 
     # -- API keys created by users ---------------------------------------------------
+
+    def test_admins_see_and_revoke_every_key_of_their_tenant_only(self) -> None:
+        def create(tenant_id, user_id, name, owner=None):
+            with self.sessions() as session:
+                return create_api_key(
+                    session,
+                    user_id=user_id,
+                    name=name,
+                    scopes=["things:read"],
+                    tenant_id=tenant_id,
+                    owner_user_id=owner,
+                )
+
+        ada_id = self._user("alpha", "ada@example.org", "admin")
+        bob_id = self._user("alpha", "bob@example.org", "admin")
+        bobs, bobs_token = create("alpha", bob_id, "bob's", owner=bob_id)
+        # As the upgrade leaves integration keys: owned by no account.
+        old, old_token = create("alpha", "init-admin", "mcp")
+        other, other_token = create("beta", "init-admin", "mcp")
+
+        ada = self._login(ada_id)
+        listed = self.client.get("/api/keys", headers=ada).json()["items"]
+        self.assertEqual(
+            {item["id"]: item["owner_email"] for item in listed},
+            {bobs.id: "bob@example.org", old.id: None},
+        )
+        for key, token in ((bobs, bobs_token), (old, old_token)):
+            headers = {"Authorization": f"Bearer {token}"}
+            self.assertEqual(self.client.get("/api/things", headers=headers).status_code, 200)
+            revoked = self.client.delete(f"/api/keys/{key.id}", headers=ada)
+            self.assertEqual(revoked.status_code, 200, revoked.text)
+            self.assertEqual(self.client.get("/api/things", headers=headers).status_code, 401)
+        self.assertEqual(self.client.delete(f"/api/keys/{other.id}", headers=ada).status_code, 404)
+        headers = {"Authorization": f"Bearer {other_token}"}
+        self.assertEqual(self.client.get("/api/things", headers=headers).status_code, 200)
+
+        carol = self._login(self._user("alpha", "carol@example.org", "member"))
+        self.assertEqual(self.client.get("/api/keys", headers=carol).status_code, 403)
 
     def test_keys_a_user_creates_follow_the_user(self) -> None:
         ada_id = self._user("alpha", "ada@example.org", "admin")

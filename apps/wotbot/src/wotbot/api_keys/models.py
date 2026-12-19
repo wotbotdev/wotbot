@@ -81,6 +81,8 @@ class ApiKeyRecord:
     last_used_at: datetime | None = None
     is_active: bool = True
     tenant_id: str | None = DEFAULT_TENANT_ID
+    # The account the key belongs to, where a listing shows it.
+    owner_email: str | None = None
 
 
 @dataclass(frozen=True)

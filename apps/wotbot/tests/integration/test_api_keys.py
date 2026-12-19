@@ -36,13 +36,13 @@ def test_api_key_store_round_trips_with_sqlalchemy(jobs_integration_environment)
         touch_last_used(session, row)
 
     with session_factory() as session:
-        listed = list_api_keys(session, "user-1")
+        listed = list_api_keys(session)
         assert [item.id for item in listed] == [record.id]
         assert listed[0].last_used_at is not None
-        assert revoke_api_key(session, record.id, "user-1") is True
+        assert revoke_api_key(session, record.id) is True
 
     with session_factory() as session:
-        assert list_api_keys(session, "user-1") == []
+        assert list_api_keys(session) == []
 
 
 def test_init_admin_key_is_refreshed_with_sqlalchemy(jobs_integration_environment) -> None:
