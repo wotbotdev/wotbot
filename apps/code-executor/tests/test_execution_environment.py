@@ -148,6 +148,39 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
         for key in ("images", "plotly", "records", "reports"):
             self.assertEqual(wire[key], [])
 
+    def test_key_error_reports_columns_from_the_actual_merged_frame(self):
+        line = 'delta = joined["expected"] - joined["days"]'
+        failed = self.env.execute_code(
+            "import pandas as pd\n"
+            "left = pd.DataFrame({'id':[1], 'expected':[987654]})\n"
+            "right = pd.DataFrame({'id':[1], 'days':[31]})\n"
+            "joined = left.merge(right[['id']], on='id')\n" + line
+        )
+        self.assertEqual(failed["error"], "KeyError: 'days'")
+        self.assertIn("run_code line 5", failed["stdout"])
+        self.assertIn("Code: " + line, failed["stdout"])
+        self.assertIn('Available columns: ["id", "expected"]', failed["stdout"])
+        self.assertNotIn("987654", failed["stdout"])
+        self.assertIn("selected before a join", failed["stdout"])
+
+    def test_error_context_omits_free_literals_and_unrelated_frames(self):
+        failed = self.env.execute_code("auth = 'secret'; {}['missing']")
+        self.assertNotIn("secret", failed["stdout"])
+        self.assertNotIn("Available columns", failed["stdout"])
+        self.env.execute_code("def prev():\n    return 1/0")
+        failed = self.env.execute_code("prev()\npassword = 'secret'")
+        self.assertIn("Code: prev()", failed["stdout"])
+        self.assertNotIn("secret", failed["stdout"])
+
+    def test_wide_frame_error_only_lists_first_columns(self):
+        failed = self.env.execute_code(
+            "import pandas as pd\n"
+            "wide = pd.DataFrame(columns=['field'+str(n) for n in range(100)])\n"
+            "wide['missing']"
+        )
+        self.assertIn('"field11"', failed["stdout"])
+        self.assertNotIn('"field12"', failed["stdout"])
+
     def test_multiline_plotly_error_preserves_reason_and_user_line(self):
         failed = self.env.execute_code(
             "import plotly.graph_objects as go\n"

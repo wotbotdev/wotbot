@@ -6,6 +6,7 @@ import ast
 import io
 import json
 import os
+import re
 import sys
 import traceback
 import types
@@ -90,6 +91,7 @@ class ExecutionEnvironment:
 
         success = True
         error = None
+        compiled_code = None
         try:
             with redirect_stdout(stdout_buffer):
                 self.user_globals.pop(_LAST_EXPR_GLOBAL, None)
@@ -101,7 +103,7 @@ class ExecutionEnvironment:
             # SystemExit/KeyboardInterrupt in user code are failed executions
             # too; retain stdout and run the same artifact cleanup.
             success = False
-            error = self._print_short_traceback(stdout_buffer)
+            error = self._print_short_traceback(stdout_buffer, code, compiled_code)
         finally:
             self.plt.show = original_plt_show
             self.pio.show = original_pio_show
@@ -332,18 +334,26 @@ class ExecutionEnvironment:
                 pass
 
     @staticmethod
-    def _print_short_traceback(stdout_buffer: io.StringIO) -> str:
+    def _print_short_traceback(
+        stdout_buffer: io.StringIO, code: str, compiled_code: types.CodeType | None
+    ) -> str:
         exc = sys.exception()
         if exc is None:
             return "Unknown error"
-        line = next(
-            (
-                frame.lineno
-                for frame in reversed(traceback.extract_tb(exc.__traceback__))
-                if frame.filename == "<string>"
-            ),
-            None,
-        )
+        line = None
+        columns = None
+        for frame, number in traceback.walk_tb(exc.__traceback__):
+            if frame.f_code is compiled_code:
+                # A function defined in a previous call can have unrelated line
+                # numbers. Show the call site in the submitted block.
+                line = number
+            if (
+                isinstance(exc, KeyError)
+                and frame.f_globals.get("__name__") == "pandas.core.frame"
+            ):
+                table = frame.f_locals.get("self")
+                if type(table) is frame.f_globals.get("DataFrame"):
+                    columns = table.columns
         if isinstance(exc, ValidationError):
             # Keep validation input, raw data and documentation URLs private.
             errors = exc.errors(
@@ -370,6 +380,25 @@ class ExecutionEnvironment:
         print(f"Error: {error_line}", file=stdout_buffer)
         if line is not None:
             print(f"At: run_code line {line}", file=stdout_buffer)
+            lines = code.splitlines()
+            if 0 < line <= len(lines) and not isinstance(exc, ValidationError):
+                source = lines[line - 1].strip()
+                # Allow field lookups, but omit comments, free string literals
+                # and long expressions that can contain credentials or payloads.
+                other = re.sub(r"""\[(["'])[\w .-]{1,60}\1\]""", "[]", source)
+                if len(source) <= 180 and not re.search(r"""["'#]""", other):
+                    print(f"Code: {source}", file=stdout_buffer)
+        if columns is not None:
+            labels = [str(c)[:40] for c in columns[:12] if type(c) in (str, int)]
+            if labels:
+                preview = json.dumps(labels, ensure_ascii=False)
+                suffix = " …" if len(labels) < len(columns) else ""
+                print(f"Available columns: {preview}{suffix}", file=stdout_buffer)
+                print(
+                    "Check which columns were selected before a join or rename. "
+                    "A derived column must be carried into the result.",
+                    file=stdout_buffer,
+                )
         return error_line
 
     @staticmethod
