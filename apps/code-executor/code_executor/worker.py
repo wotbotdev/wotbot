@@ -227,5 +227,6 @@ def _session_response(result: dict[str, Any]) -> dict[str, Any]:
         "files": result.get("files", []) if result["ok"] else [],
         "wot_calls": result.get("wot_calls", []),
         "records": result.get("records", []) if result["ok"] else [],
+        "available_data": result.get("available_data", {}) if result["ok"] else {},
         "reports": result.get("reports", []) if result["ok"] else [],
     }

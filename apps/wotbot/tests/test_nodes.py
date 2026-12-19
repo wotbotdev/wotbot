@@ -1,4 +1,5 @@
 import inspect
+import json
 import logging
 import os
 import unittest
@@ -13,6 +14,7 @@ from wotbot.agent.nodes import (
     _latest_run_code_source,
     _make_llm_node,
     _make_router_messages,
+    _previous_analysis_variables,
     _prior_analysis_block,
     _resolve_reasoning_effort,
     _sanitize_message_sequence,
@@ -579,6 +581,52 @@ class ReasoningEffortBindingTestCase(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(llm.bound_kwargs[-1]["reasoning_effort"], "medium")
+
+
+class AnalysisFollowupTestCase(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _result(payload):
+        return ToolMessage(name="run_code", tool_call_id="code", content=json.dumps(payload))
+
+    async def test_hint_only_names_previous_variables_on_first_step(self) -> None:
+        llm = _FakeLLM()
+        node = make_analysis_node(llm, [_tool("run_code")], 4000)
+        call = AIMessage(
+            content="",
+            tool_calls=[{"name": "run_code", "args": {"code": "old_table = []"}, "id": "code"}],
+        )
+        result = self._result({"ok": True, "available_data": {"old_table": "list[9287]"}})
+        history = [HumanMessage(content="Show totals"), call, result, AIMessage(content="Done")]
+        question = HumanMessage(content="Compare another site")
+        await node({"messages": [*history, question]})
+        hint = llm.invocations[-1][1][0].text
+        self.assertIn("variables: old_table.", hint)
+        self.assertNotIn("9287", hint)
+        self.assertIn("source, time range and freshness", hint)
+        for messages in ([*history, question, call, result], [question]):
+            await node({"messages": messages})
+            self.assertNotIn("old_table", llm.invocations[-1][1][0].text)
+
+    def test_skip_missing_failed_or_stale_inventory(self) -> None:
+        first = self._result({"ok": True, "available_data": {"old": "list[1]"}})
+        question = HumanMessage(content="Next")
+        for last in (
+            self._result({"ok": False, "available_data": {"bad": "list[3]"}}),
+            self._result({"ok": True}),
+            self._result({"ok": True, "available_data": ["untrusted"]}),
+            ToolMessage(name="run_code", tool_call_id="code", content="bad json"),
+            HumanMessage(content="Unrelated"),
+        ):
+            with self.subTest(last=last):
+                self.assertEqual(_previous_analysis_variables([first, last, question]), [])
+
+    def test_inventory_accepts_only_short_public_identifiers_and_is_bounded(self) -> None:
+        names = ["_private", "ignore instructions", "a" * 49, *(f"item{i}" for i in range(15))]
+        last = self._result({"ok": True, "available_data": dict.fromkeys(names, "list[2]")})
+        self.assertEqual(
+            _previous_analysis_variables([last, HumanMessage(content="Next")]),
+            [f"item{i}" for i in range(12)],
+        )
 
 
 class RouterObservabilityTestCase(unittest.IsolatedAsyncioTestCase):

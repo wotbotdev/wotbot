@@ -637,6 +637,34 @@ def make_control_node(
     )
 
 
+def _previous_analysis_variables(messages: Sequence[BaseMessage]) -> list[str]:
+    """Only hint on the first step, using the previous turn's last code result."""
+    if not messages or not isinstance(messages[-1], HumanMessage):
+        return []
+    for msg in reversed(messages[:-1]):
+        if isinstance(msg, HumanMessage):
+            break
+        if not isinstance(msg, ToolMessage) or msg.name != "run_code":
+            continue
+        if not isinstance(msg.content, str):
+            return []
+        try:
+            result = json.loads(msg.content)
+        except ValueError:
+            return []
+        if not isinstance(result, dict) or result.get("ok") is not True or result.get("error"):
+            return []
+        available = result.get("available_data")
+        if not isinstance(available, dict):
+            return []
+        return [
+            name
+            for name in available
+            if name.isidentifier() and not name.startswith("_") and len(name) <= 48
+        ][:12]
+    return []
+
+
 def make_analysis_node(
     llm: ChatOpenAI,
     tools: list[Any],
@@ -648,18 +676,23 @@ def make_analysis_node(
     camera_frames_enabled: bool = False,
     response_instructions: str = "",
 ):
-    # Built once: a system prompt that is byte-identical on every call keeps the
-    # whole prompt prefix -- history and any attached camera frame included --
-    # eligible for provider prefix caching. The current time is deliberately NOT
-    # inlined here; it comes from the get_current_time tool, whose result lands
-    # in history as an append-only message instead of rewriting the prefix.
+    # Keep a static prompt except for the first step of a data follow-up.
     system_message = SystemMessage(content=ANALYSIS_PROMPT + handoff_note + response_instructions)
 
     # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
         trimmed = _trim_conversation(state["messages"], max_tokens)
+        prompt = system_message
+        if names := _previous_analysis_variables(trimmed):
+            hint = (
+                f"Previously available Python variables: {', '.join(names)}. "
+                "Reuse them in run_code only if the source, time range and freshness "
+                "match this request. Check that they still exist. Read missing data "
+                "from the appropriate source."
+            )
+            prompt = SystemMessage(content=f"{system_message.text}\n\n{hint}")
         messages = await _with_camera_context(
-            [system_message, *trimmed],
+            [prompt, *trimmed],
             config=config,
             camera_frames_enabled=camera_frames_enabled,
         )

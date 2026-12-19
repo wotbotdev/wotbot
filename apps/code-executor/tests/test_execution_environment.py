@@ -49,6 +49,51 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self._tmp, ignore_errors=True)
 
+    def test_session_inventory_exposes_shapes_but_no_values(self) -> None:
+        import pandas as pd
+
+        self.env.pd = pd
+        self.env.user_globals["pd"] = pd
+        result = self.env.execute_code(
+            "rows = [{'value': 'private'}]\n"
+            "table = pd.DataFrame(rows)\n"
+            "column = table['value']\n"
+            "record = rows[0]\n"
+            "pair = (record, record)\n"
+            "_hidden = []\n"
+            "text = 'private'"
+        )
+        response = ExecuteResponse(**_session_response(result))
+        self.assertEqual(
+            response.available_data,
+            {
+                "table": "DataFrame(1, 1)",
+                "column": "Series(1,)",
+                "rows": "list[1]",
+                "record": "dict[1]",
+                "pair": "tuple[2]",
+            },
+        )
+        failed = self.env.execute_code("raise ValueError('failed')")
+        self.assertEqual(failed["available_data"], {})
+        failed["available_data"] = response.available_data
+        self.assertEqual(_session_response(failed)["available_data"], {})
+
+    def test_session_inventory_is_bounded_and_skips_custom_types(self) -> None:
+        class Unsafe(list):
+            def __len__(self):
+                raise AssertionError("Unexpected call to user code")
+
+        for i in range(15):
+            self.env.user_globals[f"items{i}"] = []
+        self.env.user_globals.update(
+            {"custom": Unsafe(), "x" * 49: [], "invalid name": []}
+        )
+        result = self.env.execute_code("pass")
+        self.assertEqual(
+            result["available_data"], {f"items{i}": "list[0]" for i in range(3, 15)}
+        )
+
     def test_echoes_final_expression_when_no_visible_output(self) -> None:
         result = self.env.execute_code("result = {'ok': True}\nresult")
 

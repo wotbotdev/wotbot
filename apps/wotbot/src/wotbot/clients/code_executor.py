@@ -71,6 +71,8 @@ def format_code_execution_result(data: dict[str, Any]) -> dict[str, object]:
         result["ok"] = data["ok"]
     if data.get("error"):
         result["error"] = data["error"]
+    if data.get("ok") and data.get("available_data"):
+        result["available_data"] = data["available_data"]
     if stdout:
         result["stdout"] = stdout
     if artifacts:

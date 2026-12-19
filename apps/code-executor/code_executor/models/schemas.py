@@ -33,6 +33,7 @@ class ExecuteResponse(BaseModel):
     files: list[dict[str, Any]] = Field(default_factory=list)
     wot_calls: list[WotCall] = Field(default_factory=list)
     records: list[StoredRecord] = Field(default_factory=list)
+    available_data: dict[str, str] = Field(default_factory=dict, max_length=12)
     reports: list[str] = Field(default_factory=list)
 
 

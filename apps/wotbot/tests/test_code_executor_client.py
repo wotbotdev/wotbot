@@ -6,7 +6,11 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from wotbot.clients.code_executor import CodeExecutionUncertainError, CodeExecutorClient
+from wotbot.clients.code_executor import (
+    CodeExecutionUncertainError,
+    CodeExecutorClient,
+    format_code_execution_result,
+)
 from wotbot.core.settings import Settings
 
 
@@ -194,3 +198,15 @@ def test_cancelled_artifact_read_closes_upstream():
         assert content.closed
 
     asyncio.run(run())
+
+
+def test_only_successful_nonempty_inventory_reaches_tool_result():
+    inventory = {"rows": "list[3]"}
+    response = format_code_execution_result({"ok": True, "available_data": inventory})
+    assert response["available_data"] == inventory
+    for data in (
+        {"ok": True},
+        {"ok": True, "available_data": {}},
+        {"ok": False, "available_data": inventory},
+    ):
+        assert "available_data" not in format_code_execution_result(data)

@@ -135,6 +135,7 @@ class ExecutionEnvironment:
             "files": self.files.copy(),
             "wot_calls": self.wot_calls.copy(),
             "records": records,
+            "available_data": self._available_data() if success else {},
             "reports": reports,
         }
 
@@ -213,6 +214,26 @@ class ExecutionEnvironment:
         wot_module.write_property = self.wot.write_property
         wot_module.invoke_action = self.wot.invoke_action
         sys.modules["wot"] = wot_module
+
+    def _available_data(self) -> dict[str, str]:
+        """List reusable session variables without printing records or object reprs."""
+        inventory = {}
+        pd = getattr(self, "pd", None)
+        for name, obj in reversed(self.user_globals.items()):
+            if (
+                not isinstance(name, str)
+                or name.startswith("_")
+                or len(name) > 48
+                or not name.isidentifier()
+            ):
+                continue
+            if type(obj) in (dict, list, tuple):
+                inventory[name] = f"{type(obj).__name__}[{len(obj)}]"
+            elif pd is not None and type(obj) in (pd.DataFrame, pd.Series):
+                inventory[name] = f"{type(obj).__name__}{obj.shape}"
+            if len(inventory) == 12:
+                break
+        return inventory
 
     def _build_user_globals(self) -> dict[str, Any]:
         return {
