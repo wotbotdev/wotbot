@@ -2,6 +2,7 @@ import { config } from "./config.js";
 import log from "./logger.js";
 import { emitVirtualThingEvent, reconcileThingId } from "./manager.js";
 import { getRedisClient } from "./redis.js";
+import { errorDetail } from "./wot.js";
 
 let stopped = false;
 
@@ -67,6 +68,25 @@ export async function handleEvent(
   await reconcileThingId(thingId, String(event.action || "update"));
 }
 
+type StreamMessage = [id: string, fields: string[]];
+
+/**
+ * Handles stream messages one after the other. They belong to different tenants,
+ * so one that fails must not lose the ones after it. It is acknowledged as well:
+ * nothing reads it again, and the next reconciliation finds a missed change.
+ */
+export async function handleMessages(
+  messages: StreamMessage[],
+  acknowledge: (id: string) => Promise<unknown>,
+): Promise<void> {
+  for (const [id, fields] of messages) {
+    await handleEvent(fieldsToObject(fields)).catch((error) =>
+      log.warn(`Failed to handle event ${id}: ${errorDetail(error)}`),
+    );
+    await acknowledge(id);
+  }
+}
+
 /** Starts the Redis stream loop that reconciles virtual Thing changes. */
 export async function startDefinitionEventLoop(): Promise<void> {
   stopped = false;
@@ -87,18 +107,13 @@ export async function startDefinitionEventLoop(): Promise<void> {
           config.thingEventsStream,
           ">",
         );
-        for (const stream of (response || []) as [
+        for (const [, messages] of (response || []) as [
           string,
-          [string, string[]][],
+          StreamMessage[],
         ][]) {
-          for (const [id, fields] of stream[1] as [string, string[]][]) {
-            await handleEvent(fieldsToObject(fields));
-            await client.xack(
-              config.thingEventsStream,
-              config.thingEventsGroup,
-              id,
-            );
-          }
+          await handleMessages(messages, (id) =>
+            client.xack(config.thingEventsStream, config.thingEventsGroup, id),
+          );
         }
       } catch (error) {
         if (!stopped) {

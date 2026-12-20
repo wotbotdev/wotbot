@@ -26,6 +26,7 @@ import {
   errorDetail,
   type EventSubscription,
   type ExposedThing,
+  tolerateEndedSubscriptions,
 } from "./wot.js";
 
 type ActiveThing = {
@@ -168,6 +169,7 @@ async function reproduceThing(
     ...td,
     title: thingPath(definition.id),
   });
+  tolerateEndedSubscriptions(exposedThing);
 
   for (const binding of definition.bindings.filter(
     (binding) => binding.affordance_type === "property",
@@ -220,7 +222,10 @@ async function reproduceThing(
   log.info(`Produced virtual Thing ${definition.id} v${definition.version}`);
 }
 
-/** Reconciles all stored definitions and stops stale active Things. */
+/**
+ * Reconciles all stored definitions and stops stale active Things. They belong
+ * to different tenants, so one that fails must not keep the others from it.
+ */
 export async function reconcileAll(): Promise<void> {
   const definitions = await fetchDefinitions();
   const activeIds = new Set(
@@ -235,7 +240,11 @@ export async function reconcileAll(): Promise<void> {
   }
   await sweepOrphanCatalogThings(new Set(definitions.map((d) => d.id)));
   for (const definition of definitions) {
-    await reconcileDefinition(definition);
+    await reconcileDefinition(definition).catch((error) =>
+      log.warn(
+        `Failed to start virtual Thing ${definition.id}: ${errorDetail(error)}`,
+      ),
+    );
   }
 }
 
@@ -258,14 +267,15 @@ async function sweepOrphanCatalogThings(
     if (definedIds.has(catalogId)) {
       continue;
     }
-    if ((await fetchDefinition(catalogId)) !== null) {
-      continue;
+    try {
+      if ((await fetchDefinition(catalogId)) !== null) {
+        continue;
+      }
+      await deleteCatalogThing(catalogId);
+      log.info(`Removed orphan catalog TD ${catalogId}`);
+    } catch (error) {
+      log.warn(`Failed to remove orphan catalog TD ${catalogId}: ${error}`);
     }
-    await deleteCatalogThing(catalogId)
-      .then(() => log.info(`Removed orphan catalog TD ${catalogId}`))
-      .catch((error) =>
-        log.warn(`Failed to remove orphan catalog TD ${catalogId}: ${error}`),
-      );
   }
 }
 

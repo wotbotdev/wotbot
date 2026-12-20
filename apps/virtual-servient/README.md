@@ -31,6 +31,8 @@ This service produces the virtual Things of every tenant, and two tenants may us
 
 Each Thing is served below a path made from that ID, never from its title. node-wot would make it from the title and number equal ones in the order in which they start, so that after a restart a path could lead to another tenant's Thing.
 
+One Thing must not disturb the others. If one cannot start, for example because the device it listens to is gone or does not answer within `HTTP_REQUEST_TIMEOUT_MS`, that is logged and the next one starts. An error that nothing catches ends the process and stops the Things of every tenant.
+
 ## Development
 
 ### With Docker Compose
