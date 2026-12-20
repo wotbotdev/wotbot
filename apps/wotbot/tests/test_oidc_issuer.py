@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import time
+from urllib.parse import unquote_plus
 
 import httpx
 import jwt
@@ -56,3 +58,39 @@ def test_issuers_ending_in_a_slash_are_accepted_exactly():
     assert client.verify_id_token(_token(key, ISSUER), nonce="n")["sub"] == "u1"
     with pytest.raises(InvalidIdTokenError):
         client.verify_id_token(_token(key, ISSUER.rstrip("/")), nonce="n")
+
+
+def test_client_credentials_are_form_encoded_for_http_basic():
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            sent.append(request.headers["Authorization"])
+            return httpx.Response(200, json={"id_token": "token"})
+        return httpx.Response(
+            200,
+            json={
+                "issuer": ISSUER,
+                "authorization_endpoint": ISSUER + "authorize",
+                "token_endpoint": ISSUER + "oauth/token",
+                "jwks_uri": ISSUER + ".well-known/jwks.json",
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        oidc_issuer=ISSUER,
+        oidc_client_id="https://wotbot.example.org",
+        oidc_client_secret="50%25+a b:c~d",
+    )
+    client = OidcClient(settings, transport=httpx.MockTransport(handler))
+    assert client.exchange_code("code", "verifier") == "token"
+
+    # As a provider reads it: split at the first colon, then form-decode.
+    scheme, _, encoded = sent[0].partition(" ")
+    user, _, secret = base64.b64decode(encoded).decode().partition(":")
+    assert scheme == "Basic"
+    assert (unquote_plus(user), unquote_plus(secret)) == (
+        "https://wotbot.example.org",
+        "50%25+a b:c~d",
+    )

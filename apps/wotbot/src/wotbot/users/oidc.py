@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote_plus, urlencode, urlsplit
 
 import httpx
 import jwt
@@ -226,7 +226,8 @@ class OidcClient:
         auth = None
         if self.client_secret:
             if "client_secret_basic" in provider.token_auth_methods:
-                auth = (self.client_id, self.client_secret)
+                # Form-encoded first (RFC 6749, section 2.3.1): the provider decodes them.
+                auth = (quote_plus(self.client_id), quote_plus(self.client_secret))
             else:
                 data["client_secret"] = self.client_secret
         try:
