@@ -29,6 +29,8 @@ Property reads and action invocations call back into `wotbot`'s virtual Thing di
 
 This service produces the virtual Things of every tenant, and two tenants may use the same ID or title. `wotbot` therefore names every Thing to it by an internal ID, `urn:wotbot:thing:<tenant>:<Thing ID>`, and converts it back before a handler or a user sees it. Change events carry it as `internalId`.
 
+Each Thing is served below a path made from that ID, never from its title. node-wot would make it from the title and number equal ones in the order in which they start, so that after a restart a path could lead to another tenant's Thing.
+
 ## Development
 
 ### With Docker Compose

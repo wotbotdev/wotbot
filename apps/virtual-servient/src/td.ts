@@ -1,5 +1,19 @@
+import { createHash } from "node:crypto";
+
 import type { ThingDescription } from "./types.js";
 import { config } from "./config.js";
+
+/**
+ * The path below which a virtual Thing is served, the same after every restart.
+ *
+ * node-wot makes the path from the title and numbers equal ones in the order in
+ * which they are exposed. Two tenants may choose the same title, and after a
+ * restart "/panel" in one's catalog could lead to the other's Thing. So Things
+ * are produced with this as their title.
+ */
+export function thingPath(thingId: string): string {
+  return createHash("sha256").update(thingId).digest("hex").slice(0, 32);
+}
 
 async function concreteTd(
   exposedThing: { getThingDescription?: () => unknown },
@@ -19,7 +33,7 @@ function concreteBaseForThing(thingId: string): string {
   const base =
     config.publicBaseUrl ||
     `http://${config.wotHost === "0.0.0.0" ? "localhost" : config.wotHost}:${config.wotPort}`;
-  return `${base.replace(/\/+$/, "")}/${encodeURIComponent(thingId)}`;
+  return `${base.replace(/\/+$/, "")}/${thingPath(thingId)}`;
 }
 
 function form(
@@ -149,14 +163,18 @@ function normalizeConcreteForms(
   return td;
 }
 
-/** Builds the concrete TD that should be registered in the catalog. */
+/**
+ * Builds the concrete TD that should be registered in the catalog. The exposed
+ * Thing has its path for a title; ``fallback`` has the real one.
+ */
 export async function concreteCatalogTd(
   exposedThing: { getThingDescription?: () => unknown },
   fallback: ThingDescription,
   thingId: string,
 ): Promise<ThingDescription> {
+  const concrete = await concreteTd(exposedThing, fallback);
   return normalizeConcreteForms(
-    withFallbackAffordances(await concreteTd(exposedThing, fallback), fallback),
+    withFallbackAffordances({ ...concrete, title: fallback.title }, fallback),
     thingId,
   );
 }

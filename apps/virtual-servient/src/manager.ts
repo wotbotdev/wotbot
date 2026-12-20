@@ -13,6 +13,7 @@ import {
   catalogTdWithMetadata,
   concreteCatalogTd,
   tdForProduce,
+  thingPath,
 } from "./td.js";
 import { canaryEventBindings, startEventTriggers } from "./triggers.js";
 import type {
@@ -163,7 +164,10 @@ async function reproduceThing(
     id: definition.id,
     title: definition.title,
   });
-  const exposedThing = await wot.produce(td);
+  const exposedThing = await wot.produce({
+    ...td,
+    title: thingPath(definition.id),
+  });
 
   for (const binding of definition.bindings.filter(
     (binding) => binding.affordance_type === "property",

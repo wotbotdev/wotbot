@@ -4,6 +4,7 @@ import test from "node:test";
 import axios from "axios";
 
 import { listVirtualCatalogThingIds } from "./clients/wotbot.js";
+import { config } from "./config.js";
 import { handleEvent } from "./events.js";
 import {
   __clearActiveThingsForTest,
@@ -11,7 +12,10 @@ import {
   activeCount,
   bindingsShapeEqual,
   errorDetail,
+  reconcileDefinition,
+  stopAll,
 } from "./manager.js";
+import { shutdownWot } from "./servient.js";
 import { canaryEventBindings } from "./triggers.js";
 import type { VirtualThingBinding, VirtualThingDefinition } from "./types.js";
 
@@ -228,4 +232,60 @@ test("a source event names its Thing by the ID that the definition has", async (
   );
   // WoTBot turns it back into the Thing's own ID before a handler sees it.
   assert.deepEqual(inputs, [source]);
+});
+
+test("a virtual Thing keeps its own address whatever starts first", async (t) => {
+  // Both tenants chose the same title, from which node-wot makes addresses.
+  Object.assign(config, {
+    wotHost: "127.0.0.1",
+    wotPort: 0,
+    publicBaseUrl: "http://virtual-servient",
+  });
+  const definition = (id: string): VirtualThingDefinition => ({
+    id,
+    title: "Panel",
+    description: "",
+    td: { properties: { value: { type: "string", readOnly: true } } },
+    version: 1,
+    status: "active",
+    bindings: [
+      {
+        affordance_type: "property",
+        affordance_name: "value",
+        kind: "computed",
+      },
+    ],
+  });
+  const catalog = new Map<string, any>();
+  t.mock.method(axios, "put", async (_url: string, document: any) => {
+    catalog.set(document.id, document);
+    return { data: {} };
+  });
+  t.mock.method(axios, "delete", async () => ({ data: {} }));
+  const addresses = async (...ids: string[]) => {
+    for (const id of ids) {
+      await reconcileDefinition(definition(id));
+    }
+    const found = Object.fromEntries(
+      [ALPHA, BETA].map((id) => [
+        id,
+        catalog.get(id).properties.value.forms.map((form: any) => form.href),
+      ]),
+    );
+    await stopAll();
+    return found;
+  };
+
+  try {
+    const before = await addresses(BETA, ALPHA);
+    const after = await addresses(ALPHA, BETA);
+
+    assert.deepEqual(after, before);
+    assert.equal(catalog.get(ALPHA).title, "Panel");
+    const shared = new Set(before[ALPHA]);
+    assert.ok(before[ALPHA].length && before[BETA].length);
+    assert.ok(!before[BETA].some((href: string) => shared.has(href)));
+  } finally {
+    await shutdownWot();
+  }
 });
