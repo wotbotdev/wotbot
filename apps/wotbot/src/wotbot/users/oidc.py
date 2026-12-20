@@ -1,8 +1,9 @@
 """OpenID Connect relying party: authorization code flow with PKCE.
 
 Only what sign-in needs: provider discovery, the authorization URL, the code
-exchange and ID token verification. Access tokens from the provider are not
-used; after sign-in wotbot issues its own session token.
+exchange, ID token verification and refreshing them during a session. Access
+tokens from the provider are not used; after sign-in wotbot issues its own
+session token.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ _ALGORITHMS = (
 _CACHE_SECONDS = 3600
 _CLOCK_SKEW_SECONDS = 60
 _TIMEOUT_SECONDS = 10.0
+# Someone's request waits for this one, and can go on without the answer.
+_REFRESH_TIMEOUT_SECONDS = 5.0
 
 
 class OidcError(RuntimeError):
@@ -46,6 +49,16 @@ class OidcError(RuntimeError):
 
 class InvalidIdTokenError(OidcError):
     """The ID token failed verification."""
+
+
+class LoginEndedError(OidcError):
+    """The provider no longer accepts this login: the person has to sign in again."""
+
+
+@dataclass(frozen=True)
+class Tokens:
+    id_token: str | None
+    refresh_token: str | None
 
 
 @dataclass(frozen=True)
@@ -75,6 +88,15 @@ def _signing_keys(document):
         return jwt.PyJWKSet.from_dict(document).keys
     except (jwt.PyJWTError, ValueError, TypeError, AttributeError) as exc:
         raise OidcError("Invalid signing keys") from exc
+
+
+def _tokens(response: httpx.Response) -> Tokens:
+    try:
+        document = response.json()
+        values = [document.get(name) for name in ("id_token", "refresh_token")]
+    except (ValueError, AttributeError) as exc:
+        raise OidcError("Invalid token response") from exc
+    return Tokens(*(value if isinstance(value, str) and value else None for value in values))
 
 
 def _origin(url: str) -> str:
@@ -226,9 +248,8 @@ class OidcClient:
         separator = "&" if "?" in endpoint else "?"
         return endpoint + separator + urlencode(query)
 
-    def exchange_code(self, code: str, verifier: str, *, ui_origin: str | None = None) -> str:
-        """Redeem the authorization code; returns the raw ID token."""
-        provider = self.provider()
+    def exchange_code(self, code: str, verifier: str, *, ui_origin: str | None = None) -> Tokens:
+        """Redeem the authorization code; the result always has an ID token."""
         data = {
             "grant_type": "authorization_code",
             "code": code,
@@ -236,6 +257,43 @@ class OidcClient:
             "client_id": self.client_id,
             "code_verifier": verifier,
         }
+        response = self._token_request(data)
+        if response.status_code != 200:
+            raise OidcError(f"The provider refused the code ({response.status_code})")
+        tokens = _tokens(response)
+        if tokens.id_token is None:
+            raise OidcError("The provider returned no ID token")
+        return tokens
+
+    def refresh(self, refresh_token: str) -> Tokens:
+        """Ask whether a login still stands; raises ``LoginEndedError`` if not.
+
+        Any other error says nothing about the person. Providers may leave out
+        the ID token, and the new refresh token if the old one stays valid.
+        """
+        response = self._token_request(
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": self.client_id,
+            },
+            timeout=_REFRESH_TIMEOUT_SECONDS,
+        )
+        if response.status_code == 200:
+            return _tokens(response)
+        try:
+            error = response.json().get("error")
+        except (ValueError, AttributeError):
+            error = None
+        # RFC 6749 says invalid_grant; Dex says invalid_request about the token.
+        if response.status_code == 400 and error in ("invalid_grant", "invalid_request"):
+            raise LoginEndedError(f"The provider ended this login ({error})")
+        raise OidcError(f"The provider did not refresh a login ({response.status_code}, {error!r})")
+
+    def _token_request(
+        self, data: dict[str, str], *, timeout: float = _TIMEOUT_SECONDS
+    ) -> httpx.Response:
+        provider = self.provider()
         auth = None
         if self.client_secret:
             if "client_secret_basic" in provider.token_auth_methods:
@@ -244,24 +302,17 @@ class OidcClient:
             else:
                 data["client_secret"] = self.client_secret
         try:
-            response = self._http.post(
+            return self._http.post(
                 self._backchannel(provider.token_endpoint),
                 data=data,
                 auth=auth or httpx.USE_CLIENT_DEFAULT,
+                timeout=timeout,
             )
         except httpx.HTTPError as exc:
             raise OidcError(f"The token request failed: {exc}") from exc
-        if response.status_code != 200:
-            raise OidcError(f"The provider refused the code ({response.status_code})")
-        try:
-            id_token = response.json().get("id_token")
-        except (ValueError, AttributeError) as exc:
-            raise OidcError("Invalid token response") from exc
-        if not isinstance(id_token, str):
-            raise OidcError("The provider returned no ID token")
-        return id_token
 
-    def verify_id_token(self, id_token: str, *, nonce: str) -> dict[str, Any]:
+    def verify_id_token(self, id_token: str, *, nonce: str | None) -> dict[str, Any]:
+        """The claims of a valid ID token; ``nonce`` is None for a refreshed one."""
         try:
             header = jwt.get_unverified_header(id_token)
             if header.get("alg") not in _ALGORITHMS:
@@ -284,7 +335,9 @@ class OidcClient:
             raise InvalidIdTokenError("Invalid ID token: azp does not name this client")
         if not isinstance(claims["sub"], str) or not claims["sub"].strip():
             raise InvalidIdTokenError("Invalid subject")
-        if not hmac.compare_digest(str(claims.get("nonce", "")).encode(), nonce.encode()):
+        if nonce is not None and not hmac.compare_digest(
+            str(claims.get("nonce", "")).encode(), nonce.encode()
+        ):
             raise InvalidIdTokenError("Invalid ID token: nonce mismatch")
         return claims
 

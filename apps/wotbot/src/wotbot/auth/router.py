@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from wotbot.tenants.policy import current_policy, FEATURES
 from wotbot.auth import User
 from wotbot.auth.dependencies import require_identity, is_platform
+from wotbot.users.models import PAUSE_AFTER
 
 router = APIRouter(prefix="/api", tags=["me"])
 
@@ -23,4 +24,6 @@ def get_me(user: User = Depends(require_identity)) -> dict[str, object]:
         else {name: current_policy().allows(name) for name in FEATURES},
         "auth_type": user.auth_type,
         "role": user.role,
+        # Their API keys and jobs pause after so many days without a sign-in.
+        "pause_after_days": PAUSE_AFTER.days if user.joined_automatically else None,
     }

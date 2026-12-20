@@ -84,7 +84,7 @@ def test_client_credentials_are_form_encoded_for_http_basic():
         oidc_client_secret="50%25+a b:c~d",
     )
     client = OidcClient(settings, transport=httpx.MockTransport(handler))
-    assert client.exchange_code("code", "verifier") == "token"
+    assert client.exchange_code("code", "verifier").id_token == "token"
 
     # As a provider reads it: split at the first colon, then form-decode.
     scheme, _, encoded = sent[0].partition(" ")

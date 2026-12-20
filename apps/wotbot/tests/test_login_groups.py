@@ -350,6 +350,7 @@ class RuleAdministrationTestCase(LoginGroupsCase):
                 "email_verified": False,
                 "groups_claim": "groups",
                 "groups": ["/lakeside", "/region"],
+                "checked_in_sessions": False,
                 "other_claims": {"tenant_id": ["valley"]},
             },
         )

@@ -17,3 +17,5 @@ class User:
     # created. Such keys never exceed the account's current role.
     account_id: str | None = None
     role: str | None = None
+    # Has an account by the tenant's join rule, not by invitation.
+    joined_automatically: bool = False

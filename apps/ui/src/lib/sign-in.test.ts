@@ -17,10 +17,12 @@ test('a test sign-in shows the groups and claims that arrived', () => {
     groups_claim: 'groups',
     groups: ['/lakeside', '/region'],
     other_claims: { tenant_id: ['valley'] },
+    checked_in_sessions: true,
   });
   assert.match(text, /vroni@example\.org \(not verified/);
   assert.match(text, /claim "groups"\):\n {2}\/lakeside\n {2}\/region\n/);
   assert.match(text, / {2}tenant_id: valley\n/);
+  assert.match(text, /Sessions: checked with the provider/);
 });
 
 test('a test sign-in says what is missing', () => {
@@ -30,8 +32,10 @@ test('a test sign-in says what is missing', () => {
     groups_claim: 'groups',
     groups: [],
     other_claims: {},
+    checked_in_sessions: false,
   });
   assert.match(text, /Email address: none/);
   assert.match(text, /Groups: none \(nothing in the claim "groups"\)/);
+  assert.match(text, /Sessions: not checked/);
   assert.doesNotMatch(text, /Other claims/);
 });

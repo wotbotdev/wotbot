@@ -20,6 +20,8 @@ dependencies = [
     "httpx>=0.27",
     # OIDC ID token verification (sign-in).
     "pyjwt[crypto]>=2.10,<3",
+    # Encrypts the refresh tokens of sessions; also what pyjwt[crypto] uses.
+    "cryptography>=43",
     "redis>=7,<8",
     "aiohttp>=3.10",
     "numpy>=1.26",

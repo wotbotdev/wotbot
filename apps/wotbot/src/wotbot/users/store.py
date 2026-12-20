@@ -7,6 +7,7 @@ import re
 import secrets
 import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -19,8 +20,11 @@ from wotbot.tenants.routing import BrowserRoute
 from wotbot.users.providers import registry, provider_version
 from wotbot.tenants.context import all_tenants_scope, current_tenant_id
 from wotbot.users.models import UserAccount, UserRecord, UserSession, to_record
+from wotbot.users.sealing import seal
 
 SESSION_TOKEN_PREFIX = "wbs_"
+# While someone works, the provider is asked this often whether they still may.
+CHECK_EVERY = timedelta(minutes=10)
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -112,7 +116,12 @@ def _binding(session: Session, account: UserAccount) -> tuple[str, str] | None:
 
 
 def create_session(
-    session: Session, user_id: str, *, ttl: timedelta, ui_origin: str | None = None
+    session: Session,
+    user_id: str,
+    *,
+    ttl: timedelta,
+    ui_origin: str | None = None,
+    refresh_token: str | None = None,
 ) -> tuple[str, datetime]:
     """Store a new session for ``user_id``; returns the bearer token and its expiry."""
     account = get_account(session, user_id)
@@ -120,12 +129,20 @@ def create_session(
     if account is None or not binding:
         raise ValueError("No account or assigned provider")
     token = SESSION_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    session_id = str(uuid.uuid4())
     now = utc_now()
     expires_at = now + ttl
+    checks: dict[str, Any] = {}
+    if refresh_token:
+        checks = {
+            "refresh_token": seal(refresh_token, session_token=token, session_id=session_id),
+            "checked_at": now,
+            "next_check_at": now + CHECK_EVERY,
+        }
     session.execute(delete(UserSession).where(UserSession.expires_at <= now))
     session.add(
         UserSession(
-            id=str(uuid.uuid4()),
+            id=session_id,
             token_hash=hash_session_token(token),
             tenant_id=account.tenant_id,
             provider_id=binding[0],
@@ -134,6 +151,7 @@ def create_session(
             user_id=user_id,
             created_at=now,
             expires_at=expires_at,
+            **checks,
         )
     )
     session.flush()
@@ -142,8 +160,12 @@ def create_session(
 
 def resolve_session(
     session: Session, token: str, *, route: BrowserRoute | None = None
-) -> UserAccount | None:
-    """The active user a live session token belongs to, in any tenant."""
+) -> tuple[UserAccount, UserSession] | None:
+    """The active user a live session token belongs to, in any tenant.
+
+    It does not say whether the provider still confirms the login: see
+    ``users.session_checks``.
+    """
     if not token.startswith(SESSION_TOKEN_PREFIX):
         return None
     with all_tenants_scope():
@@ -167,7 +189,7 @@ def resolve_session(
         or _binding(session, account) != (stored.provider_id, stored.provider_version)
     ):
         return None
-    return account
+    return account, stored
 
 
 def delete_session(session: Session, token: str) -> bool:

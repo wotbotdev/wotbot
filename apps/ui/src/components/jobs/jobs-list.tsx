@@ -8,11 +8,13 @@ import { JobDetailsDrawer } from '@/components/jobs/job-details-drawer';
 import { JobListFilters } from '@/components/jobs/list/job-list-filters';
 import { JobListTable } from '@/components/jobs/list/job-list-table';
 import { useJobsList } from '@/components/jobs/list/use-jobs-list';
+import { useSession } from '@/components/session-provider';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
 export function JobsList() {
+  const { user } = useSession();
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const {
     activeTab,
@@ -49,6 +51,9 @@ export function JobsList() {
             <p className="max-w-3xl text-sm text-muted-foreground">
               Monitor background automations, review recent results, and manage
               scheduled work.
+              {user?.pause_after_days
+                ? ` Your jobs pause when you have not signed in for ${user.pause_after_days} days, and go on once you do.`
+                : ''}
             </p>
           </div>
           <div className="flex items-center gap-2">

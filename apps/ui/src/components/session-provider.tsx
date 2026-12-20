@@ -33,6 +33,8 @@ export interface CurrentUser {
   tenant_id: string | null;
   auth_type: string;
   role: string | null;
+  /** Their API keys and jobs pause after so many days without a sign-in. */
+  pause_after_days?: number | null;
 }
 
 interface SessionContextValue extends Session {
@@ -74,18 +76,20 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const publicPage = isPublicPath(pathname);
   const [session, setSession] = useState<Session | null>(null);
   const redirecting = useRef(false);
+  const tenant = useRef<string | null>(null);
 
   const refresh = useCallback(() => {
     void readSession().then((next) => {
       if (next === 'sign-in') {
         if (!isPublicPath(window.location.pathname) && !redirecting.current) {
           redirecting.current = true;
-          window.location.assign(signInHref(currentLocation()));
+          window.location.assign(signInHref(currentLocation(), tenant.current));
           return;
         }
         setSession({ login: 'oidc', user: null });
         return;
       }
+      if (next?.user) tenant.current = next.user.tenant_id;
       // Keep an established session, and what the page holds, through an outage.
       setSession((prev) => next ?? prev ?? { login: null, user: null });
     });

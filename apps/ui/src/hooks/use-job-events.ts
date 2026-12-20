@@ -54,9 +54,8 @@ export function useJobEvents(
       source.onmessage = (message: MessageEvent<string>) => {
         handleMessage(message.data);
       };
-      source.onerror = () => {
-        source.close();
-      };
+      // No onerror: the browser reconnects by itself when a stream ends, and
+      // gives up when it is refused, such as without a session.
       return () => source.close();
     };
 

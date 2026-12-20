@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from wotbot.auth.actor import current_actor
-from wotbot.auth.dependencies import ui_caller
+from wotbot.auth.dependencies import stream_guard, ui_caller
 from wotbot.jobs.access import may_see_job
 from wotbot.jobs.enums import JobRunEventType
 from wotbot.jobs.record_summary import submitted_record_event_message
@@ -63,11 +63,12 @@ async def stream_job_events(request: Request):
     last_event_id = request.headers.get("last-event-id")
     tenant_id, every_tenant = current_tenant_id(), all_tenants_active()
     actor = current_actor()
+    allowed = stream_guard(request)
 
     async def event_stream():
         yield ": connected\n\n"
         async for event_id, event in service.subscribe_run_events(last_event_id=last_event_id):
-            if await request.is_disconnected():
+            if await request.is_disconnected() or not await allowed():
                 break
             if not every_tenant and event.get("tenant_id") != tenant_id:
                 continue

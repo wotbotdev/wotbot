@@ -79,8 +79,8 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0015_login_groups"]
-    assert script.get_revision("head").down_revision == "0014_groups"
+    assert script.get_heads() == ["0016_session_checks"]
+    assert script.get_revision("head").down_revision == "0015_login_groups"
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
 
@@ -914,4 +914,36 @@ def test_login_groups_migration_changes_nothing_by_itself(two_tenants) -> None:
     finally:
         command.upgrade(config, "head")
         two_tenants.execute("DELETE FROM user_groups")
+        two_tenants.execute("DELETE FROM users")
+
+
+def test_session_checks_migration_keeps_sessions_and_starts_the_clock(two_tenants) -> None:
+    config = _alembic_config()
+    two_tenants.execute("DELETE FROM users")
+    command.downgrade(config, "0015_login_groups")
+    try:
+        two_tenants.execute(
+            "INSERT INTO users (tenant_id, id, email, role, joined_automatically, last_login_at) "
+            "VALUES ('beta', 'u', 'u@x.org', 'member', true, now() - interval '3 days'), "
+            "('beta', 'v', 'v@x.org', 'member', false, NULL)"
+        )
+        two_tenants.execute(
+            "INSERT INTO user_sessions (id, token_hash, user_id, tenant_id, provider_id, "
+            "provider_version, ui_origin, expires_at) "
+            "VALUES ('s', 'h', 'u', 'beta', 'p', '1', 'o', now() + interval '1 hour')"
+        )
+        command.upgrade(config, "head")
+        command.check(config)
+        # Nobody's keys pause because of the upgrade, and nobody is signed out.
+        rows = two_tenants.execute(
+            "SELECT id, login_confirmed_at IS NOT DISTINCT FROM last_login_at FROM users ORDER BY id"
+        ).fetchall()
+        assert rows == [("u", True), ("v", True)]
+        assert two_tenants.execute(
+            "SELECT refresh_token, checked_at, next_check_at FROM user_sessions"
+        ).fetchall() == [(None, None, None)]
+        command.downgrade(config, "0015_login_groups")
+        assert two_tenants.execute("SELECT count(*) FROM user_sessions").fetchone() == (1,)
+    finally:
+        command.upgrade(config, "head")
         two_tenants.execute("DELETE FROM users")

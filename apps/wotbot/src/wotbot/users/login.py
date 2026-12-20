@@ -6,7 +6,7 @@ import hashlib
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -128,13 +128,12 @@ def finish_login(
     if not attempt.probe and destination(session, tenant_id) is not client:
         raise LoginError(400, "Sign-in provider changed")
     session.commit()
-    claims = client.verify_id_token(
-        client.exchange_code(code, attempt.code_verifier, ui_origin=attempt.ui_origin),
-        nonce=attempt.nonce,
-    )
+    tokens = client.exchange_code(code, attempt.code_verifier, ui_origin=attempt.ui_origin)
+    claims = client.verify_id_token(tokens.id_token or "", nonce=attempt.nonce)
     if attempt.probe:
         # A test started by a platform admin, who sees what arrived. Never issue a session.
         received = describe_claims(claims, client.groups_claim, trust_email=client.trust_email)
+        received["checked_in_sessions"] = tokens.refresh_token is not None
         return {"probe": True, "provider_id": provider_id, "received": received}
     if destination(session, tenant_id, lock=True) is not client:
         raise LoginError(400, "Sign-in provider changed")
@@ -143,6 +142,7 @@ def finish_login(
             account = match_account(session, claims, tenant_id, client, attempt)
             if account is None or not account.is_active:
                 raise LoginError(403, "There is no active account for this login.")
+            was_paused = account.is_paused
             if not apply_login(session, account, claims, client):
                 # Keep what that changed: this person is signed out everywhere.
                 session.commit()
@@ -154,8 +154,11 @@ def finish_login(
                 account.id,
                 ttl=timedelta(hours=get_settings().session_ttl_hours),
                 ui_origin=attempt.ui_origin,
+                refresh_token=tokens.refresh_token,
             )
             session.commit()
+            if was_paused:
+                resume_jobs(session, account)
     except (UserConflictError, IntegrityError) as exc:
         session.rollback()
         raise LoginError(403, "Could not bind this account") from exc
@@ -185,7 +188,7 @@ def apply_login(
 
     Invited people stay until an admin removes them. Those who joined by the
     tenant's rule have to keep meeting it; otherwise their sessions and their
-    memberships from the login end.
+    memberships from the login end, and their API keys and jobs pause.
     """
     if account.tenant_id is None:
         return True
@@ -197,12 +200,41 @@ def apply_login(
     )
     if not stays:
         delete_sessions_for(session, account.id)
+    account.login_confirmed_at = utc_now() if stays else None
     # Memberships are for those who manage Things to change; here the provider decides.
     with actor_scope(OPERATOR):
         session.flush()
         groups = claim_values(claims, client.groups_claim) if stays else []
         sync_login_groups(session, account.id, groups)
     return stays
+
+
+def resume_jobs(session: Session, account: UserAccount) -> None:
+    """Have event jobs subscribe again that were left out while the account was paused.
+
+    They subscribe only when WoTBot starts or a tenant changes, so ask for the
+    latter. In a transaction of its own: the sign-in holds a shared lock on the
+    tenant, as may others that wait for the same.
+    """
+    from wotbot.api_keys.models import ApiKey
+    from wotbot.jobs.db import JobRecord
+
+    keys = select(ApiKey.id).where(ApiKey.owner_user_id == account.id)
+    waiting = session.scalar(
+        select(JobRecord.id)
+        .where(
+            JobRecord.enabled.is_(True),
+            JobRecord.trigger_kind == "event",
+            or_(JobRecord.owner_user_id == account.id, JobRecord.owner_api_key_id.in_(keys)),
+        )
+        .limit(1)
+    )
+    session.commit()
+    if waiting is not None:
+        session.execute(
+            update(Tenant).where(Tenant.id == account.tenant_id).values(reconcile_id=new_secret())
+        )
+        session.commit()
 
 
 def match_account(

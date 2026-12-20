@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import (
     Boolean,
@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    LargeBinary,
     Text,
     UniqueConstraint,
     text,
@@ -18,8 +19,14 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
+from wotbot.core.time import utc_now
 from wotbot.tenants.models import Tenant  # noqa: F401  (FK target must be mapped)
 from wotbot.tenants.orm import TenantScoped
+
+# Nobody can ask the provider about someone who is not signed in. So API keys
+# and jobs of those who joined by the tenant's rule pause after this long
+# without an answer, and go on when they sign in again.
+PAUSE_AFTER = timedelta(days=30)
 
 
 class UserAccount(TenantScoped, Base):
@@ -87,10 +94,29 @@ class UserAccount(TenantScoped, Base):
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the provider last said that they may be here; None if it last said no.
+    login_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def pauses_at(self) -> datetime | None:
+        """When their keys and jobs pause unless they sign in; None if not by time."""
+        if not self.joined_automatically or self.login_confirmed_at is None:
+            return None
+        return self.login_confirmed_at + PAUSE_AFTER
+
+    @property
+    def is_paused(self) -> bool:
+        """Whether their API keys and jobs wait for their next sign-in."""
+        if not self.joined_automatically:
+            return False
+        return self.pauses_at is None or self.pauses_at <= utc_now()
 
 
 class UserSession(Base):
     """A signed-in browser. Only the hash of its bearer token is stored.
+
+    With a refresh token from the provider, the session goes on only while the
+    provider confirms the login (``users.session_checks``).
 
     Deliberately not tenant-scoped: sessions are resolved before any tenant is
     known, like API keys.
@@ -114,6 +140,13 @@ class UserSession(Base):
     provider_id: Mapped[str] = mapped_column(Text)
     provider_version: Mapped[str] = mapped_column(Text)
     ui_origin: Mapped[str] = mapped_column(Text)
+    # Encrypted (``users.sealing``); None if the provider issues none.
+    refresh_token: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # When the provider last confirmed the login, and when to ask again.
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set while one request asks: a refresh token may be good for one use only.
+    checking_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LoginAttempt(Base):
@@ -150,6 +183,9 @@ class UserRecord:
     # False until the first login binds an OIDC identity.
     signed_in: bool = False
     joined_automatically: bool = False
+    # Whether their API keys and jobs are paused, and when that would happen.
+    is_paused: bool = False
+    pauses_at: datetime | None = None
 
 
 def to_record(row: UserAccount) -> UserRecord:
@@ -165,4 +201,6 @@ def to_record(row: UserAccount) -> UserRecord:
         last_login_at=row.last_login_at,
         signed_in=row.oidc_subject is not None,
         joined_automatically=row.joined_automatically,
+        is_paused=row.is_paused,
+        pauses_at=row.pauses_at,
     )

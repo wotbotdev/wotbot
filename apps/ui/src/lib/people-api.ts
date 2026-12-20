@@ -1,7 +1,8 @@
+import type { Pausing } from '@/lib/pausing';
 import { httpClient, httpJson } from '@/lib/http-client';
 
 /** A person of the current tenant, as its admins see them. */
-export interface TenantUser {
+export interface TenantUser extends Pausing {
   id: string;
   email: string;
   display_name: string;

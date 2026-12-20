@@ -1,11 +1,16 @@
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 
 from fastapi import Depends, HTTPException, Request, status
 
 from wotbot.auth.actor import OPERATOR, actor_for, bind_actor
 from wotbot.auth.models import User
-from wotbot.auth.providers import get_current_user, get_session_user_from_token
+from wotbot.auth.providers import (
+    credentials_still_valid,
+    get_current_user,
+    get_session_user_from_token,
+)
 from wotbot.users.store import SESSION_TOKEN_PREFIX
 from wotbot.tenants.binding import (
     TENANT_HEADER,
@@ -128,6 +133,24 @@ async def authorize_ui_caller(request: Request, scope: str) -> User | None:
     if not is_platform(user):
         await authorize_request(request)
     return user
+
+
+def stream_guard(request: Request, *, every: float = 60.0) -> Callable[[], Awaitable[bool]]:
+    """Asked before each part of a long response: may this caller still have it?
+
+    The credentials are checked when a request arrives. A stream may stay open
+    long after its session has ended, so it has to ask again.
+    """
+    checked = time.monotonic()
+
+    async def allowed() -> bool:
+        nonlocal checked
+        if time.monotonic() - checked < every:
+            return True
+        checked = time.monotonic()
+        return await asyncio.to_thread(credentials_still_valid, request)
+
+    return allowed
 
 
 def ui_caller(scope: str) -> Callable[[Request], Awaitable[User | None]]:

@@ -346,6 +346,8 @@ A downgrade is refused for the same reason while groups exist. The message names
 
 Migration `0015_login_groups` adds groups and accounts that come from the sign-in provider. It changes nothing until a tenant gets a rule for joining or a group is linked. Everyone signs in once more after the update, because the provider settings now include the claim for groups.
 
+Migration `0016_session_checks` adds the checks during a session. Nobody's keys or jobs pause because of it: the 30 days count from the last sign-in before the update.
+
 ### Upgrading platform accounts and keys
 
 The last single-tenant revision is `0011_panel_narrow_screenshot`. Migration `0012_multi_tenancy` creates the default tenant, assigns existing workspace data to it and introduces separate platform administration. Fresh databases can go directly to head.
@@ -523,9 +525,24 @@ By default only people an administrator invited can sign in. With a rule for joi
 - `{"claim": "tenant_id", "value": "valley"}` admits everyone with this value in a claim of the ID token. Claims that people can often edit themselves, such as `name`, are refused.
 - `null` admits only invited people.
 
-New accounts are members and need a verified email address that no other account of the tenant has. The rule is checked again at every sign-in: whoever no longer meets it is refused, and their sessions and memberships from the login end. Invited people do not have to meet it. Removing the rule keeps the accounts that exist. Someone who was removed but still meets the rule gets a new account, so deactivate them instead. Nobody becomes an administrator this way, and WoTBot creates no tenants from a login.
+New accounts are members and need a verified email address that no other account of the tenant has. The rule is checked again at every sign-in: whoever no longer meets it is refused, and their sessions and memberships from the login end. Invited people do not have to meet it. Removing the rule keeps the accounts that exist. Someone who was removed but still meets the rule gets a new account, so deactivate them instead. Their API keys and jobs depend on [signing in now and then](#when-people-leave). Nobody becomes an administrator this way, and WoTBot creates no tenants from a login.
 
 Only the ID token counts. A provider that leaves out the groups claim, also because there are too many groups, grants no groups.
+
+#### When people leave
+
+While someone works, WoTBot asks the sign-in provider every 10 minutes whether they still may. It redeems the refresh token that came with the sign-in:
+
+- **Accepted:** the session goes on, and groups and the rule for joining are applied as at a sign-in. A provider that sends no ID token with the answer only confirms the session.
+- **Refused:** the session ends. This also happens if the person was idle for longer than the provider allows, so it has no effect on their API keys and jobs.
+- **Rule for joining no longer met:** all sessions of that person end, and their API keys and jobs pause at once.
+- **No answer:** people can keep working for an hour after the last one. After that, requests are refused until the provider answers again.
+
+An open browser tab counts as work while it is visible. Streams of job events and device values end at most a minute after the session, with the next event.
+
+This needs a refresh token. Keycloak sends one by default. Dex and Microsoft Entra ID need `offline_access` in `scopes`. Do not add it for Keycloak: its offline tokens outlive a logout. The test sign-in shows whether a token arrives. Without one, sessions are not checked and last up to `SESSION_TTL_HOURS`. WoTBot stores the token encrypted with a key derived from the session token, which only the browser's cookie holds, so a copy of the database does not reveal it.
+
+Nobody can ask the provider about a person who is not signed in. API keys and jobs of people who joined by the rule therefore pause 30 days after the provider last confirmed them, and go on at their next sign-in. Runs that were due in between are not made up for. A paused key gets `403` with an explanation (`401` over MCP). **Settings → Users** and **API keys** warn a week before. Keys and jobs of invited people never pause; deactivate or remove these accounts when someone leaves.
 
 #### Customer domains
 

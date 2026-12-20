@@ -109,12 +109,22 @@ def list_api_keys(session: Session) -> list[ApiKeyRecord]:
     tenants existed belong to no account), so a tenant's admins see them all.
     """
     rows = session.execute(
-        select(ApiKey, UserAccount.email)
+        select(ApiKey, UserAccount)
         .outerjoin(UserAccount, UserAccount.id == ApiKey.owner_user_id)
         .where(ApiKey.tenant_id == current_tenant_id(), ApiKey.is_active.is_(True))
         .order_by(ApiKey.created_at.desc())
     ).all()
-    return [replace(_to_record(_row_from_model(row)), owner_email=email) for row, email in rows]
+    return [
+        replace(
+            _to_record(_row_from_model(row)),
+            owner_email=owner.email,
+            is_paused=owner.is_paused,
+            pauses_at=owner.pauses_at,
+        )
+        if owner is not None
+        else _to_record(_row_from_model(row))
+        for row, owner in rows
+    ]
 
 
 def revoke_api_key(session: Session, key_id: str) -> bool:

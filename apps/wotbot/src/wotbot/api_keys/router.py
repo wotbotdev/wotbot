@@ -83,7 +83,13 @@ def list_keys(
     records = ApiKeyManagementService(session).list()
     return {
         "items": [
-            {**_serialize_api_key(record), "owner_email": record.owner_email} for record in records
+            {
+                **_serialize_api_key(record),
+                "owner_email": record.owner_email,
+                "is_paused": record.is_paused,
+                "pauses_at": record.pauses_at.isoformat() if record.pauses_at else None,
+            }
+            for record in records
         ]
     }
 

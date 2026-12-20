@@ -43,6 +43,7 @@ import {
   type TenantUser,
   type UserGroup,
 } from '@/lib/people-api';
+import { pauseNotice } from '@/lib/pausing';
 
 const ASSIGNABLE_ROLES = [
   {
@@ -214,6 +215,7 @@ export function UsersPanel() {
             <TableBody>
               {users.map((account) => {
                 const isSelf = account.id === me?.user_id;
+                const paused = pauseNotice(account);
                 const groupNames = groups
                   .filter((group) => group.members.includes(account.id))
                   .map((group) => group.name);
@@ -243,6 +245,11 @@ export function UsersPanel() {
                           .filter(Boolean)
                           .join(' · ')}
                       </div>
+                      {paused && (
+                        <div className="whitespace-normal text-xs text-amber-600 dark:text-amber-400">
+                          API keys and jobs {paused}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Select

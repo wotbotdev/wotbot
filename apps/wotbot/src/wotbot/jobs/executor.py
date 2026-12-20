@@ -26,7 +26,7 @@ from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.database import init_db, psycopg_conninfo
 from wotbot.core.llm import make_llm
 from wotbot.core.settings import Settings
-from wotbot.jobs.access import job_actor
+from wotbot.jobs.access import job_actor, why_nobody
 from wotbot.jobs.enums import JobRunSource, JobRunStatus
 from wotbot.jobs.graph_results import (
     graph_config_for_run,
@@ -51,10 +51,6 @@ from wotbot.tenants.context import tenant_scope
 from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 
 logger = logging.getLogger(__name__)
-
-_OWNER_GONE = (
-    "The job did not run: its owner was deactivated or deleted, or its API key was revoked."
-)
 
 
 def _trigger_hidden(thing_id: str) -> str:
@@ -258,7 +254,12 @@ class JobExecutor:
         result: dict[str, Any]
         actor = await asyncio.to_thread(job_actor, job)
         if actor is None:
-            result = {"ok": False, "error": _OWNER_GONE, "metadata": {"trigger": trigger}}
+            reason = await asyncio.to_thread(why_nobody, job)
+            result = {
+                "ok": False,
+                "error": f"The job did not run: {reason}",
+                "metadata": {"trigger": trigger},
+            }
         else:
             with actor_scope(actor):
                 if isinstance(job.trigger, EventTrigger) and not await _owner_sees_trigger(job):

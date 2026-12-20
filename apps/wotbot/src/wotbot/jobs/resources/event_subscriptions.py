@@ -6,7 +6,7 @@ from contextlib import nullcontext
 
 from wotbot.auth.actor import OPERATOR, Actor, actor_scope
 from wotbot.clients.wot_runtime import WotRuntimeClient
-from wotbot.jobs.access import job_actor
+from wotbot.jobs.access import job_actor, why_nobody
 from wotbot.jobs.resources.constants import RESOURCE_EVENT_SUBSCRIPTION
 from wotbot.jobs.resources.health import mark_resource_health
 from wotbot.jobs.schemas import CreateJobRequest, EventTrigger, Job
@@ -15,11 +15,6 @@ from wotbot.jobs.subscriptions import subscription_id_from_response
 from wotbot.tenants.context import tenant_scope
 
 logger = logging.getLogger(__name__)
-
-_OWNER_GONE = (
-    "Not subscribed: the job's owner has been deactivated or deleted. "
-    "An administrator can delete the job."
-)
 
 
 class EventSubscriptionReconciler:
@@ -70,8 +65,13 @@ class EventSubscriptionReconciler:
 
         if actor is None:
             await self._repo.set_subscription_id(job.id, None)
+            reason = await asyncio.to_thread(why_nobody, job)
             await mark_resource_health(
-                self._repo, job.id, RESOURCE_EVENT_SUBSCRIPTION, "degraded", _OWNER_GONE
+                self._repo,
+                job.id,
+                RESOURCE_EVENT_SUBSCRIPTION,
+                "degraded",
+                f"The job is not subscribed to its event: {reason}",
             )
             return 0
         try:
@@ -124,7 +124,8 @@ class EventSubscriptionReconciler:
         """
         actor = await asyncio.to_thread(job_actor, job)
         if actor is None:
-            raise ValueError(_OWNER_GONE)
+            reason = await asyncio.to_thread(why_nobody, job)
+            raise ValueError(f"The job cannot subscribe to its event: {reason}")
         return await self._subscribe(trigger or job.trigger, actor)
 
     async def remove(self, subscription_id: str, *, job_id: str | None = None) -> None:
