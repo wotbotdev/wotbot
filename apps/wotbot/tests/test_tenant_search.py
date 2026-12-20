@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import os
+import random
 import unittest
 
 import pytest
@@ -12,6 +14,7 @@ from langchain_core.embeddings import Embeddings
 from sqlalchemy import select
 
 from tests.tenant_helpers import reset_tenants
+from wotbot.auth.actor import Actor, actor_scope
 from wotbot.catalog.store import create_thing
 from wotbot.core.config import get_settings
 from wotbot.core.database import (
@@ -20,6 +23,7 @@ from wotbot.core.database import (
     get_sqlalchemy_engine,
     init_db,
 )
+from wotbot.core.scopes import ROLE_SCOPES
 from wotbot.rdf.api import _load_all_things
 from wotbot.search.models import SearchIndexChunk
 from wotbot.search.vector_store import SearchIndexDocument, SearchVectorStore
@@ -128,6 +132,59 @@ class TenantSearchTestCase(unittest.TestCase):
 
         chunk = self._in("alpha", lambda: self.store.get_device_chunk("urn:test:beta-lamp"))
         self.assertIsNone(chunk)
+
+    def _fill(self, tenant_id: str, name: str, count: int, *, spread: float) -> list[str]:
+        """Index ``count`` Things around "lamp"; their IDs, nearest first."""
+        target = _HashEmbeddings(self.dimensions).embed_query("lamp")
+        noise = random.Random(name)
+        scale = spread / math.sqrt(self.dimensions)
+        by_distance = []
+        with get_connection_pool().connection() as connection, connection.cursor() as cursor:
+            for index in range(count):
+                thing_id = f"urn:test:{tenant_id}-{name}-{index}"
+                vector = [value + scale * noise.gauss(0, 1) for value in target]
+                cursor.execute(
+                    "INSERT INTO things (id, tenant_id, title, description, document, "
+                    "document_hash) VALUES (%s, %s, %s, '', '{}', 'hash')",
+                    (thing_id, tenant_id, thing_id),
+                )
+                cursor.execute(
+                    "INSERT INTO search_index_chunks (chunk_id, thing_id, tenant_id, "
+                    "page_content, metadata_json, embedding) "
+                    "VALUES (%s, %s, %s, 'a lamp', jsonb_build_object('id', %s::text), %s::vector)",
+                    (f"{thing_id}#0", thing_id, tenant_id, thing_id, str(vector)),
+                )
+                similarity = math.sumprod(vector, target) / math.hypot(*vector)
+                by_distance.append((-similarity, thing_id))
+            connection.commit()
+        return [thing_id for _, thing_id in sorted(by_distance)]
+
+    def _found(self, tenant_id: str, limit: int) -> list[str]:
+        # Let Postgres plan as on a database that has been in use.
+        with get_connection_pool().connection() as connection:
+            connection.execute("ANALYZE things, search_index_chunks, thing_shares")
+        matches = self._in(tenant_id, lambda: self.store.query_similar("lamp", limit=limit))
+        return [match.metadata["id"] for match in matches]
+
+    def test_nearer_things_of_another_tenant_do_not_hide_a_tenants_own(self) -> None:
+        self._fill("alpha", "lamp", 300, spread=0.2)
+        own = self._fill("beta", "lantern", 300, spread=1.0)
+        self.assertEqual(self._found("beta", 5), own[:5])
+        self.assertEqual(self._found("beta", 60), own[:60])
+
+    def test_nearer_things_a_member_may_not_see_do_not_hide_shared_ones(self) -> None:
+        self._fill("alpha", "lamp", 300, spread=0.2)
+        shared = self._fill("alpha", "lantern", 3, spread=1.0)
+        with get_connection_pool().connection() as connection:
+            for thing_id in shared:
+                connection.execute(
+                    "INSERT INTO thing_shares (thing_id, tenant_id, user_id, level) "
+                    "VALUES (%s, 'alpha', NULL, 'view')",
+                    (thing_id,),
+                )
+            connection.commit()
+        with actor_scope(Actor(scopes=frozenset(ROLE_SCOPES["member"]), user_id="mia")):
+            self.assertEqual(self._found("alpha", 5), shared)
 
     def test_deleting_from_another_tenant_leaves_the_chunk(self) -> None:
         self._index("beta", "urn:test:beta-lamp")
