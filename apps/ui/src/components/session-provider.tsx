@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { usePathname } from 'next/navigation';
 
+import { readSession, type Session } from '@/lib/session';
 import { sessionRedirect } from '@/lib/tenant-selection';
 import { signInHref, UNAUTHORIZED_EVENT } from '@/lib/sign-in';
 
@@ -32,12 +33,6 @@ export interface CurrentUser {
   tenant_id: string | null;
   auth_type: string;
   role: string | null;
-}
-
-interface Session {
-  /** Whether sign-in is on; null while unknown. */
-  login: 'oidc' | 'none' | null;
-  user: CurrentUser | null;
 }
 
 interface SessionContextValue extends Session {
@@ -69,22 +64,6 @@ function currentLocation(): string {
   return `${window.location.pathname}${window.location.search}`;
 }
 
-/** The session as the server sees it; `null` if it cannot be asked. */
-async function readSession(): Promise<Session | 'sign-in' | null> {
-  const res = await fetch('/api/me', { cache: 'no-store' }).catch(() => null);
-  if (!res) {
-    return null;
-  }
-  const body = (await res.json().catch(() => ({}))) as Partial<Session>;
-  if (res.status === 401 && body.login === 'oidc') {
-    return 'sign-in';
-  }
-  return {
-    login: body.login ?? null,
-    user: res.ok ? (body.user ?? null) : null,
-  };
-}
-
 /**
  * Knows who is signed in and sends the browser to sign in when needed: on
  * load, when the backend turns a request down as unauthenticated, and when the
@@ -107,7 +86,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         setSession({ login: 'oidc', user: null });
         return;
       }
-      // Preserve an established session on a transient connection failure.
+      // Keep an established session, and what the page holds, through an outage.
       setSession((prev) => next ?? prev ?? { login: null, user: null });
     });
   }, []);
