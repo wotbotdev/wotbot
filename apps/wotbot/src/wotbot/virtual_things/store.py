@@ -6,9 +6,11 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from wotbot.catalog.events.outbox import enqueue_thing_event
+from wotbot.catalog.models import ThingConflictError
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
 from wotbot.jobs.records.td import build_virtual_record_td
@@ -74,6 +76,11 @@ class VirtualThingStore:
                     updated_at=now,
                 )
                 session.add(existing)
+                try:
+                    session.flush()
+                except IntegrityError as exc:
+                    # IDs are unique across tenants, and this one is not visible here.
+                    raise ThingConflictError(f"Thing ID '{thing_id}' is already in use") from exc
             else:
                 existing.title = request.title
                 existing.description = request.description

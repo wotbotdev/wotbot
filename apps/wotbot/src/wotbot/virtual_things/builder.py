@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from wotbot.catalog.models import ThingConflictError
 from wotbot.virtual_things.enrichment import get_enrichment_scheduler
 from wotbot.virtual_things.ids import make_virtual_thing_id
 from wotbot.virtual_things.schemas import (
@@ -80,7 +81,10 @@ class VirtualThingBuilder:
             )
         except (ValidationError, ValueError) as exc:
             return {"error": str(exc)}
-        return _ok(self._store.define_thing(request))
+        try:
+            return _ok(self._store.define_thing(request))
+        except ThingConflictError as exc:
+            return {"error": str(exc)}
 
     def add_affordance(
         self,

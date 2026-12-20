@@ -7,6 +7,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from wotbot.auth import User, require_scopes
 from wotbot.catalog.ids import decode_thing_id
+from wotbot.catalog.models import ThingConflictError
 from wotbot.core.time import utc_now
 from wotbot.jobs.records.http import virtual_record_http_error
 from wotbot.jobs.records.ids import is_virtual_record_thing_id
@@ -256,7 +257,7 @@ def delete_virtual_thing_definition(
 def virtual_thing_http_error(error: Exception) -> HTTPException:
     if isinstance(error, (KeyError, ThingNotVisibleError)):
         return HTTPException(status_code=404, detail=str(error))
-    if isinstance(error, VirtualThingStateConflict):
+    if isinstance(error, (VirtualThingStateConflict, ThingConflictError)):
         return HTTPException(status_code=409, detail=str(error))
     if isinstance(error, ValueError):
         return HTTPException(status_code=400, detail=str(error))

@@ -32,6 +32,7 @@ from wotbot.panels.reports import save_report
 from wotbot.panels.router import router as panels_router
 from wotbot.tenants import tenant_scope
 from wotbot.tenants.store import create_tenant
+from wotbot.virtual_things.builder import VirtualThingBuilder
 from wotbot.virtual_things.db import VirtualThing
 from wotbot.virtual_things.routes import router as virtual_things_router
 
@@ -300,6 +301,24 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
             connection.commit()
         await save("beta")
         self.assertEqual(stored(), {"panel_validation_reports": ["beta"], "panel_data": ["beta"]})
+
+    async def test_virtual_thing_ids_taken_by_another_tenant_are_a_conflict(self) -> None:
+        path = "/api/virtual-things/definitions/urn:virtual:lamp"
+        body = {"id": "urn:virtual:lamp", "title": "Lamp", "td": {"title": "Lamp"}}
+        body |= {"bindings": [], "status": "disabled"}
+        alpha, beta = self._key("alpha"), self._key("beta")
+        for _ in range(2):
+            self.assertEqual(self.client.put(path, headers=alpha, json=body).status_code, 200)
+
+        taken = "Thing ID 'urn:virtual:lamp' is already in use"
+        response = self.client.put(path, headers=beta, json=body)
+        self.assertEqual((response.status_code, response.json()["detail"]), (409, taken))
+        # The same from the agent's tool.
+        with tenant_scope("beta"):
+            answer = VirtualThingBuilder().create(title="Lamp", thing_id="urn:virtual:lamp")
+        self.assertEqual(answer, {"error": taken})
+        unchanged = self.client.get(f"{path}?include_disabled=true", headers=alpha).json()
+        self.assertEqual((unchanged["title"], unchanged["version"]), ("Lamp", 2))
 
     async def test_virtual_things_stay_in_their_tenant(self) -> None:
         with tenant_scope("alpha"), self.sessions() as session:
