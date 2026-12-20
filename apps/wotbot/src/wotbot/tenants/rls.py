@@ -4,12 +4,12 @@ The ORM filter in ``orm`` keeps ordinary queries inside the active tenant. This
 module makes Postgres enforce the same boundary, so raw SQL, Core statements and
 any query the filter does not see are limited as well:
 
-* Migration ``0012_multi_tenancy`` creates ``APP_ROLE``, a role without
+* Migration ``0012_multi_tenancy`` creates a role for this database, without
   superuser or BYPASSRLS rights, and a policy on every table in
   ``TENANT_TABLES`` that admits only rows of the tenant named by the
   transaction setting ``wotbot.tenant_id`` (or any tenant while
   ``wotbot.all_tenants`` is ``on``).
-* Every connection of the runtime engine switches to ``APP_ROLE`` on connect,
+* Every connection of the runtime engine switches to that role on connect,
   so the policies apply even when the configured database user is a superuser
   or owns the tables. Migrations use their own connection and keep full rights.
 * Sessions copy the active tenant (``context``) into those settings for each
@@ -19,7 +19,7 @@ any query the filter does not see are limited as well:
   (``wotbot.thing_access`` and ``wotbot.user_id``, see ``catalog.sharing``).
   Without them, a connection sees only Things shared with the whole tenant.
 * ``verify_tenant_isolation`` refuses to start the service when any of this is
-  not in effect.
+  not in effect, or when a policy is missing or was changed.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from sqlalchemy.orm import ORMExecuteState, Session, SessionTransaction
 
 from wotbot.tenants.context import all_tenants_active, current_tenant_id
 
-APP_ROLE = "wotbot_app"
 TENANT_SETTING = "wotbot.tenant_id"
 ALL_TENANTS_SETTING = "wotbot.all_tenants"
 THING_ACCESS_SETTING = "wotbot.thing_access"
@@ -62,6 +61,64 @@ TENANT_TABLES: tuple[str, ...] = (
     "thing_shares",
 )
 
+# The policies of migration ``0012_multi_tenancy`` in the form Postgres prints them.
+# A migration that changes a policy must change it here as well: the service
+# does not start with any others.
+_ANY_TENANT = "(current_setting('wotbot.all_tenants'::text, true) = 'on'::text)"
+_OWN_TENANT = f"((tenant_id = current_setting('wotbot.tenant_id'::text, true)) OR {_ANY_TENANT})"
+_MANAGER = f"(current_setting('wotbot.thing_access'::text, true) = 'all'::text) OR {_ANY_TENANT}"
+_FOR_CALLER = "(user_id IS NULL) OR (user_id = current_setting('wotbot.user_id'::text, true))"
+_SHARED = (
+    "(EXISTS ( SELECT 1 FROM thing_shares share WHERE ((share.thing_id = things.id) AND "
+    "((share.user_id IS NULL) OR "
+    "(share.user_id = current_setting('wotbot.user_id'::text, true))))))"
+)
+_VISIBLE = "(EXISTS ( SELECT 1 FROM things WHERE (things.id = search_index_chunks.thing_id)))"
+
+# (table, policy) -> (kind, command, USING, WITH CHECK)
+Policy = tuple[str, str, str, str | None]
+POLICIES: dict[tuple[str, str], Policy] = {
+    **{
+        (table, "tenant_isolation"): ("permissive", "all", _OWN_TENANT, _OWN_TENANT)
+        for table in TENANT_TABLES
+    },
+    ("things", "thing_sharing"): (
+        "restrictive",
+        "all",
+        f"({_MANAGER} OR {_SHARED})",
+        f"({_MANAGER})",
+    ),
+    ("things", "thing_sharing_delete"): ("restrictive", "delete", f"({_MANAGER})", None),
+    ("thing_shares", "thing_sharing"): (
+        "restrictive",
+        "all",
+        f"({_MANAGER} OR {_FOR_CALLER})",
+        f"({_MANAGER})",
+    ),
+    ("thing_shares", "thing_sharing_delete"): ("restrictive", "delete", f"({_MANAGER})", None),
+    ("search_index_chunks", "thing_sharing"): (
+        "restrictive",
+        "select",
+        f"({_MANAGER} OR {_VISIBLE})",
+        None,
+    ),
+    ("thing_credentials", "thing_sharing"): (
+        "restrictive",
+        "all",
+        f"({_MANAGER})",
+        f"({_MANAGER})",
+    ),
+}
+
+# The policies name the role, so a database restored under another name or
+# upgraded before each database had its own role keeps working.
+_POLICY_ROLE = """
+    SELECT role.rolname FROM pg_policy AS policy
+    JOIN pg_roles AS role ON role.oid = ANY (policy.polroles)
+    WHERE policy.polrelid = to_regclass('things') AND policy.polname = 'tenant_isolation'
+"""
+_ENTER_ROLE = f"SELECT set_config('role', rolname, false) FROM ({_POLICY_ROLE}) AS policy_role"
+
 _APPLIED = "wotbot_tenant_settings"
 _SET_SETTINGS = text(
     "SELECT set_config(:tenant_setting, :tenant_id, true), "
@@ -86,13 +143,17 @@ def _enter_app_role(dbapi_connection: Any, _connection_record: Any) -> None:
     dbapi_connection.autocommit = True
     try:
         with dbapi_connection.cursor() as cursor:
-            cursor.execute(f"SET ROLE {APP_ROLE}")
+            cursor.execute(_ENTER_ROLE)
+            if cursor.fetchone() is None:
+                raise TenantIsolationError(
+                    "The database has no tenant policies. Run the database migrations."
+                )
     finally:
         dbapi_connection.autocommit = autocommit
 
 
 def install_app_role(engine: Engine) -> None:
-    """Make every new connection of ``engine`` act as ``APP_ROLE`` (idempotent)."""
+    """Make every new connection of ``engine`` act as the policies' role (idempotent)."""
     if getattr(engine, _ENGINE_MARKER, False):
         return
     event.listen(engine, "connect", _enter_app_role, insert=True)
@@ -174,6 +235,40 @@ def install_tenant_settings(target: Any) -> None:
 # -- startup check ---------------------------------------------------------------
 
 
+def _policies(connection: Connection) -> dict[tuple[str, str], Policy]:
+    """The policies on tenant tables that apply to the current role."""
+    rows = connection.execute(
+        text(
+            "SELECT c.relname, p.polname, "
+            "CASE WHEN p.polpermissive THEN 'permissive' ELSE 'restrictive' END AS kind, "
+            "CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' "
+            "WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE 'all' END AS command, "
+            "pg_get_expr(p.polqual, p.polrelid) AS using_rule, "
+            "pg_get_expr(p.polwithcheck, p.polrelid) AS check_rule "
+            "FROM pg_policy AS p JOIN pg_class AS c ON c.oid = p.polrelid "
+            "WHERE c.relname = ANY(:tables) "
+            "AND c.relnamespace = to_regnamespace(current_schema()) "
+            # 0 stands for every role.
+            "AND (0 = ANY(p.polroles) OR "
+            "(SELECT oid FROM pg_roles WHERE rolname = current_user) = ANY(p.polroles))"
+        ),
+        {"tables": list(TENANT_TABLES)},
+    )
+
+    def flat(rule: str | None) -> str | None:
+        return None if rule is None else " ".join(rule.split())
+
+    return {
+        (row.relname, row.polname): (
+            row.kind,
+            row.command,
+            flat(row.using_rule),
+            flat(row.check_rule),
+        )
+        for row in rows
+    }
+
+
 def verify_tenant_isolation(engine: Engine) -> None:
     """Raise ``TenantIsolationError`` unless Postgres enforces the tenant boundary."""
     try:
@@ -182,20 +277,22 @@ def verify_tenant_isolation(engine: Engine) -> None:
         if "set role" not in str(exc.orig).lower():
             raise
         raise TenantIsolationError(
-            f"Runtime connections cannot switch to the {APP_ROLE!r} role. The database "
-            f"user needs membership in it: GRANT {APP_ROLE} TO <database user>."
+            "Runtime connections cannot switch to the row-level security role: "
+            f"{str(exc.orig).strip()}. The database user needs membership in it: "
+            "GRANT <role> TO <database user>."
         ) from exc
     with connection:
         role = connection.execute(
             text(
-                "SELECT current_user AS name, rolsuper, rolbypassrls "
+                "SELECT current_user AS name, rolsuper, rolbypassrls, "
+                f"({_POLICY_ROLE}) AS expected "
                 "FROM pg_roles WHERE rolname = current_user"
             )
         ).one()
-        if role.name != APP_ROLE or role.rolsuper or role.rolbypassrls:
+        if role.name != role.expected or role.rolsuper or role.rolbypassrls:
             raise TenantIsolationError(
                 f"Runtime connections act as {role.name!r}, which bypasses row-level "
-                f"security. They must act as the {APP_ROLE!r} role that the migrations create."
+                f"security. They must act as the role that the migrations create."
             )
         protected = set(
             connection.execute(
@@ -203,16 +300,27 @@ def verify_tenant_isolation(engine: Engine) -> None:
                     "SELECT c.relname FROM pg_class AS c "
                     "WHERE c.relname = ANY(:tables) AND c.relkind = 'r' "
                     "AND c.relnamespace = to_regnamespace(current_schema()) "
-                    "AND c.relrowsecurity "
-                    "AND EXISTS (SELECT 1 FROM pg_policy AS p WHERE p.polrelid = c.oid)"
+                    "AND c.relrowsecurity"
                 ),
                 {"tables": list(TENANT_TABLES)},
             ).scalars()
         )
+        policies = _policies(connection)
     unprotected = sorted(set(TENANT_TABLES) - protected)
     if unprotected:
         raise TenantIsolationError(
             "Row-level security is not enabled on: "
             + ", ".join(unprotected)
             + ". Run the database migrations."
+        )
+    different = sorted(
+        f"{name} on {table}"
+        for table, name in POLICIES.keys() | policies.keys()
+        if POLICIES.get((table, name)) != policies.get((table, name))
+    )
+    if different:
+        raise TenantIsolationError(
+            "These row-level security policies are missing or not the ones WoTBot "
+            f"creates: {', '.join(different)}. Restore them as in migration "
+            "0012_multi_tenancy."
         )

@@ -13,29 +13,33 @@
 * Things shared with people of the tenant, to view or to use. Existing Things
   are shared with their whole tenant to view, so nobody loses sight of them.
 * ``things:operate`` for keys that may change Things, which could act before.
-* Row-level security: the ``wotbot_app`` role (no login, no superuser, no
-  BYPASSRLS), which the runtime engine switches to on every connection, gets
-  ordinary data access. On each tenant table a policy admits only rows of the
-  tenant in ``wotbot.tenant_id``, or of any tenant while ``wotbot.all_tenants``
-  is ``on``; without those settings a connection sees no tenant rows. On top,
-  restrictive policies admit only the Things the caller may see (see
-  ``wotbot.catalog.sharing``) and let only Thing managers write Things, shares
-  and credentials, or see credentials.
+* Row-level security: a role of this database (``wotbot_app_<database>``, no
+  login, no superuser, no BYPASSRLS), which the runtime engine switches to on
+  every connection, gets ordinary data access. On each tenant table a policy
+  admits only rows of the tenant in ``wotbot.tenant_id``, or of any tenant while
+  ``wotbot.all_tenants`` is ``on``; without those settings a connection sees no
+  tenant rows. On top, restrictive policies admit only the Things the caller may
+  see (see ``wotbot.catalog.sharing``) and let only Thing managers write Things,
+  shares and credentials, or see credentials.
 * Search compares with everything the caller may see, so its vector index goes.
 
 Migrations keep running as the configured user, which owns the tables and is
 therefore not subject to the (non-forced) policies. Roles are shared by all
-databases of a Postgres cluster, so the downgrade removes this database's
+databases of a Postgres server. One role for every installation would let the
+database user of one read and change the data of another, so each database has
+its own. An administrator may have created it, so the downgrade removes its
 policies and privileges and keeps the role.
 """
 
 import hashlib
+import re
 
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
 from wotbot.core.config import get_settings
+from wotbot.core.database import sqlalchemy_url
 
 revision = "0012_multi_tenancy"
 down_revision = "0011_panel_narrow_screenshot"
@@ -43,7 +47,6 @@ branch_labels = None
 depends_on = None
 
 _DEFAULT = "default"
-_ROLE = "wotbot_app"
 
 # Existing workspace tables that acquire a tenant_id with the default tenant.
 _TENANT_COLUMNS = (
@@ -76,6 +79,23 @@ _TENANT_REFERENCES = (
 
 # Tables under the tenant policy (``wotbot.tenants.rls.TENANT_TABLES``).
 _TENANT_TABLES = (*_TENANT_COLUMNS, "users", "thing_shares")
+
+# What the runtime role may use. Later migrations must grant it their new tables.
+# The LangGraph checkpoint tables are left out: only the checkpointer reads them.
+_APP_TABLES = (
+    *_TENANT_TABLES,
+    "tenants",
+    "user_sessions",
+    "login_attempts",
+    "run_tokens",
+    "api_keys",
+    "threads",
+    "thing_event_outbox",
+    "a2a_tasks",
+    "a2a_messages",
+    "a2a_artifacts",
+    "agent_subscriptions",
+)
 
 # Who made each existing job and panel. No users exist yet, so only API keys own
 # anything. Agent conversations belong to a key but are deleted after their
@@ -155,6 +175,18 @@ def _timestamp(name: str) -> sa.Column:
     )
 
 
+def _app_role() -> str:
+    """The row-level security role of this database (see the README)."""
+    if op.get_context().as_sql:
+        database = sa.make_url(sqlalchemy_url(get_settings().DATABASE_URL)).database or ""
+    else:
+        database = op.get_bind().scalar(sa.text("SELECT current_database()"))
+    # Names longer than 63 bytes are cut off, and others would need escaping.
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,52}", database):
+        database = hashlib.sha256(database.encode()).hexdigest()[:32]
+    return f"wotbot_app_{database}"
+
+
 def upgrade() -> None:
     _create_tenants()
     _create_users()
@@ -177,7 +209,7 @@ def upgrade() -> None:
         )
     _create_platform_audit()
     op.drop_index(_VECTOR_INDEX, table_name="search_index_chunks", if_exists=True)
-    _enable_row_security()
+    _enable_row_security(_app_role())
 
 
 def _create_tenants() -> None:
@@ -430,20 +462,24 @@ def _create_platform_audit() -> None:
     op.create_index("ix_platform_audit_created_at", "platform_audit", ["created_at"])
 
 
-def _enable_row_security() -> None:
+def _enable_row_security(role: str) -> None:
     op.execute(
         f"""
         DO $$
         BEGIN
-            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{_ROLE}') THEN
-                CREATE ROLE {_ROLE} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN
+                CREATE ROLE "{role}" NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB
                     NOCREATEROLE NOREPLICATION NOBYPASSRLS;
             END IF;
+        EXCEPTION WHEN insufficient_privilege THEN
+            RAISE insufficient_privilege USING MESSAGE = format(
+                'Cannot create the role "{role}". Have an administrator run: '
+                'CREATE ROLE "{role}" NOLOGIN; GRANT "{role}" TO %I;', current_user);
         END
         $$
         """
     )
-    # The runtime connects as the configured user and switches with SET ROLE,
+    # The runtime connects as the configured user and switches to the role,
     # which needs membership. Creating the role does not confer it on
     # Postgres 16+ (only ADMIN), so grant it explicitly. When an administrator
     # created the role, this may not be allowed; their grant must then exist,
@@ -452,38 +488,28 @@ def _enable_row_security() -> None:
         f"""
         DO $$
         BEGIN
-            EXECUTE format('GRANT {_ROLE} TO %I', current_user);
+            EXECUTE format('GRANT "{role}" TO %I', current_user);
         EXCEPTION WHEN insufficient_privilege THEN
-            RAISE NOTICE 'Could not grant {_ROLE} to %; relying on an existing grant',
+            RAISE NOTICE 'Could not grant "{role}" to %; relying on an existing grant',
                 current_user;
         END
         $$
         """
     )
-    op.execute(f"GRANT USAGE ON SCHEMA public TO {_ROLE}")
-    op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {_ROLE}")
-    op.execute(f"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO {_ROLE}")
-    # Tables and sequences that later migrations (and the LangGraph checkpointer)
-    # create as the configured user.
-    op.execute(
-        "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
-        f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {_ROLE}"
-    )
-    op.execute(
-        f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {_ROLE}"
-    )
-    op.execute(f"REVOKE ALL ON alembic_version FROM {_ROLE}")
-    op.execute(f"REVOKE ALL ON platform_audit FROM {_ROLE}")
-    op.execute(f"GRANT SELECT, INSERT ON platform_audit TO {_ROLE}")
+    # Only WoTBot's own tables: the schema may hold those of other applications.
+    # Identity columns need no privileges on their sequences.
+    op.execute(f'GRANT USAGE ON SCHEMA public TO "{role}"')
+    op.execute(f'GRANT SELECT, INSERT, UPDATE, DELETE ON {", ".join(_APP_TABLES)} TO "{role}"')
+    op.execute(f'GRANT SELECT, INSERT ON platform_audit TO "{role}"')
     for table in _TENANT_TABLES:
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         op.execute(
-            f"CREATE POLICY tenant_isolation ON {table} TO {_ROLE} "
+            f'CREATE POLICY tenant_isolation ON {table} TO "{role}" '
             f"USING ({_TENANT_RULE}) WITH CHECK ({_TENANT_RULE})"
         )
     for table, name, command, using, check in _SHARING_POLICIES:
         statement = (
-            f"CREATE POLICY {name} ON {table} AS RESTRICTIVE FOR {command} TO {_ROLE} "
+            f'CREATE POLICY {name} ON {table} AS RESTRICTIVE FOR {command} TO "{role}" '
             f"USING ({using})"
         )
         if check is not None:
@@ -522,12 +548,9 @@ def downgrade() -> None:
     for table in _TENANT_TABLES:
         op.execute(f"DROP POLICY IF EXISTS tenant_isolation ON {table}")
         op.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
-    op.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM {_ROLE}")
-    op.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM {_ROLE}")
-    op.execute(f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {_ROLE}")
-    op.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {_ROLE}")
-    op.execute(f"REVOKE USAGE ON SCHEMA public FROM {_ROLE}")
-
+    role = _app_role()
+    op.execute(f'REVOKE ALL ON {", ".join(_APP_TABLES)}, platform_audit FROM "{role}"')
+    op.execute(f'REVOKE USAGE ON SCHEMA public FROM "{role}"')
     # As in 0001. pgvector cannot index more than 2000 dimensions this way.
     op.execute(f"""
         DO $$

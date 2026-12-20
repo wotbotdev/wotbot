@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import os
 import unittest
+from importlib.resources import files
 
+import psycopg
 import pytest
-from sqlalchemy import create_engine, func, select, text
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, func, make_url, select, text
 from sqlalchemy.exc import DBAPIError
 
 from tests.tenant_helpers import reset_tenants
@@ -20,8 +24,9 @@ from wotbot.core.database import (
     init_db,
     sqlalchemy_url,
 )
+from wotbot.core.orm import Base
 from wotbot.tenants import all_tenants_scope, tenant_scope
-from wotbot.tenants.rls import APP_ROLE, TenantIsolationError, verify_tenant_isolation
+from wotbot.tenants.rls import TenantIsolationError, verify_tenant_isolation
 from wotbot.tenants.store import create_tenant
 
 pytestmark = pytest.mark.skipif(
@@ -38,6 +43,10 @@ def _close_cached_handles() -> None:
     if get_sqlalchemy_engine.cache_info().currsize:
         get_sqlalchemy_engine().dispose()
     get_sqlalchemy_engine.cache_clear()
+
+
+def _alembic_config() -> Config:
+    return Config(str(files("wotbot") / "alembic.ini"))
 
 
 def _td(thing_id: str) -> dict:
@@ -83,7 +92,30 @@ class TenantRowSecurityTestCase(unittest.TestCase):
 
     def test_runtime_connections_act_as_the_row_security_role(self) -> None:
         with get_sqlalchemy_engine().connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT current_user")), APP_ROLE)
+            database = connection.scalar(text("SELECT current_database()"))
+            role = connection.scalar(text("SELECT current_user"))
+        self.assertEqual(role, f"wotbot_app_{database}")
+
+    def test_the_role_may_use_the_tables_of_this_application_only(self) -> None:
+        with get_connection_pool().connection() as connection:
+            connection.execute("CREATE TABLE of_another_app (id int)")
+            connection.commit()
+        try:
+            with get_sqlalchemy_engine().connect() as connection:
+                tables = connection.execute(
+                    text(
+                        "SELECT relname, has_table_privilege(oid, 'SELECT, INSERT') AS usable "
+                        "FROM pg_class WHERE relkind = 'r' "
+                        "AND relnamespace = to_regnamespace('public')"
+                    )
+                ).all()
+        finally:
+            with get_connection_pool().connection() as connection:
+                connection.execute("DROP TABLE of_another_app")
+                connection.commit()
+        # A migration that adds a table has to grant the role access to it.
+        self.assertEqual({row.relname for row in tables if row.usable}, set(Base.metadata.tables))
+        self.assertIn("of_another_app", {row.relname for row in tables})
 
     def test_raw_sql_only_sees_the_active_tenant(self) -> None:
         with tenant_scope("alpha"), self.sessions() as session:
@@ -145,3 +177,120 @@ class TenantRowSecurityTestCase(unittest.TestCase):
             with get_connection_pool().connection() as connection:
                 connection.execute("ALTER TABLE things ENABLE ROW LEVEL SECURITY")
                 connection.commit()
+
+    def test_startup_check_refuses_missing_changed_or_added_policies(self) -> None:
+        damage = {
+            "thing_sharing on things": "DROP POLICY thing_sharing ON things",
+            "tenant_isolation on jobs": "ALTER POLICY tenant_isolation ON jobs USING (true)",
+            "thing_sharing on thing_credentials": (
+                "ALTER POLICY thing_sharing ON thing_credentials WITH CHECK (true)"
+            ),
+            "everyone on panels": "CREATE POLICY everyone ON panels USING (true)",
+        }
+        url = os.environ["WOTBOT_TEST_DATABASE_URL"]
+        for policy, statement in damage.items():
+            with self.subTest(policy), psycopg.connect(url) as connection:
+                connection.execute(statement)
+                connection.commit()
+                try:
+                    with self.assertRaisesRegex(TenantIsolationError, f": {policy}\\."):
+                        verify_tenant_isolation(get_sqlalchemy_engine())
+                finally:
+                    self._restore_policies()
+                verify_tenant_isolation(get_sqlalchemy_engine())
+
+    def _restore_policies(self) -> None:
+        _close_cached_handles()
+        with psycopg.connect(os.environ["WOTBOT_TEST_DATABASE_URL"], autocommit=True) as connection:
+            reset_tenants(connection)
+        command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
+        with psycopg.connect(os.environ["WOTBOT_TEST_DATABASE_URL"], autocommit=True) as connection:
+            connection.execute("DROP POLICY IF EXISTS everyone ON panels")
+        command.upgrade(_alembic_config(), "head")
+
+
+class DatabaseRoleTestCase(unittest.TestCase):
+    """Two installations with logins of their own on one Postgres server."""
+
+    NAMES = ("wotbot_test-first", "wotbot_test-second")
+
+    def setUp(self) -> None:
+        self._saved_env = {
+            name: os.environ.get(name)
+            for name in ("REGISTRY_DATABASE_URL", "SEARCH_VECTOR_DIMENSIONS")
+        }
+        self.server = make_url(os.environ["WOTBOT_TEST_DATABASE_URL"])
+        self._drop()
+        with self._connect(self.server) as connection:
+            for name in self.NAMES:
+                connection.execute(f"CREATE ROLE \"{name}\" LOGIN PASSWORD 'secret'")
+                connection.execute(f'CREATE DATABASE "{name}"')
+                # Not the owner of everything in its schema, and not allowed to
+                # create roles: an administrator did what the README says.
+                connection.execute(f'CREATE ROLE "wotbot_app_{name}" NOLOGIN')
+                connection.execute(f'GRANT "wotbot_app_{name}" TO "{name}"')
+        for name in self.NAMES:
+            with self._connect(self.server.set(database=name)) as connection:
+                connection.execute("CREATE EXTENSION vector")
+                connection.execute("CREATE TABLE of_another_app (id int)")
+                connection.execute(f'GRANT CREATE ON SCHEMA public TO "{name}"')
+
+    def tearDown(self) -> None:
+        _close_cached_handles()
+        for name, value in self._saved_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        get_settings.cache_clear()
+        self._drop()
+
+    @staticmethod
+    def _connect(url):
+        return psycopg.connect(
+            url.set(drivername="postgresql").render_as_string(hide_password=False),
+            autocommit=True,
+        )
+
+    def _login(self, name: str, database: str):
+        return self.server.set(username=name, password="secret", database=database)
+
+    def _drop(self) -> None:
+        with self._connect(self.server) as connection:
+            for name in self.NAMES:
+                connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+                connection.execute(f'DROP ROLE IF EXISTS "{name}"')
+                connection.execute(f'DROP ROLE IF EXISTS "wotbot_app_{name}"')
+
+    def _install(self, name: str) -> None:
+        _close_cached_handles()
+        os.environ["REGISTRY_DATABASE_URL"] = self._login(name, name).render_as_string(
+            hide_password=False
+        )
+        get_settings.cache_clear()
+        init_db()
+
+    def test_an_installation_cannot_act_as_the_role_of_another(self) -> None:
+        for name in self.NAMES:
+            self._install(name)
+        first, second = self.NAMES
+        with self._connect(self._login(first, second)) as connection:
+            with self.assertRaisesRegex(psycopg.Error, "permission denied to set role"):
+                connection.execute(f'SET ROLE "wotbot_app_{second}"')
+            with self.assertRaisesRegex(psycopg.Error, "permission denied for table"):
+                connection.execute("SELECT * FROM things")
+
+    def test_embeddings_may_have_more_dimensions_than_an_index(self) -> None:
+        os.environ["SEARCH_VECTOR_DIMENSIONS"] = "3072"
+        self._install(self.NAMES[0])
+        command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
+        command.upgrade(_alembic_config(), "head")
+
+    def test_migration_says_what_an_administrator_has_to_do(self) -> None:
+        name = self.NAMES[0]
+        with self._connect(self.server) as connection:
+            connection.execute(f'DROP ROLE "wotbot_app_{name}"')
+        with self.assertRaisesRegex(
+            DBAPIError, f'CREATE ROLE "wotbot_app_{name}" NOLOGIN; GRANT .* TO "{name}"'
+        ):
+            self._install(name)
