@@ -171,10 +171,10 @@ class SameThingIdTestCase(unittest.TestCase):
     def test_shares_belong_to_one_of_them(self) -> None:
         self._lamps()
         everyone = {"shares": [{"user_id": None, "level": "view"}]}
-        self._call("PUT", f"/api/things/{LAMP}/shares", self.alpha, everyone)
+        self._call("PUT", f"/api/thing-shares/{LAMP}", self.alpha, everyone)
 
         self.assertEqual(
-            self._call("GET", f"/api/things/{LAMP}/shares", self.beta),
+            self._call("GET", f"/api/thing-shares/{LAMP}", self.beta),
             {"thing_id": LAMP, "shares": []},
         )
         self.assertEqual(self._title(self._key("alpha", ["things:read"])), "Alpha's lamp")
@@ -541,9 +541,67 @@ class SameThingIdTestCase(unittest.TestCase):
             ],
         )
 
+    def test_record_jobs_cannot_replace_or_clean_up_another_definition(self) -> None:
+        self._virtual_things()
+        store = VirtualRecordStore()
+        job = CreateJobRequest(
+            name="Levels",
+            action={"kind": "prompt", "prompt": "Report the level"},
+            trigger={"kind": "time", "schedule": {"kind": "interval", "interval_seconds": 60}},
+        )
+        with tenant_scope("alpha"):
+            first, second = [
+                asyncio.run(JobStore().create_job(job, next_run_at=None, subscription_id=None))
+                for _ in range(2)
+            ]
+            records = "virtual:records:claimed"
+
+            def claim(thing_id, owner):
+                store.create_or_update_thing(
+                    thing_id=thing_id,
+                    source_job_id=owner,
+                    schema_version=1,
+                    record_schema={"type": "object", "properties": {"level": {"type": "number"}}},
+                    title=owner,
+                    description="",
+                )
+
+            async def compete():
+                return await asyncio.gather(
+                    asyncio.to_thread(claim, records, first.id),
+                    asyncio.to_thread(claim, records, second.id),
+                    return_exceptions=True,
+                )
+
+            outcomes = asyncio.run(compete())
+            self.assertEqual(outcomes.count(None), 1, outcomes)
+            if outcomes[0] is not None:
+                first, second = second, first
+            self.assertIsInstance(
+                next(value for value in outcomes if value is not None), ValueError
+            )
+            # The winner may update its own schema.
+            claim(records, first.id)
+            for target in (records, VIRTUAL):
+                original = VirtualThingStore().get_definition(target)
+                with self.assertRaisesRegex(ValueError, "already in use"):
+                    claim(target, second.id)
+                store.delete_thing(target, source_job_id=second.id)
+                self.assertEqual(VirtualThingStore().get_definition(target), original)
+            self.assertTrue(store.thing_exists(records, source_job_id=first.id))
+            self.assertFalse(store.thing_exists(VIRTUAL))
+            with self.assertRaises(ValueError):
+                store.submit_record(
+                    thing_id=records,
+                    source_job_id=second.id,
+                    source_run_id="wrong",
+                    data={"level": 1},
+                )
+
     def test_records_of_the_same_thing_and_run_stay_apart(self) -> None:
         records = "virtual:records:shared"
         store = VirtualRecordStore()
+        owners = {}
         job = CreateJobRequest(
             name="Levels",
             action={"kind": "prompt", "prompt": "Report the level"},
@@ -554,6 +612,7 @@ class SameThingIdTestCase(unittest.TestCase):
                 created = asyncio.run(
                     JobStore().create_job(job, next_run_at=None, subscription_id=None)
                 )
+                owners[tenant_id] = created.id
                 store.create_or_update_thing(
                     thing_id=records,
                     source_job_id=created.id,
@@ -573,6 +632,6 @@ class SameThingIdTestCase(unittest.TestCase):
                 found = store.query_records(records, {})
                 self.assertEqual([record["data"] for record in found], [{"level": value}])
         with tenant_scope("alpha"):
-            store.delete_thing(records)
+            store.delete_thing(records, source_job_id=owners["alpha"])
         with tenant_scope("beta"):
             self.assertEqual(len(store.query_records(records, {})), 1)

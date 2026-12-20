@@ -304,7 +304,7 @@ def verify_tenant_isolation(engine: Engine) -> None:
                     "SELECT c.relname FROM pg_class AS c "
                     "WHERE c.relname = ANY(:tables) AND c.relkind = 'r' "
                     "AND c.relnamespace = to_regnamespace(current_schema()) "
-                    "AND c.relrowsecurity"
+                    "AND c.relrowsecurity AND row_security_active(c.oid)"
                 ),
                 {"tables": list(TENANT_TABLES)},
             ).scalars()
@@ -313,7 +313,7 @@ def verify_tenant_isolation(engine: Engine) -> None:
     unprotected = sorted(set(TENANT_TABLES) - protected)
     if unprotected:
         raise TenantIsolationError(
-            "Row-level security is not enabled on: "
+            "Row-level security is not active for the runtime role on: "
             + ", ".join(unprotected)
             + ". Run the database migrations."
         )

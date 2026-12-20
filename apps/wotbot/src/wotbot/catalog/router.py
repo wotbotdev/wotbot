@@ -145,8 +145,7 @@ def list_owned_things(
     )
 
 
-# Declared before /things/{thing_id:path}, which would otherwise match.
-@router.get("/things/{thing_id:path}/shares")
+@router.get("/thing-shares/{thing_id:path}")
 def get_thing_shares(
     thing_id: ThingInPath,
     session: SessionDep,
@@ -158,7 +157,7 @@ def get_thing_shares(
     return {"thing_id": thing_id, "shares": [_share_view(s) for s in shares]}
 
 
-@router.put("/things/{thing_id:path}/shares")
+@router.put("/thing-shares/{thing_id:path}")
 def put_thing_shares(
     thing_id: ThingInPath,
     body: SharesBody,
@@ -168,7 +167,6 @@ def put_thing_shares(
     """Replace the Thing's shares: a user, or everyone (no user), to view or use it."""
     from wotbot.users.models import UserAccount
 
-    _require_thing(session, thing_id)
     grantees = [share.user_id for share in body.shares]
     if len(set(grantees)) != len(grantees):
         raise HTTPException(status_code=422, detail="Each user, and everyone, may appear once")
@@ -179,12 +177,15 @@ def put_thing_shares(
             status_code=422,
             detail="Unknown users in this tenant: " + ", ".join(sorted(named - known)),
         )
-    shares = replace_shares(
-        session,
-        thing_id,
-        [Share(user_id=share.user_id, level=share.level) for share in body.shares],
-        created_by=user.account_id or user.user_id,
-    )
+    try:
+        shares = replace_shares(
+            session,
+            thing_id,
+            [Share(user_id=share.user_id, level=share.level) for share in body.shares],
+            created_by=user.account_id or user.user_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Thing '{thing_id}' was not found") from exc
     session.commit()
     return {"thing_id": thing_id, "shares": [_share_view(s) for s in shares]}
 

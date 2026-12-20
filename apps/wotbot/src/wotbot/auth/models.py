@@ -17,3 +17,4 @@ class User:
     # created. Such keys never exceed the account's current role.
     account_id: str | None = None
     role: str | None = None
+    thing_manager: bool = False

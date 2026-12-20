@@ -133,19 +133,20 @@ class JobResourceManager:
                 job.id,
             )
             return 0
-        exists = await asyncio.to_thread(
-            self._record_store.thing_exists,
-            job.output.virtual_thing_id,
-        )
-        if exists:
-            await mark_resource_health(
-                self._repo,
-                job.id,
-                RESOURCE_VIRTUAL_RECORD_THING,
-                "healthy",
-            )
-            return 0
         try:
+            exists = await asyncio.to_thread(
+                self._record_store.thing_exists,
+                job.output.virtual_thing_id,
+                source_job_id=job.id,
+            )
+            if exists:
+                await mark_resource_health(
+                    self._repo,
+                    job.id,
+                    RESOURCE_VIRTUAL_RECORD_THING,
+                    "healthy",
+                )
+                return 0
             await self._create_or_update_record_thing(job, _request=None)
             return 1
         except Exception as exc:
@@ -268,11 +269,12 @@ class JobResourceManager:
             if isinstance(updated.output, StructuredRecordOutput)
             else None
         )
-        if previous_thing_id and previous_thing_id != updated_thing_id:
-            await asyncio.to_thread(self._record_store.delete_thing, previous_thing_id)
-
         if isinstance(updated.output, StructuredRecordOutput):
             await self._create_or_update_record_thing(updated, _request=None)
+        if previous_thing_id and previous_thing_id != updated_thing_id:
+            await asyncio.to_thread(
+                self._record_store.delete_thing, previous_thing_id, source_job_id=previous.id
+            )
 
         if isinstance(updated.trigger, TimeTrigger):
             try:
@@ -301,7 +303,7 @@ class JobResourceManager:
 
         return updated
 
-    async def _update_event_job_resources(self, _previous: Job, updated: Job) -> Job:
+    async def _update_event_job_resources(self, previous: Job, updated: Job) -> Job:
         if not updated.enabled:
             if updated.subscription_id:
                 try:
@@ -333,8 +335,11 @@ class JobResourceManager:
             )
             return updated
 
-        needs_subscription = updated.enabled and not updated.subscription_id
-        if not needs_subscription:
+        if updated.subscription_id:
+            if updated.subscription_id != previous.subscription_id or not previous.enabled:
+                await mark_resource_health(
+                    self._repo, updated.id, RESOURCE_EVENT_SUBSCRIPTION, "healthy"
+                )
             return updated
 
         try:
@@ -372,6 +377,7 @@ class JobResourceManager:
             await asyncio.to_thread(
                 self._record_store.delete_thing,
                 job.output.virtual_thing_id,
+                source_job_id=job.id,
             )
 
     async def cleanup_prepared_create(self, prepared: PreparedJobResources) -> None:

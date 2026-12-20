@@ -25,11 +25,12 @@ function unwrapValue(payload: unknown): unknown {
   return payload;
 }
 
-/** Fetches active virtual Thing definitions from wotbot. */
+/** Fetches active and disabled virtual Thing definitions from wotbot. */
 export async function fetchDefinitions(): Promise<VirtualThingDefinition[]> {
   const response = await axios.get(
     apiUrl("/api/virtual-things/servient/definitions"),
     {
+      params: { include_disabled: true },
       headers: headers(),
       timeout: config.requestTimeoutMs,
     },
@@ -50,6 +51,7 @@ export async function fetchDefinition(
         `/api/virtual-things/servient/definitions/${encodeURIComponent(thingId)}`,
       ),
       {
+        params: { include_disabled: true },
         headers: headers(),
         timeout: config.requestTimeoutMs,
       },

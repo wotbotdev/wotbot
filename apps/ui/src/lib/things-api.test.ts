@@ -303,7 +303,7 @@ test('saveThingShares replaces the shares of the encoded Thing', async () => {
     globalThis.fetch = originalFetch;
   }
   assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /\/things\/urn%3Athing%3Alamp\/shares$/);
+  assert.match(calls[0].url, /\/thing-shares\/urn%3Athing%3Alamp$/);
   assert.equal(calls[0].init?.method, 'PUT');
   assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
     shares: [{ user_id: null, level: 'view' }],

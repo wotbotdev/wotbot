@@ -941,7 +941,11 @@ class TenantAccessTestCase(unittest.TestCase):
                 return {"subscription": {"subscriptionId": subscription_id}}
             if path == "/runtime/subscription-status":
                 namespace = namespaces.get(payload["subscription_id"])
-                return {"exists": namespace is not None, "namespace": namespace}
+                return {
+                    "exists": namespace is not None,
+                    "namespace": namespace,
+                    "thingId": "urn:test:alpha-lamp",
+                }
             if path == "/runtime/remove-subscription":
                 removed.append(payload["subscription_id"])
                 return {"removed": True}
@@ -950,7 +954,7 @@ class TenantAccessTestCase(unittest.TestCase):
         streamed: list[set[str]] = []
 
         async def stream(_request, *, subscription_ids, **_kwargs):
-            streamed.append(subscription_ids)
+            streamed.append(set(subscription_ids))
             yield ": ok\n\n"
 
         def subscribe(headers):
@@ -1026,6 +1030,11 @@ class TenantAccessTestCase(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             return [thread["id"] for thread in response.json()]
 
+        for reserved in ("job:abc:run:xyz", "job-analysis:abc"):
+            denied = client.post(
+                "/threads", headers={"X-WoTBot-Tenant": "alpha"}, json={"id": reserved}
+            )
+            self.assertEqual(denied.status_code, 404)
         created = client.post("/threads", headers={"X-WoTBot-Tenant": "alpha"}, json={})
         self.assertEqual(created.status_code, 200, created.text)
         thread_id = created.json()["id"]

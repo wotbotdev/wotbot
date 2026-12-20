@@ -34,6 +34,8 @@ class Actor:
     # An internal service. It works for everyone in a tenant, so it sees every
     # Thing there, whatever its scopes let it do with them.
     service: bool = False
+    # Visibility inherited by sandboxed code independently of operation scopes.
+    thing_manager: bool = False
 
     def can(self, *scopes: str) -> bool:
         return all(scope in self.scopes for scope in scopes)
@@ -56,6 +58,7 @@ def actor_for(principal: User) -> Actor:
         user_id=principal.account_id,
         api_key_id=principal.api_key_id,
         service=principal.auth_type == "service",
+        thing_manager=principal.thing_manager,
     )
 
 

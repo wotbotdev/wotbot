@@ -8,7 +8,7 @@ from uuid import uuid4
 from sqlalchemy import delete, select
 
 from wotbot.agent_api.models import AgentSubscriptionRecord
-from wotbot.auth.actor import actor_scope, OPERATOR
+from wotbot.auth.actor import OPERATOR, actor_for, actor_scope
 from wotbot.auth.providers import get_agent_principal
 from wotbot.clients.runtime_stream import (
     next_subscription_event,
@@ -20,6 +20,8 @@ from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.agent_runs import RunRegistry
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
+from wotbot.tenants.context import current_tenant_id
+from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 
 
 class RawSubscriptions:
@@ -113,6 +115,20 @@ class RawSubscriptions:
             identifier = await asyncio.to_thread(self._remember, owner, context_id, runtime_id)
             return {**_replace_id(result, runtime_id, identifier), "cursor": cursor}
 
+    def _authorize_read(self, owner: str, thing_id: str) -> None:
+        user = get_agent_principal(owner, session_factory=self.sessions)
+        if (
+            not user
+            or user.tenant_id != current_tenant_id()
+            or "things:read" not in (user.scopes or ())
+        ):
+            raise ValueError("The invoking API key is no longer authorized")
+        with actor_scope(actor_for(user)):
+            try:
+                require_visible_thing(thing_id)
+            except ThingNotVisibleError:
+                raise ValueError("Subscription not found or expired") from None
+
     async def poll(self, owner, context_id, identifier, *, cursor=None, timeout_ms=25000):
         async with self.locks.thread_lock(context_id):
             runtime_id = await asyncio.to_thread(
@@ -122,6 +138,10 @@ class RawSubscriptions:
             if not status.get("exists"):
                 await asyncio.to_thread(self._forget, identifier)
                 raise ValueError("Runtime subscription was lost; create a new subscription")
+            thing_id = status.get("thingId")
+            if not isinstance(thing_id, str) or not thing_id:
+                raise ValueError("Subscription target unavailable")
+            await asyncio.to_thread(self._authorize_read, owner, thing_id)
         cursor = requested_cursor({"cursor": cursor})
         if cursor is None:
             cursor = await runtime_stream_tail(
@@ -136,11 +156,9 @@ class RawSubscriptions:
         )
         # A cancellation or revocation during a long poll must not release more data.
         await asyncio.to_thread(self._owned, owner, context_id, identifier)
-        if (
-            await asyncio.to_thread(get_agent_principal, owner, session_factory=self.sessions)
-            is None
-        ):
-            raise ValueError("The invoking API key is no longer authorized")
+        if result.get("event") and result["event"].get("thingId") != thing_id:
+            raise ValueError("Subscription target changed")
+        await asyncio.to_thread(self._authorize_read, owner, thing_id)
         return {**_replace_id(result, runtime_id, identifier), "nextCursor": cursor}
 
     async def sweep(self):

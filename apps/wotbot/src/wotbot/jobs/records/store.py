@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from wotbot.catalog.models import ThingConflictError
 from wotbot.core.database import get_session_factory
 from wotbot.jobs.records.db import VirtualRecord, VirtualRecordThing
 from wotbot.jobs.records.schema import (
@@ -32,9 +33,14 @@ class VirtualRecordStore:
         self._session_factory = session_factory or get_session_factory()
         self._virtual_thing_store = virtual_thing_store or VirtualThingStore()
 
-    def thing_exists(self, thing_id: str) -> bool:
+    def thing_exists(self, thing_id: str, *, source_job_id: str | None = None) -> bool:
         with self._session_factory() as session:
-            return session.get(VirtualRecordThing, tenant_key(thing_id)) is not None
+            if source_job_id is None:
+                return session.get(VirtualRecordThing, tenant_key(thing_id)) is not None
+            definition, record = self._virtual_thing_store.record_target(
+                session, thing_id, source_job_id
+            )
+            return definition is not None and record is not None
 
     def create_or_update_thing(
         self,
@@ -49,6 +55,19 @@ class VirtualRecordStore:
         schema = validate_record_schema(record_schema)
         now = utc_now()
         with self._session_factory() as session:
+            # Claim the unique definition first, before committing any schema changes.
+            try:
+                definition = self._virtual_thing_store.register_record_thing(
+                    session,
+                    thing_id=thing_id,
+                    title=title,
+                    description=description,
+                    source_job_id=source_job_id,
+                    schema_version=schema_version,
+                    record_schema=schema,
+                )
+            except ThingConflictError as exc:
+                raise ValueError("Thing ID is already in use") from exc
             row = session.get(VirtualRecordThing, tenant_key(thing_id))
             if row is None:
                 row = VirtualRecordThing(
@@ -63,7 +82,6 @@ class VirtualRecordStore:
                 )
                 session.add(row)
             else:
-                row.source_job_id = source_job_id
                 row.schema_version = schema_version
                 row.record_schema = schema
                 row.title = title
@@ -71,26 +89,11 @@ class VirtualRecordStore:
                 row.updated_at = now
 
             session.commit()
-        definition = self._virtual_thing_store.register_record_thing(
-            thing_id=thing_id,
-            title=title,
-            description=description,
-            source_job_id=source_job_id,
-            schema_version=schema_version,
-            record_schema=schema,
-        )
         return {"thing_id": thing_id, "td": definition.td, "version": definition.version}
 
-    def delete_thing(self, thing_id: str) -> None:
-        with self._session_factory() as session:
-            row = session.get(VirtualRecordThing, tenant_key(thing_id))
-            if row is not None:
-                session.delete(row)
-            session.commit()
-        try:
-            self._virtual_thing_store.delete_thing(thing_id)
-        except KeyError:
-            pass
+    def delete_thing(self, thing_id: str, *, source_job_id: str) -> None:
+        with self._session_factory.begin() as session:
+            self._virtual_thing_store.delete_record_thing(session, thing_id, source_job_id)
 
     def submit_record(
         self,
@@ -108,6 +111,8 @@ class VirtualRecordStore:
             thing = session.get(VirtualRecordThing, tenant_key(thing_id))
             if thing is None:
                 raise KeyError(thing_id)
+            if thing.source_job_id != source_job_id:
+                raise ValueError("Record Thing belongs to another job")
             validate_record_data(thing.record_schema, data)
             existing = session.scalars(
                 select(VirtualRecord).where(

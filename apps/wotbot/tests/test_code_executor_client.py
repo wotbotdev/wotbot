@@ -320,3 +320,55 @@ def test_reading_an_artifact_outside_a_tenant_names_an_owner_that_has_none():
     headers = contextvars.copy_context().run(read_headers)
     # Never left out: without it the executor would serve anyone's.
     assert headers["X-Artifact-Owner"] == ""
+
+
+@pytest.mark.parametrize("route", ["agent", "a2a"])
+@pytest.mark.parametrize("grant", [False, True])
+def test_agent_download_binds_the_authenticated_tenant(route, grant, monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from wotbot.agent_api.http import install_downloads
+    from wotbot.auth.models import User
+    from wotbot.tenants.context import current_tenant_id
+
+    app = FastAPI()
+    install_downloads(app, settings())
+    user = User(user_id="user", tenant_id="alpha", api_key_id="key", scopes=["agent:invoke"])
+    monkeypatch.setattr("wotbot.agent_api.http.get_api_key_user", lambda *a, **kw: user)
+    monkeypatch.setattr(
+        "wotbot.agent_api.downloads.ArtifactDownloadLinks.authorize", AsyncMock(return_value=user)
+    )
+    record = SimpleNamespace(
+        name="file",
+        media_type="text/plain",
+        panel_version_id=None,
+        expires_at=None,
+        artifact_metadata={},
+        legacy_content=None,
+        executor_artifact_id="file",
+    )
+    monkeypatch.setattr(
+        "wotbot.agent_api.artifacts.ArtifactStore.get", AsyncMock(return_value=record)
+    )
+
+    @asynccontextmanager
+    async def stream(client, identifier):
+        assert client._read_headers()["X-Artifact-Owner"] == "alpha"
+
+        async def data():
+            yield current_tenant_id().encode()
+
+        yield SimpleNamespace(status_code=200, headers={}, aiter_bytes=data)
+
+    monkeypatch.setattr(CodeExecutorClient, "stream_artifact", stream)
+    url = f"/{route}/artifacts/file"
+    if grant:
+        response = TestClient(app).get(url + "?downloadToken=grant")
+    else:
+        response = TestClient(app).get(url, headers={"Authorization": "Bearer key"})
+    assert response.text == "alpha"

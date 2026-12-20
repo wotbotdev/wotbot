@@ -174,7 +174,7 @@ export async function deleteThing(id: string): Promise<void> {
 
 export async function fetchThingShares(id: string): Promise<ThingShare[]> {
   const json = await httpJson<{ shares: ThingShare[] }>(
-    `/things/${encodeURIComponent(id)}/shares`,
+    `/thing-shares/${encodeURIComponent(id)}`,
   );
   return json.shares;
 }
@@ -185,7 +185,7 @@ export async function saveThingShares(
   shares: Pick<ThingShare, 'user_id' | 'level'>[],
 ): Promise<ThingShare[]> {
   const json = await httpJson<{ shares: ThingShare[] }>(
-    `/things/${encodeURIComponent(id)}/shares`,
+    `/thing-shares/${encodeURIComponent(id)}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

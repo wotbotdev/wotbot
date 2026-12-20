@@ -97,7 +97,9 @@ class Share:
 
 def manages_things(actor: object) -> bool:
     scopes = getattr(actor, "scopes", ())
-    return any(scope in scopes for scope in THING_MANAGER_SCOPES)
+    return getattr(actor, "thing_manager", False) or any(
+        scope in scopes for scope in THING_MANAGER_SCOPES
+    )
 
 
 class ThingNotUsableError(PermissionError):
@@ -206,6 +208,12 @@ def replace_shares(
     session: Session, thing_id: str, shares: Iterable[Share], *, created_by: str | None
 ) -> list[ThingShare]:
     """Make ``shares`` the Thing's complete list of shares (caller commits)."""
+    from wotbot.catalog.models import Thing
+
+    # Even an empty share list needs a stable row to serialize replacements.
+    parent = session.scalar(select(Thing.id).where(Thing.id == thing_id).with_for_update())
+    if parent is None:
+        raise KeyError(thing_id)
     session.execute(delete(ThingShare).where(ThingShare.thing_id == thing_id))
     session.flush()
     session.add_all(

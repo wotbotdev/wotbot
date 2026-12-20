@@ -79,8 +79,9 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0013_things_per_tenant"]
-    assert script.get_revision("head").down_revision == "0012_multi_tenancy"
+    assert script.get_heads() == ["0014_run_token_visibility"]
+    assert script.get_revision("head").down_revision == "0013_things_per_tenant"
+    assert script.get_revision("0013_things_per_tenant").down_revision == "0012_multi_tenancy"
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
 

@@ -17,7 +17,14 @@ from wotbot.jobs.records import VirtualRecordStore
 from wotbot.jobs.resources import JobResourceManager
 from wotbot.jobs.results import JobRunEventStream
 from wotbot.jobs.schedule import JobScheduleManager, build_schedule_source
-from wotbot.jobs.schemas import CreateJobRequest, Job, JobRun, JobRunEvent, UpdateJobRequest
+from wotbot.jobs.schemas import (
+    CreateJobRequest,
+    EventTrigger,
+    Job,
+    JobRun,
+    JobRunEvent,
+    UpdateJobRequest,
+)
 from wotbot.jobs.stores import JobNotWaitingForInput, JobStore, utc_now
 from wotbot.jobs.taskiq_app import broker, run_job_task
 
@@ -153,36 +160,44 @@ class JobService:
         current_policy().require(*job_features(request.definition or previous))
         if request.enabled and previous.requires_reassignment:
             raise ValueError("Reassign this job before enabling it")
-        updated = previous
-
-        metadata_fields: dict[str, Any] = {}
-        if request.name is not None:
-            metadata_fields["name"] = request.name
-        if request.enabled is not None:
-            metadata_fields["enabled"] = request.enabled
-        if metadata_fields:
-            updated = await self._repo.update_job_metadata(job_id, **metadata_fields)
-
-        if request.definition is not None:
-            definition = request.definition.normalized(
-                name=updated.name,
+        metadata = request.model_dump(include={"name", "enabled"}, exclude_none=True)
+        enabled = metadata.get("enabled", previous.enabled)
+        definition = request.definition
+        if definition is not None:
+            definition = definition.normalized(
+                name=metadata.get("name", previous.name),
                 default_cron_timezone=self._settings.jobs_default_timezone,
             )
+
+        # A failed subscription must leave the entire edit uncommitted.
+        if definition is not None or (
+            isinstance(previous.trigger, EventTrigger)
+            and enabled
+            and (not previous.enabled or not previous.subscription_id)
+        ):
             prepared = await self._resources.prepare_definition(
-                previous,
-                definition,
-                enabled=updated.enabled,
+                previous, definition or previous, enabled=enabled
             )
             try:
-                updated = await self._repo.replace_job_definition(
-                    job_id,
-                    definition,
-                    next_run_at=prepared.next_run_at,
-                    subscription_id=prepared.subscription_id,
-                )
+                if definition is not None:
+                    updated = await self._repo.replace_job_definition(
+                        job_id,
+                        definition,
+                        next_run_at=prepared.next_run_at,
+                        subscription_id=prepared.subscription_id,
+                        **metadata,
+                    )
+                else:
+                    updated = await self._repo.update_job_metadata(
+                        job_id, subscription_id=prepared.subscription_id, **metadata
+                    )
             except Exception:
                 await self._resources.cleanup_prepared_create(prepared)
                 raise
+        elif metadata:
+            updated = await self._repo.update_job_metadata(job_id, **metadata)
+        else:
+            return previous
 
         if updated == previous:
             return previous

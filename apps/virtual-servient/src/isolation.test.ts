@@ -104,7 +104,10 @@ beforeEach(() => {
     catalog.set(document.id, document);
     return { data: {} };
   });
-  mock.method(axios, "delete", async () => ({ data: {} }));
+  mock.method(axios, "delete", async (url: string) => {
+    catalog.delete(decodeURIComponent(url.split("/").at(-1) || ""));
+    return { data: {} };
+  });
 });
 
 afterEach(async () => {
@@ -268,6 +271,70 @@ async function silentDevice(): Promise<() => Promise<void>> {
     server.close();
   };
 }
+
+test("shutdown and temporary disablement keep the catalog until deletion", async () => {
+  const definition = define(ALPHA);
+  await reconcileAll();
+  await stopAll();
+  assert.ok(catalog.has(ALPHA));
+  await reconcileAll();
+  await reconcileDefinition({ ...definition, status: "disabled" });
+  assert.equal(activeCount(), 0);
+  assert.ok(catalog.has(ALPHA));
+  await reconcileDefinition(null, ALPHA);
+  assert.ok(!catalog.has(ALPHA));
+});
+
+test("a timeout rolls back setup and the same version can start again", async () => {
+  const answerLate = await silentDevice();
+  const definition = define(ALPHA_SILENT, {
+    kind: "source_event",
+    thing_id: SILENT_DEVICE,
+    event_name: "pressed",
+  });
+  try {
+    await reconcileAll();
+    assert.equal(activeCount(), 0);
+    assert.ok(!catalog.has(ALPHA_SILENT));
+  } finally {
+    await answerLate();
+  }
+  const wot = await getWot();
+  mock.method(wot, "consume", async () => ({
+    subscribeEvent: async () => ({ stop: async () => undefined }),
+  }));
+  await Promise.all([
+    reconcileDefinition(definition),
+    reconcileDefinition(definition),
+  ]);
+  assert.equal(activeCount(), 1);
+  assert.ok(catalog.has(ALPHA_SILENT));
+});
+
+test("a failed catalog update stops earlier subscriptions and preserves the old TD", async () => {
+  const definition = define(ALPHA);
+  await reconcileDefinition(definition);
+  const old = catalog.get(ALPHA);
+  const replacement = define(ALPHA, {
+    kind: "source_event",
+    thing_id: SILENT_DEVICE,
+    event_name: "pressed",
+  });
+  replacement.version++;
+  devices.set(SILENT_DEVICE, {});
+  const wot = await getWot();
+  const stop = mock.fn(async () => undefined);
+  mock.method(wot, "consume", async () => ({
+    subscribeEvent: async () => ({ stop }),
+  }));
+  mock.method(axios, "put", async () => {
+    throw new Error("temporary outage");
+  });
+  await assert.rejects(reconcileDefinition(replacement), /temporary outage/);
+  assert.equal(activeCount(), 0);
+  assert.equal(stop.mock.callCount(), 1);
+  assert.equal(catalog.get(ALPHA), old);
+});
 
 function defineThingsThatCannotStart(): void {
   define(ALPHA, {

@@ -63,6 +63,7 @@ test('raw namespaces isolate reuse and cancellation from other contexts and exis
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
   assert.equal(subscriptionStatus(first.subscription.subscriptionId).status, 'active');
+  assert.equal(subscriptionStatus(first.subscription.subscriptionId).thingId, target.thingId);
   assert.equal(subscriptionStatus(first.subscription.subscriptionId).namespace, 'mcp-raw:first');
   assert.equal(subscriptionStatus(existing.subscription.subscriptionId).namespace, '');
   await removeSubscription({ subscriptionId: first.subscription.subscriptionId });

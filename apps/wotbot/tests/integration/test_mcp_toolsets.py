@@ -417,7 +417,17 @@ async def test_raw_subscription_ownership_binary_expiry_and_revocation(environme
     client.observe_property.return_value = {
         "subscription": {"subscriptionId": "runtime-one", "streamName": "private"}
     }
-    client.subscription_status.return_value = {"exists": True}
+    client.subscription_status.return_value = {"exists": True, "thingId": "camera"}
+    from wotbot.tenants.visibility import ThingNotVisibleError
+
+    visible = True
+
+    def check_visible(thing_id):
+        assert thing_id == "camera"
+        if not visible:
+            raise ThingNotVisibleError()
+
+    monkeypatch.setattr("wotbot.agent_api.subscriptions.require_visible_thing", check_visible)
     client.remove_subscription.return_value = {"ok": True}
     service = RawSubscriptions(Settings(), client=client)
     context_id = str(uuid4())
@@ -452,11 +462,25 @@ async def test_raw_subscription_ownership_binary_expiry_and_revocation(environme
     monkeypatch.setattr(
         "wotbot.agent_api.subscriptions.next_subscription_event",
         AsyncMock(
-            return_value=({"event": {"subscriptionId": "runtime-one", "value": binary}}, "1-0")
+            return_value=(
+                {"event": {"subscriptionId": "runtime-one", "thingId": "camera", "value": binary}},
+                "1-0",
+            )
         ),
     )
     event = await service.poll(owner, context_id, identifier, cursor="0-0")
     assert event["event"]["subscriptionId"] == identifier and event["event"]["value"] == binary
+
+    async def revoke_during_poll(**kwargs):
+        nonlocal visible
+        visible = False
+        return {"event": {"thingId": "camera", "value": binary}}, "2-0"
+
+    monkeypatch.setattr(
+        "wotbot.agent_api.subscriptions.next_subscription_event", revoke_during_poll
+    )
+    with pytest.raises(ValueError, match="Subscription not found"):
+        await service.poll(owner, context_id, identifier, cursor="1-0")
     with get_session_factory()() as session:
         session.get(AgentSubscriptionRecord, identifier).expires_at = utc_now() - timedelta(
             seconds=1
