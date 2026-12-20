@@ -165,8 +165,9 @@ class TenantCatalogTestCase(unittest.TestCase):
         self._add_thing("alpha", "urn:test:shared")
 
         with tenant_scope("beta"), self.sessions() as session:
-            with self.assertRaises(ThingConflictError):
+            with self.assertRaises(ThingConflictError) as refused:
                 put_thing(session, "urn:test:shared", _td("urn:test:shared", title="Hijacked"))
+            self.assertNotIn("tenant", str(refused.exception))
             session.rollback()
 
         with tenant_scope("alpha"), self.sessions() as session:

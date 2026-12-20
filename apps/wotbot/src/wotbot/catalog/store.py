@@ -202,7 +202,7 @@ def put_thing(session: Session, thing_id: str, document: ThingDocument) -> tuple
         execution_options={"populate_existing": True},
     ).one_or_none()
     if row is None:
-        raise ThingConflictError(f"Thing '{thing_id}' already exists in another tenant")
+        raise ThingConflictError(f"Thing ID '{thing_id}' is already in use")
     thing = row[0]
     return to_record(thing), bool(row.inserted)
 
