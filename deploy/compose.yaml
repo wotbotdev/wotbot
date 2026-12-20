@@ -261,7 +261,8 @@ services:
     networks:
       - sandbox
     environment:
-      INTERNAL_API_KEY: "${INTERNAL_API_KEY:-}"
+      # From the shell or Compose's own .env, not from an env_file as elsewhere.
+      INTERNAL_API_KEY: "${INTERNAL_API_KEY:?Set it in .env and start Compose with --env-file .env}"
       ISOLATE_SESSIONS: "true"
       IDLE_TIMEOUT_SECONDS: "1800"
       MAX_SESSIONS: "50"
