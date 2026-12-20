@@ -175,7 +175,8 @@ connection failures and server outages stop retries as unavailable.
 
 Migration `0010_panel_validation_reports` adds evidence storage;
 `0011_panel_narrow_screenshot` adds the second PNG. Reports expire
-after 30 days, become inaccessible on expiry and are pruned on subsequent saves.
+after 30 days, become inaccessible on expiry and are pruned when any tenant saves
+a later report.
 Deleting their source chat also deletes them. A report is limited to 128 KiB and
 each PNG to 4 MiB. Saving evidence must succeed before delivery. Read endpoints
 `/api/panel-validation/{id}` and `/api/panel-validation/{id}/screenshot` use the

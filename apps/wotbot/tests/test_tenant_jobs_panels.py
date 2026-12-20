@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import unittest
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -21,9 +23,12 @@ from wotbot.core.database import (
     init_db,
 )
 from wotbot.core.settings import Settings
+from wotbot.core.time import utc_now
 from wotbot.jobs.executor import JobExecutor
 from wotbot.jobs.schemas import CreateJobRequest
 from wotbot.jobs.stores import JobStore
+from wotbot.panels.data import resolve_data
+from wotbot.panels.reports import save_report
 from wotbot.panels.router import router as panels_router
 from wotbot.tenants import tenant_scope
 from wotbot.tenants.store import create_tenant
@@ -259,6 +264,42 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.client.get(path, headers=mia).status_code, 200)
                 self.assertEqual(self.client.get(path, headers=max_).status_code, 404)
         self.assertEqual(self.client.get(f"/api/panels/{admins}", headers=mia).status_code, 404)
+
+    async def test_expired_panel_evidence_goes_whichever_tenant_saves_next(self) -> None:
+        client = AsyncMock()
+        client.artifact_metadata.return_value = {
+            "filename": "areas.json",
+            "mime_type": "application/json",
+            "size_bytes": 2,
+            "sha256": hashlib.sha256(b"[]").hexdigest(),
+            "expires_at": (utc_now() + timedelta(hours=1)).isoformat(),
+        }
+        client.read_artifact.return_value = b"[]"
+
+        async def save(tenant_id: str) -> None:
+            with tenant_scope(tenant_id):
+                await save_report(
+                    title="Map", document="", thread_id=None, report={}, screenshot_base64=None
+                )
+                await resolve_data({"areas": "file-areas.json"}, client)
+
+        def stored() -> dict[str, list[str]]:
+            with get_connection_pool().connection() as connection:
+                return {
+                    table: [
+                        row["tenant_id"]
+                        for row in connection.execute(f"SELECT tenant_id FROM {table}")
+                    ]
+                    for table in ("panel_validation_reports", "panel_data")
+                }
+
+        await save("alpha")
+        with get_connection_pool().connection() as connection:
+            for table in stored():
+                connection.execute(f"UPDATE {table} SET expires_at = now() - interval '1 day'")
+            connection.commit()
+        await save("beta")
+        self.assertEqual(stored(), {"panel_validation_reports": ["beta"], "panel_data": ["beta"]})
 
     async def test_virtual_things_stay_in_their_tenant(self) -> None:
         with tenant_scope("alpha"), self.sessions() as session:

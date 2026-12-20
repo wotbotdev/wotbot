@@ -19,6 +19,7 @@ from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
 from wotbot.panels.models import Panel, PanelData, PanelVersion
+from wotbot.tenants.context import all_tenants_scope
 
 MAX_ATTACHMENTS = 8
 MAX_DATA_BYTES = 8 * 1024 * 1024
@@ -218,7 +219,9 @@ async def resolve_data(
 
     def persist():
         with sessions() as session:
-            prune_data(session)
+            # Every tenant's, or those of tenants that attach nothing would stay.
+            with all_tenants_scope():
+                prune_data(session)
             session.add_all(new_rows)
             session.commit()
 
