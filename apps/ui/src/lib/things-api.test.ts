@@ -14,6 +14,7 @@ import {
   fetchThings,
   managesThing,
   operatesThing,
+  isForEveryone,
   saveThingShares,
 } from './things-api';
 
@@ -282,6 +283,25 @@ test('describeSharing says who besides admins sees a Thing', () => {
     describeSharing({ everyone: 'use', people: 3 }),
     'Everyone can use · 3 people',
   );
+  assert.equal(
+    describeSharing({ everyone: null, groups: 1, people: 0 }),
+    'Shared with 1 group',
+  );
+  assert.equal(
+    describeSharing({ everyone: null, groups: 2, people: 1 }),
+    'Shared with 2 groups and 1 person',
+  );
+  assert.equal(
+    describeSharing({ everyone: 'view', groups: 2, people: 1 }),
+    'Everyone can view · 2 groups · 1 person',
+  );
+});
+
+test('a share with a group is not one for everyone', () => {
+  assert.equal(isForEveryone({ user_id: null, group_id: null }), true);
+  assert.equal(isForEveryone({ user_id: null }), true);
+  assert.equal(isForEveryone({ user_id: null, group_id: 'g-1' }), false);
+  assert.equal(isForEveryone({ user_id: 'u-1', group_id: null }), false);
 });
 
 test('saveThingShares replaces the shares of the encoded Thing', async () => {

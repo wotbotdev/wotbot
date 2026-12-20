@@ -79,8 +79,8 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0013_things_per_tenant"]
-    assert script.get_revision("head").down_revision == "0012_multi_tenancy"
+    assert script.get_heads() == ["0014_groups"]
+    assert script.get_revision("head").down_revision == "0013_things_per_tenant"
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
 
@@ -814,16 +814,13 @@ def test_things_per_tenant_keeps_existing_data_both_ways(two_tenants) -> None:
         before = _rows(two_tenants)
         with pytest.raises(UniqueViolation):
             _register(two_tenants, "beta", "urn:test:lamp")
-    finally:
-        command.upgrade(config, "head")
-    command.check(config)
-    assert _rows(two_tenants) == before
-
-    command.downgrade(config, "0012_multi_tenancy")
-    try:
+        command.upgrade(config, "0013_things_per_tenant")
+        assert _rows(two_tenants) == before
+        command.downgrade(config, "0012_multi_tenancy")
         assert _rows(two_tenants) == before
     finally:
         command.upgrade(config, "head")
+    command.check(config)
 
 
 def test_two_tenants_can_share_an_id_after_the_upgrade(two_tenants) -> None:
@@ -850,3 +847,40 @@ def test_downgrade_names_the_ids_that_tenants_share(two_tenants) -> None:
     # Refused as a whole: nothing was lost and the schema is still the new one.
     assert _rows(two_tenants) == before
     command.check(config)
+
+
+def test_groups_migration_keeps_existing_shares_both_ways(two_tenants) -> None:
+    config = _alembic_config()
+    command.downgrade(config, "0013_things_per_tenant")
+    try:
+        _register(two_tenants, "default", "urn:test:lamp")
+        _register(two_tenants, "beta", "urn:test:lamp")
+        before = _rows(two_tenants)
+        command.upgrade(config, "head")
+        command.check(config)
+        shares = two_tenants.execute(
+            "SELECT tenant_id, user_id, group_id, level FROM thing_shares ORDER BY tenant_id"
+        ).fetchall()
+        assert shares == [("beta", None, None, "view"), ("default", None, None, "view")]
+        command.downgrade(config, "0013_things_per_tenant")
+        assert _rows(two_tenants) == before
+    finally:
+        command.upgrade(config, "head")
+
+
+def test_downgrade_never_turns_a_group_share_into_one_for_everyone(two_tenants) -> None:
+    config = _alembic_config()
+    _register(two_tenants, "beta", "urn:test:lamp")
+    two_tenants.execute("INSERT INTO user_groups (tenant_id, id, name) VALUES ('beta', 'g', 'Lab')")
+    two_tenants.execute("UPDATE thing_shares SET group_id = 'g'")
+    before = _rows(two_tenants)
+
+    with pytest.raises(RuntimeError, match=r"to everyone.*Lab \(beta\)"):
+        command.downgrade(config, "0013_things_per_tenant")
+    assert _rows(two_tenants) == before
+    command.check(config)
+
+    two_tenants.execute("DELETE FROM user_groups")
+    assert two_tenants.execute("SELECT count(*) FROM thing_shares").fetchone() == (0,)
+    command.downgrade(config, "0013_things_per_tenant")
+    command.upgrade(config, "head")

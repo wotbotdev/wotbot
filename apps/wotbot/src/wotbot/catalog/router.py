@@ -27,8 +27,9 @@ router = APIRouter(prefix="/api", tags=["things"])
 
 
 class ShareBody(BaseModel):
-    # None shares the Thing with everyone in the tenant.
+    # A person or a group; neither shares the Thing with everyone in the tenant.
     user_id: str | None = None
+    group_id: str | None = None
     level: Literal["view", "use"]
 
 
@@ -39,6 +40,7 @@ class SharesBody(BaseModel):
 def _share_view(share: ThingShare) -> dict[str, Any]:
     return {
         "user_id": share.user_id,
+        "group_id": share.group_id,
         "level": share.level,
         "created_by": share.created_by,
         "created_at": share.created_at.isoformat() if share.created_at else None,
@@ -165,24 +167,32 @@ def put_thing_shares(
     session: SessionDep,
     user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
-    """Replace the Thing's shares: a user, or everyone (no user), to view or use it."""
+    """Replace the Thing's shares: a user, a group or everyone (neither), to view or use it."""
+    from wotbot.users.groups import UserGroup, unknown_ids
     from wotbot.users.models import UserAccount
 
     _require_thing(session, thing_id)
-    grantees = [share.user_id for share in body.shares]
+    grantees = [(share.user_id, share.group_id) for share in body.shares]
+    if any(user_id is not None and group_id is not None for user_id, group_id in grantees):
+        raise HTTPException(status_code=422, detail="A share is for a user or a group, not both")
     if len(set(grantees)) != len(grantees):
-        raise HTTPException(status_code=422, detail="Each user, and everyone, may appear once")
-    named = {grantee for grantee in grantees if grantee is not None}
-    known = set(session.scalars(select(UserAccount.id).where(UserAccount.id.in_(named))))
-    if named - known:
         raise HTTPException(
-            status_code=422,
-            detail="Unknown users in this tenant: " + ", ".join(sorted(named - known)),
+            status_code=422, detail="Each user, each group and everyone may appear once"
         )
+    for kind, model, named in (
+        ("users", UserAccount, {user_id for user_id, _ in grantees if user_id is not None}),
+        ("groups", UserGroup, {group_id for _, group_id in grantees if group_id is not None}),
+    ):
+        unknown = unknown_ids(session, model, named)
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unknown {kind} in this tenant: " + ", ".join(sorted(unknown)),
+            )
     shares = replace_shares(
         session,
         thing_id,
-        [Share(user_id=share.user_id, level=share.level) for share in body.shares],
+        [Share(share.user_id, share.level, share.group_id) for share in body.shares],
         created_by=user.account_id or user.user_id,
     )
     session.commit()

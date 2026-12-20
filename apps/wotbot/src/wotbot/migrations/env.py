@@ -36,6 +36,7 @@ def _import_models_for_metadata() -> None:
     import wotbot.tenants.audit
     import wotbot.tenants.models
     import wotbot.threads.models
+    import wotbot.users.groups
     import wotbot.users.models
     import wotbot.virtual_things.db  # noqa: F401
 

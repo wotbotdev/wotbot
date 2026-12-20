@@ -226,6 +226,7 @@ def delete_tenant(session: Session, tenant_id: str, *, cleanup=None) -> bool:
     from wotbot.panels.models import PanelData, PanelValidationReport
     from wotbot.search.models import SearchIndexChunk
     from wotbot.threads.models import Thread
+    from wotbot.users.groups import UserGroup
 
     with all_tenants_scope():
         for model in (PanelData, PanelValidationReport, SearchIndexChunk):
@@ -238,6 +239,8 @@ def delete_tenant(session: Session, tenant_id: str, *, cleanup=None) -> bool:
         session.execute(delete(RunToken).where(RunToken.tenant_id == tenant_id))
         session.execute(delete(ApiKey).where(ApiKey.id.in_(keys)))
         session.execute(delete(Thread).where(Thread.tenant_id == tenant_id))
+        # Empty by now: a tenant with users is not deleted.
+        session.execute(delete(UserGroup).where(UserGroup.tenant_id == tenant_id))
     from wotbot.users.models import LoginAttempt
 
     session.execute(delete(LoginAttempt).where(LoginAttempt.tenant_id == tenant_id))

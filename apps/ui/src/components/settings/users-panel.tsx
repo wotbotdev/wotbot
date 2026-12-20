@@ -37,16 +37,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { httpClient, httpJson } from '@/lib/http-client';
-
-interface UserAccount {
-  id: string;
-  email: string;
-  display_name: string;
-  role: 'member' | 'admin';
-  is_active: boolean;
-  signed_in: boolean;
-  last_login_at: string | null;
-}
+import { fetchUsers, type TenantUser } from '@/lib/people-api';
 
 const ASSIGNABLE_ROLES = [
   {
@@ -82,10 +73,10 @@ function errorMessage(err: unknown, fallback: string) {
  */
 export function UsersPanel() {
   const { user: me, login } = useSession();
-  const [users, setUsers] = useState<UserAccount[]>([]);
+  const [users, setUsers] = useState<TenantUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [removeTarget, setRemoveTarget] = useState<UserAccount | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<TenantUser | null>(null);
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [role, setRole] = useState<string>('member');
@@ -93,8 +84,7 @@ export function UsersPanel() {
 
   const loadUsers = useCallback(async () => {
     try {
-      const data = await httpJson<{ items: UserAccount[] }>('/users');
-      setUsers(data.items);
+      setUsers(await fetchUsers());
     } catch (err) {
       toast.error(errorMessage(err, 'Failed to load users'));
     } finally {
@@ -131,7 +121,7 @@ export function UsersPanel() {
     }
   }
 
-  async function update(target: UserAccount, change: Partial<UserAccount>) {
+  async function update(target: TenantUser, change: Partial<TenantUser>) {
     try {
       await httpJson(`/users/${encodeURIComponent(target.id)}`, {
         method: 'PATCH',
@@ -144,7 +134,7 @@ export function UsersPanel() {
     }
   }
 
-  async function remove(target: UserAccount) {
+  async function remove(target: TenantUser) {
     try {
       await httpClient(`/users/${encodeURIComponent(target.id)}`, {
         method: 'DELETE',
@@ -236,7 +226,7 @@ export function UsersPanel() {
                         disabled={isSelf}
                         onValueChange={(value) =>
                           void update(account, {
-                            role: value as UserAccount['role'],
+                            role: value as TenantUser['role'],
                           })
                         }
                       >

@@ -7,12 +7,14 @@ import {
   MessageSquareWarning,
   Settings,
   Users,
+  UsersRound,
   type LucideIcon,
 } from 'lucide-react';
 
 import { AppShell } from '@/components/app-shell';
 import { ApiKeysPanel } from '@/components/settings/api-keys-panel';
 import { ChatCleanupPanel } from '@/components/settings/chat-cleanup-panel';
+import { GroupsPanel } from '@/components/settings/groups-panel';
 import { UsersPanel } from '@/components/settings/users-panel';
 import { useSession } from '@/components/session-provider';
 import {
@@ -21,7 +23,7 @@ import {
   SidebarMenuItem,
 } from '@/components/ui/sidebar';
 
-const SETTINGS_TABS = ['chat-data', 'users', 'api-keys'] as const;
+const SETTINGS_TABS = ['chat-data', 'users', 'groups', 'api-keys'] as const;
 
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
@@ -48,6 +50,13 @@ const settingsNavItems: Array<{
     icon: Users,
     label: 'Users',
     tab: 'users',
+    scope: 'users:manage',
+  },
+  {
+    description: 'Group people to share Things with them',
+    icon: UsersRound,
+    label: 'Groups',
+    tab: 'groups',
     scope: 'users:manage',
   },
   {
@@ -152,6 +161,8 @@ function SettingsTabLayout({
           <ChatCleanupPanel />
         ) : activeTab === 'users' ? (
           <UsersPanel />
+        ) : activeTab === 'groups' ? (
+          <GroupsPanel />
         ) : (
           <ApiKeysPanel />
         )}

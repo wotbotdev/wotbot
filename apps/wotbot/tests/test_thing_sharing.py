@@ -100,7 +100,7 @@ class _HashEmbeddings:
         return self.embed_query(text_)
 
 
-class ThingSharingTestCase(unittest.TestCase):
+class SharedThings(unittest.TestCase):
     """In tenant alpha: the lamp is shared with everyone to view, the heater with
     Mia to use, and the safe with nobody. Beta has a Thing of its own."""
 
@@ -167,6 +167,8 @@ class ThingSharingTestCase(unittest.TestCase):
         token = self.tokens.issue(actor, "alpha", ttl=timedelta(minutes=5))
         return {"Authorization": f"Bearer {token}"}
 
+
+class ThingSharingTestCase(SharedThings):
     def test_members_see_only_things_shared_with_them_or_everyone(self) -> None:
         self.assertEqual(self._seen_by(self.ada), [HEATER, LAMP, SAFE])
         self.assertEqual(self._seen_by(self.mia), [HEATER, LAMP])
@@ -380,9 +382,9 @@ class ThingSharingTestCase(unittest.TestCase):
         self.assertEqual(
             {k: (v["access"], v["sharing"]) for k, v in ada.items()},
             {
-                LAMP: ("manage", {"everyone": "view", "people": 0}),
-                HEATER: ("manage", {"everyone": None, "people": 1}),
-                SAFE: ("manage", {"everyone": None, "people": 0}),
+                LAMP: ("manage", {"everyone": "view", "groups": 0, "people": 0}),
+                HEATER: ("manage", {"everyone": None, "groups": 0, "people": 1}),
+                SAFE: ("manage", {"everyone": None, "groups": 0, "people": 0}),
             },
         )
         detail = self.client.get(f"/api/things/{HEATER}", headers=self._signed_in(self.mia)).json()

@@ -9,13 +9,16 @@ export type ShareLevel = 'view' | 'use';
 export interface ThingSharingSummary {
   /** The level shared with everyone in the tenant, or null. */
   everyone: ShareLevel | null;
+  /** How many groups have a share of their own. Missing from older backends. */
+  groups?: number;
   /** How many people have a share of their own. */
   people: number;
 }
 
-/** One share: `user_id` null means everyone in the tenant. */
+/** One share: for a person, for a group, or with neither for everyone in the tenant. */
 export interface ThingShare {
   user_id: string | null;
+  group_id?: string | null;
   level: ShareLevel;
   created_by?: string | null;
   created_at?: string | null;
@@ -53,12 +56,24 @@ export function operatesThing(thing: Pick<ThingRecord, 'access'>): boolean {
 /** A short line on who may see a Thing, for those who manage it. */
 export function describeSharing(sharing: ThingSharingSummary): string {
   const everyone = sharing.everyone ? `Everyone can ${sharing.everyone}` : null;
-  const people =
+  const groups = sharing.groups ?? 0;
+  const others = [
+    groups > 0 ? `${groups} ${groups === 1 ? 'group' : 'groups'}` : null,
     sharing.people > 0
       ? `${sharing.people} ${sharing.people === 1 ? 'person' : 'people'}`
-      : null;
-  if (everyone && people) return `${everyone} · ${people}`;
-  return everyone ?? (people ? `Shared with ${people}` : 'Admins only');
+      : null,
+  ].filter((part) => part !== null);
+  if (everyone) return [everyone, ...others].join(' · ');
+  return others.length > 0
+    ? `Shared with ${others.join(' and ')}`
+    : 'Admins only';
+}
+
+/** Whether a share is for the whole tenant. */
+export function isForEveryone(
+  share: Pick<ThingShare, 'user_id' | 'group_id'>,
+): boolean {
+  return share.user_id === null && (share.group_id ?? null) === null;
 }
 
 export interface EnrichmentDiffItem {
@@ -182,7 +197,7 @@ export async function fetchThingShares(id: string): Promise<ThingShare[]> {
 /** Replaces all of a Thing's shares; an empty list shares it with nobody. */
 export async function saveThingShares(
   id: string,
-  shares: Pick<ThingShare, 'user_id' | 'level'>[],
+  shares: Pick<ThingShare, 'user_id' | 'group_id' | 'level'>[],
 ): Promise<ThingShare[]> {
   const json = await httpJson<{ shares: ThingShare[] }>(
     `/things/${encodeURIComponent(id)}/shares`,

@@ -59,20 +59,29 @@ TENANT_TABLES: tuple[str, ...] = (
     "virtual_things",
     "virtual_thing_bindings",
     "thing_shares",
+    "user_groups",
+    "group_members",
 )
 
-# The policies of ``0012_multi_tenancy``, two of them changed by ``0013_things_per_tenant``,
-# in the form Postgres prints them.
+# The policies of ``0012_multi_tenancy`` as changed by ``0013_things_per_tenant`` and
+# ``0014_groups``, in the form Postgres prints them.
 # A migration that changes a policy must change it here as well: the service
 # does not start with any others.
 _ANY_TENANT = "(current_setting('wotbot.all_tenants'::text, true) = 'on'::text)"
 _OWN_TENANT = f"((tenant_id = current_setting('wotbot.tenant_id'::text, true)) OR {_ANY_TENANT})"
 _MANAGER = f"(current_setting('wotbot.thing_access'::text, true) = 'all'::text) OR {_ANY_TENANT}"
-_FOR_CALLER = "(user_id IS NULL) OR (user_id = current_setting('wotbot.user_id'::text, true))"
+_CALLER = "current_setting('wotbot.user_id'::text, true)"
+_CALLERS_GROUPS = (
+    f"( SELECT member.group_id FROM group_members member WHERE (member.user_id = {_CALLER}))"
+)
+_FOR_CALLER = (
+    f"((user_id IS NULL) AND (group_id IS NULL)) OR (user_id = {_CALLER}) "
+    f"OR (group_id IN {_CALLERS_GROUPS})"
+)
 _SHARED = (
     "(EXISTS ( SELECT 1 FROM thing_shares share WHERE ((share.tenant_id = things.tenant_id) AND "
-    "(share.thing_id = things.id) AND ((share.user_id IS NULL) OR "
-    "(share.user_id = current_setting('wotbot.user_id'::text, true))))))"
+    "(share.thing_id = things.id) AND (((share.user_id IS NULL) AND (share.group_id IS NULL)) OR "
+    f"(share.user_id = {_CALLER}) OR (share.group_id IN {_CALLERS_GROUPS})))))"
 )
 _VISIBLE = (
     "(EXISTS ( SELECT 1 FROM things WHERE ((things.tenant_id = search_index_chunks.tenant_id) "
@@ -111,6 +120,24 @@ POLICIES: dict[tuple[str, str], Policy] = {
         "all",
         f"({_MANAGER})",
         f"({_MANAGER})",
+    ),
+    ("user_groups", "group_management"): (
+        "restrictive",
+        "all",
+        f"({_MANAGER})",
+        f"({_MANAGER})",
+    ),
+    ("group_members", "group_management"): (
+        "restrictive",
+        "all",
+        f"({_MANAGER} OR (user_id = {_CALLER}))",
+        f"({_MANAGER})",
+    ),
+    ("group_members", "group_management_delete"): (
+        "restrictive",
+        "delete",
+        f"({_MANAGER})",
+        None,
     ),
 }
 
@@ -326,5 +353,5 @@ def verify_tenant_isolation(engine: Engine) -> None:
         raise TenantIsolationError(
             "These row-level security policies are missing or not the ones WoTBot "
             f"creates: {', '.join(different)}. Restore them as in the migrations "
-            "0012_multi_tenancy and 0013_things_per_tenant."
+            "0012_multi_tenancy, 0013_things_per_tenant and 0014_groups."
         )
