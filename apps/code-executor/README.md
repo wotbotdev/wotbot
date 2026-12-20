@@ -194,3 +194,4 @@ Settings are defined in [`code_executor/models/settings.py`](./code_executor/mod
 - The automated test suite is still small and currently focuses on web artifact behavior.
 - Artifact cleanup is TTL-based rather than thread-scoped.
 - The service favors practical isolation and rollback over strong sandbox guarantees.
+- Open sessions count against the container's limits even while idle, so about 9 fill it. [`execution-model.md`](./execution-model.md) has the measurements and a proposed redesign.
