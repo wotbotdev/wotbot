@@ -64,6 +64,12 @@ class _FakeVirtualThingStore:
             if include_disabled or definition.status == "active"
         ]
 
+    def list_definitions_of_all_tenants(
+        self, *, include_disabled: bool = False
+    ) -> list[tuple[str, VirtualThingDefinition]]:
+        definitions = self.list_definitions(include_disabled=include_disabled)
+        return [("default", definition) for definition in definitions]
+
     def get_definition(
         self,
         thing_id: str,
@@ -182,8 +188,10 @@ def test_servient_definition_view_omits_handler_internals(monkeypatch):
     user = User(
         user_id="virtual-servient",
         scopes=["things:read", "things:write"],
-        auth_type="api_key",
+        auth_type="service",
+        service_id="virtual_servient",
     )
+    internal_id = f"urn:wotbot:thing:default:{THING_ID}"
 
     with _client_for_user(user, monkeypatch) as client:
         list_response = client.get("/api/virtual-things/servient/definitions")
@@ -196,14 +204,14 @@ def test_servient_definition_view_omits_handler_internals(monkeypatch):
             "trigger",
         }
 
-        get_response = client.get(f"/api/virtual-things/servient/definitions/{THING_ID}")
+        get_response = client.get(f"/api/virtual-things/servient/definitions/{internal_id}")
         assert get_response.status_code == 200
         servient_binding = get_response.json()["bindings"][0]
         for leaked in ("handler_code", "capabilities", "config", "state"):
             assert leaked not in servient_binding
 
         # The full endpoint (used by the UI) still carries handler internals.
-        full_response = client.get(f"/api/virtual-things/definitions/{THING_ID}")
+        full_response = client.get(f"/api/virtual-things/definitions/{internal_id}")
         assert "handler_code" in full_response.json()["bindings"][0]
 
 

@@ -613,7 +613,10 @@ class TenantAccessTestCase(unittest.TestCase):
         self.assertEqual(self._thing_ids(client, default), ["urn:test:default-lamp"])
         self.assertEqual(
             self._thing_ids(client, service),
-            ["urn:test:alpha-lamp", "urn:test:beta-lamp", "urn:test:default-lamp"],
+            [
+                f"urn:wotbot:thing:{tenant_id}:urn:test:{tenant_id}-lamp"
+                for tenant_id in ("alpha", "beta", "default")
+            ],
         )
         response = client.get("/api/things/urn:test:beta-lamp", headers=alpha)
         self.assertEqual(response.status_code, 404)
@@ -629,9 +632,9 @@ class TenantAccessTestCase(unittest.TestCase):
             self.assertEqual(stored.tenant_id, "alpha")
 
     def test_the_servient_writes_virtual_things_in_their_own_tenant(self) -> None:
-        # The servient reads every tenant; what it writes belongs to the tenant
-        # of the virtual Thing definition, not to the default tenant.
+        # The servient works for every tenant. Its IDs say whose Thing it writes.
         thing_id = "urn:virtual:alpha-lamp"
+        internal = f"urn:wotbot:thing:alpha:{thing_id}"
         with tenant_scope("alpha"), self.sessions() as session:
             session.add(VirtualThing(id=thing_id, title="Lamp", abstract_td={"title": "Lamp"}))
             session.commit()
@@ -641,12 +644,18 @@ class TenantAccessTestCase(unittest.TestCase):
             "X-Registry-Service-Token": _SERVIENT_TOKEN,
         }
 
-        response = client.put(f"/api/things/{thing_id}", headers=servient, json=_td(thing_id))
+        response = client.put(f"/api/things/{internal}", headers=servient, json=_td(internal))
         self.assertEqual(response.status_code, 200, response.text)
-        stray = client.put("/api/things/urn:nowhere", headers=servient, json=_td("urn:nowhere"))
-        self.assertEqual(stray.status_code, 422, stray.text)
+        # One without a definition, one without its tenant, one in another tenant.
+        for stray in (
+            "urn:wotbot:thing:alpha:urn:nowhere",
+            thing_id,
+            internal.replace("alpha", "beta", 1),
+        ):
+            refused = client.put(f"/api/things/{stray}", headers=servient, json=_td(stray))
+            self.assertEqual(refused.status_code, 422, refused.text)
         self.assertEqual(
-            client.delete(f"/api/things/{thing_id}", headers=servient).status_code, 200
+            client.delete(f"/api/things/{internal}", headers=servient).status_code, 200
         )
 
         with all_tenants_scope(), self.sessions() as session:
@@ -654,8 +663,8 @@ class TenantAccessTestCase(unittest.TestCase):
                 text("SELECT payload_json FROM thing_event_outbox ORDER BY id")
             ).scalars()
             self.assertEqual(
-                [(e["eventType"], e["tenantId"]) for e in events],
-                [("create", "alpha"), ("remove", "alpha")],
+                [(e["eventType"], e["tenantId"], e["id"]) for e in events],
+                [("create", "alpha", thing_id), ("remove", "alpha", thing_id)],
             )
 
     def test_me_reports_the_tenant(self) -> None:
@@ -842,7 +851,8 @@ class TenantAccessTestCase(unittest.TestCase):
         self.assertEqual([item["security_name"] for item in listed], ["basic_sc"])
         with all_tenants_scope(), self.sessions() as session:
             secrets = CredentialService(session).get_runtime_secrets()
-        entries = secrets["urn:test:alpha-lamp"]["entries"]
+        self.assertEqual(list(secrets), ["urn:wotbot:thing:alpha:urn:test:alpha-lamp"])
+        entries = secrets["urn:wotbot:thing:alpha:urn:test:alpha-lamp"]["entries"]
         self.assertEqual([entry["credentials"]["username"] for entry in entries], ["a"])
 
     # -- API key management ------------------------------------------------------
@@ -901,7 +911,7 @@ class TenantAccessTestCase(unittest.TestCase):
         self.assertEqual(foreign.status_code, 404, foreign.text)
         self.assertEqual(action.status_code, 404, action.text)
         sent = [call.args[2]["thing_id"] for call in runtime.await_args_list]
-        self.assertEqual(sent, ["urn:test:alpha-lamp"])
+        self.assertEqual(sent, ["urn:wotbot:thing:alpha:urn:test:alpha-lamp"])
 
     def test_subscriptions_belong_to_whoever_started_them(self) -> None:
         from unittest.mock import patch

@@ -79,8 +79,8 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0012_multi_tenancy"]
-    assert script.get_revision("head").down_revision == "0011_panel_narrow_screenshot"
+    assert script.get_heads() == ["0013_things_per_tenant"]
+    assert script.get_revision("head").down_revision == "0012_multi_tenancy"
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
 
@@ -370,8 +370,9 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
             assert session.get(JobRecord, "preserved-job").waiting_question == "Proceed?"
             assert session.get(JobRecord, "preserved-job").interaction_mode == "required_checkin"
             assert session.get(JobRunRecord, "preserved-run").status == "waiting_for_input"
-            assert session.get(VirtualThing, "preserved-virtual").owner_thread_id == chat_id
-            assert session.get(VirtualThing, "preserved-virtual").shared_state == {"value": 42}
+            virtual = session.get(VirtualThing, ("default", "preserved-virtual"))
+            assert virtual.owner_thread_id == chat_id
+            assert virtual.shared_state == {"value": 42}
         command.downgrade(config, "0007_add_thing_origin")
         inspector = inspect(get_sqlalchemy_engine())
         assert not {
@@ -727,4 +728,125 @@ def test_downgrade_protects_accounts_and_audit_history():
             VALUES ('event', 'operator', 'tenant.create', 'success', 'request')""")
     with pytest.raises(RuntimeError, match="audit history"):
         command.downgrade(config, "0011_panel_narrow_screenshot")
+    command.check(config)
+
+
+# Everything that refers to a Thing, in the order in which it can be inserted.
+_ABOUT_A_THING = (
+    """INSERT INTO things (tenant_id, id, title, document, document_hash)
+       VALUES (%(tenant)s, %(id)s, %(tenant)s, '{}', 'hash')""",
+    """INSERT INTO thing_credentials
+       (tenant_id, id, thing_id, security_name, scheme, credentials)
+       VALUES (%(tenant)s, %(tenant)s || '-credential', %(id)s, 'bearer_sc', 'bearer', '{}')""",
+    """INSERT INTO thing_shares (tenant_id, thing_id, level)
+       VALUES (%(tenant)s, %(id)s, 'view')""",
+    """INSERT INTO virtual_things (tenant_id, id, title, abstract_td)
+       VALUES (%(tenant)s, %(id)s, 'Virtual', '{}')""",
+    """INSERT INTO virtual_thing_bindings
+       (tenant_id, id, thing_id, affordance_type, affordance_name, kind)
+       VALUES (%(tenant)s, %(tenant)s || '-binding', %(id)s, 'property', 'value', 'static')""",
+    """INSERT INTO jobs (tenant_id, id, name, created_from_thread_id, job_thread_id, action,
+       trigger_kind, trigger, output, created_at, updated_at, next_run_at)
+       VALUES (%(tenant)s, %(tenant)s || '-job', 'Report', 'chat', %(tenant)s || '-run',
+       '{"kind":"prompt"}', 'time', '{"kind":"time"}', '{"kind":"narrative"}',
+       now(), now(), now())""",
+    """INSERT INTO virtual_record_things (tenant_id, id, source_job_id, record_schema, title)
+       VALUES (%(tenant)s, %(id)s, %(tenant)s || '-job', '{}', 'Records')""",
+    """INSERT INTO virtual_records
+       (tenant_id, id, thing_id, schema_version, source_job_id, source_run_id, recorded_at, data)
+       VALUES (%(tenant)s, %(tenant)s || '-record', %(id)s, 1, %(tenant)s || '-job',
+       'run', now(), '{}')""",
+)
+_TABLES = (
+    "things",
+    "thing_credentials",
+    "thing_shares",
+    "virtual_things",
+    "virtual_thing_bindings",
+    "virtual_record_things",
+    "virtual_records",
+)
+
+
+def _register(connection, tenant: str, thing_id: str) -> None:
+    for statement in _ABOUT_A_THING:
+        connection.execute(statement, {"tenant": tenant, "id": thing_id})
+
+
+def _rows(connection) -> dict[str, list]:
+    return {
+        table: sorted((str(row) for row in connection.execute(f"SELECT * FROM {table}").fetchall()))
+        for table in _TABLES
+    }
+
+
+@pytest.fixture
+def two_tenants():
+    """Empty Thing tables and a second tenant, as the owner of the tables sees them."""
+    import psycopg
+
+    from wotbot.core.config import get_settings
+    from wotbot.core.database import psycopg_conninfo
+
+    conninfo = psycopg_conninfo(get_settings().DATABASE_URL)
+    with psycopg.connect(conninfo, autocommit=True) as connection:
+
+        def clear() -> None:
+            connection.execute(f"TRUNCATE {', '.join(_TABLES)}, jobs CASCADE")
+            connection.execute("DELETE FROM tenants WHERE id = 'beta'")
+
+        clear()
+        connection.execute("INSERT INTO tenants (id, title) VALUES ('beta', 'Beta')")
+        try:
+            yield connection
+        finally:
+            clear()
+
+
+def test_things_per_tenant_keeps_existing_data_both_ways(two_tenants) -> None:
+    from psycopg.errors import UniqueViolation
+
+    config = _alembic_config()
+    command.downgrade(config, "0012_multi_tenancy")
+    try:
+        _register(two_tenants, "default", "urn:test:lamp")
+        _register(two_tenants, "beta", "urn:test:sensor")
+        before = _rows(two_tenants)
+        with pytest.raises(UniqueViolation):
+            _register(two_tenants, "beta", "urn:test:lamp")
+    finally:
+        command.upgrade(config, "head")
+    command.check(config)
+    assert _rows(two_tenants) == before
+
+    command.downgrade(config, "0012_multi_tenancy")
+    try:
+        assert _rows(two_tenants) == before
+    finally:
+        command.upgrade(config, "head")
+
+
+def test_two_tenants_can_share_an_id_after_the_upgrade(two_tenants) -> None:
+    _register(two_tenants, "default", "urn:test:lamp")
+    _register(two_tenants, "beta", "urn:test:lamp")
+    for table in ("things", "virtual_things", "virtual_record_things"):
+        two_tenants.execute(f"DELETE FROM {table} WHERE tenant_id = 'default'")
+    left = {
+        table: [row[0] for row in two_tenants.execute(f"SELECT tenant_id FROM {table}").fetchall()]
+        for table in ("thing_shares", "virtual_thing_bindings", "virtual_records")
+    }
+    assert left == {table: ["beta"] for table in left}
+
+
+def test_downgrade_names_the_ids_that_tenants_share(two_tenants) -> None:
+    config = _alembic_config()
+    _register(two_tenants, "default", "urn:test:lamp")
+    _register(two_tenants, "beta", "urn:test:lamp")
+    before = _rows(two_tenants)
+
+    with pytest.raises(RuntimeError, match="in things.*urn:test:lamp"):
+        command.downgrade(config, "0012_multi_tenancy")
+
+    # Refused as a whole: nothing was lost and the schema is still the new one.
+    assert _rows(two_tenants) == before
     command.check(config)

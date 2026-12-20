@@ -6,12 +6,13 @@ import hashlib
 import os
 import unittest
 from datetime import timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from tests.tenant_helpers import reset_tenants
 from wotbot.api_keys.store import create_api_key
@@ -302,20 +303,27 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
         await save("beta")
         self.assertEqual(stored(), {"panel_validation_reports": ["beta"], "panel_data": ["beta"]})
 
-    async def test_virtual_thing_ids_taken_by_another_tenant_are_a_conflict(self) -> None:
+    async def test_defining_a_virtual_thing_twice_at_once_is_a_conflict(self) -> None:
         path = "/api/virtual-things/definitions/urn:virtual:lamp"
         body = {"id": "urn:virtual:lamp", "title": "Lamp", "td": {"title": "Lamp"}}
         body |= {"bindings": [], "status": "disabled"}
-        alpha, beta = self._key("alpha"), self._key("beta")
+        alpha = self._key("alpha")
         for _ in range(2):
             self.assertEqual(self.client.put(path, headers=alpha, json=body).status_code, 200)
 
         taken = "Thing ID 'urn:virtual:lamp' is already in use"
-        response = self.client.put(path, headers=beta, json=body)
+        # Neither request finds the Thing that the other one is about to store.
+        get = Session.get
+
+        def unseen(session, model, *args, **kwargs):
+            return None if model is VirtualThing else get(session, model, *args, **kwargs)
+
+        with patch.object(Session, "get", unseen):
+            response = self.client.put(path, headers=alpha, json=body)
+            # The same from the agent's tool.
+            with tenant_scope("alpha"):
+                answer = VirtualThingBuilder().create(title="Lamp", thing_id="urn:virtual:lamp")
         self.assertEqual((response.status_code, response.json()["detail"]), (409, taken))
-        # The same from the agent's tool.
-        with tenant_scope("beta"):
-            answer = VirtualThingBuilder().create(title="Lamp", thing_id="urn:virtual:lamp")
         self.assertEqual(answer, {"error": taken})
         unchanged = self.client.get(f"{path}?include_disabled=true", headers=alpha).json()
         self.assertEqual((unchanged["title"], unchanged["version"]), ("Lamp", 2))

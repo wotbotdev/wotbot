@@ -20,8 +20,10 @@ from wotbot.catalog.store import (
 
 
 class ThingCatalogQueryService:
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, *, internal: bool = False):
+        """``internal`` is for the internal services, which use internal Thing IDs."""
         self._session = session
+        self._internal = internal
 
     def list_owned_things(
         self,
@@ -40,9 +42,15 @@ class ThingCatalogQueryService:
             per_page=per_page,
             origin_kind=origin_kind,
         )
-        access = describe_access(self._session, (item.id for item in items))
+        # Services get every tenant's Things, and no one's rights to them.
+        access = {}
+        if not self._internal:
+            access = describe_access(self._session, (item.id for item in items))
         return {
-            "items": [{**serialize_thing(item), **access.get(item.id, {})} for item in items],
+            "items": [
+                {**serialize_thing(item, internal=self._internal), **access.get(item.id, {})}
+                for item in items
+            ],
             "total": total,
             "page": page,
             "per_page": per_page,
@@ -50,6 +58,8 @@ class ThingCatalogQueryService:
 
     def get_owned_thing(self, thing_id: str) -> dict[str, Any]:
         record = self._get_thing_or_404(thing_id)
+        if self._internal:
+            return serialize_thing(record, include_document=True, internal=True)
         access = describe_access(self._session, [record.id])
         return {**serialize_thing(record, include_document=True), **access.get(record.id, {})}
 
@@ -180,9 +190,6 @@ class ThingCatalogWriteService:
                 build_change_event("create" if created else "update", record),
             )
             self._session.commit()
-        except ThingConflictError as exc:
-            self._session.rollback()
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             self._session.rollback()
             raise HTTPException(status_code=400, detail=str(exc)) from exc

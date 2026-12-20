@@ -713,12 +713,10 @@ class DiscoveryService:
             or not thing.origin_source_id
         ):
             raise ValueError("Provider-backed action requires a discovered Thing")
-        from wotbot.tenants.context import all_tenants_active
         from wotbot.tenants.policy import load_policy
 
-        if all_tenants_active():
-            # A trusted runtime resolves the owning tenant from the target.
-            (await asyncio.to_thread(load_policy, thing.tenant_id)).require("thing_operations")
+        # Only the runtime calls this, and nothing has checked the tenant for it.
+        (await asyncio.to_thread(load_policy, thing.tenant_id)).require("thing_operations")
         target = _provider_action_target(
             thing.document,
             thing_id=thing.id,

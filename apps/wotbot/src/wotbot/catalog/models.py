@@ -2,7 +2,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Text, UniqueConstraint, text
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    PrimaryKeyConstraint,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -19,6 +27,8 @@ class ThingConflictError(RuntimeError):
 class Thing(TenantScoped, Base):
     __tablename__ = "things"
     __table_args__ = (
+        # Several tenants may have a Thing with the same ID.
+        PrimaryKeyConstraint("tenant_id", "id", name="things_pkey"),
         CheckConstraint(
             "(origin_kind = 'manual' "
             "AND origin_provider IS NULL AND origin_external_id IS NULL "
@@ -35,11 +45,9 @@ class Thing(TenantScoped, Base):
             unique=True,
             postgresql_where=text("origin_kind = 'discovery'"),
         ),
-        # Target of tenant-consistent foreign keys (thing_shares).
-        UniqueConstraint("tenant_id", "id", name="uq_things_tenant_id_id"),
     )
 
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    id: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     tags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)

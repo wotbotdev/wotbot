@@ -22,6 +22,7 @@ from wotbot.rdf.models import (
 )
 from wotbot.rdf.store import RdfStoreService
 from wotbot.tenants import all_tenants_scope
+from wotbot.tenants.thing_ids import internal_thing_id
 
 logger = logging.getLogger(__name__)
 
@@ -109,8 +110,21 @@ def _load_all_things() -> list[tuple[str, dict[str, Any]]]:
     # The RDF store is an internal service and still holds every tenant's
     # Things, so a reindex must not be limited to the default tenant.
     with all_tenants_scope(), session_factory() as session:
-        things = session.scalars(select(Thing).order_by(Thing.id)).all()
-        return [(record.id, record.document) for record in (to_record(thing) for thing in things)]
+        things = session.scalars(select(Thing).order_by(Thing.tenant_id, Thing.id)).all()
+        return [
+            (internal_thing_id(record.id, record.tenant_id), record.document)
+            for record in (to_record(thing) for thing in things)
+        ]
+
+
+async def _rebuild_if_outdated(rdf_store: RdfStoreService) -> None:
+    """Rebuild a store from before graphs named their tenant; queries would miss them."""
+    if not await rdf_store.outdated():
+        return
+    result = await rdf_store.reindex(await asyncio.to_thread(_load_all_things))
+    logger.info("Rebuilt the knowledge graph: %s Things", result.indexed)
+    for error in result.errors:
+        logger.warning("Not in the knowledge graph: %s", error)
 
 
 @asynccontextmanager
@@ -119,6 +133,7 @@ async def lifespan(app: FastAPI):
     logging.basicConfig(level=settings.log_level)
     await asyncio.to_thread(init_db)
     rdf_store = RdfStoreService(settings.RDF_STORE_PATH)
+    await _rebuild_if_outdated(rdf_store)
     state = RdfConsumerState()
     stop_event = asyncio.Event()
     consumer = RdfStreamConsumer(

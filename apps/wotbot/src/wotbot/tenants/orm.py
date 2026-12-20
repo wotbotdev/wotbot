@@ -23,6 +23,7 @@ from wotbot.tenants.context import (
     DEFAULT_TENANT_ID,
     all_tenants_active,
     current_tenant_id,
+    single_tenant_id,
 )
 
 
@@ -37,6 +38,11 @@ class TenantScoped:
         server_default=DEFAULT_TENANT_ID,
         index=True,
     )
+
+
+def tenant_key(row_id: str) -> dict[str, str]:
+    """The primary key of a row whose ID is unique per tenant, for ``Session.get``."""
+    return {"tenant_id": single_tenant_id(), "id": row_id}
 
 
 def _apply_tenant_criteria(execute_state: ORMExecuteState) -> None:

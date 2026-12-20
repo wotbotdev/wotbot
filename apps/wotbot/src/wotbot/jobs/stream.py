@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import redis.asyncio as redis
 
+from wotbot.tenants.thing_ids import plain_thing_id
+
 
 @dataclass
 class StreamConfig:
@@ -31,9 +33,10 @@ async def ensure_stream_group(
 
 
 def parse_runtime_stream_fields(fields: dict[str, str]) -> dict[str, str]:
+    """A runtime event, with the Thing ID that the subscriber's tenant knows."""
     return {
         "event_type": fields.get("event_type", ""),
-        "thing_id": fields.get("thing_id", ""),
+        "thing_id": plain_thing_id(fields.get("thing_id", "")),
         "name": fields.get("name", ""),
         "subscription_id": fields.get("subscription_id", ""),
         "payload_base64": fields.get("payload_base64", ""),

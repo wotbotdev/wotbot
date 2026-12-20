@@ -31,6 +31,9 @@ class Actor:
     user_id: str | None = None
     # The API key that invoked the run (A2A and MCP).
     api_key_id: str | None = None
+    # An internal service. It works for everyone in a tenant, so it sees every
+    # Thing there, whatever its scopes let it do with them.
+    service: bool = False
 
     def can(self, *scopes: str) -> bool:
         return all(scope in self.scopes for scope in scopes)
@@ -52,6 +55,7 @@ def actor_for(principal: User) -> Actor:
         scopes=frozenset(principal.scopes or ()),
         user_id=principal.account_id,
         api_key_id=principal.api_key_id,
+        service=principal.auth_type == "service",
     )
 
 

@@ -358,8 +358,8 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
         self._share("urn:alpha:door", mia)
         self._share("urn:alpha:gate", mia)
         as_mia = f"user:alpha:{mia.user_id}"
-        door = (as_mia, "urn:alpha:door", "opened")
-        gate = (as_mia, "urn:alpha:gate", "opened")
+        door = (as_mia, "urn:wotbot:thing:alpha:urn:alpha:door", "opened")
+        gate = (as_mia, "urn:wotbot:thing:alpha:urn:alpha:gate", "opened")
         job = self._watch(mia_headers)
         path = f"/jobs/{job['id']}"
         self.assertEqual(list(runtime.active.values()), [door])

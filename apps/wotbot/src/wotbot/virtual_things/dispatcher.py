@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.settings import Settings
 from wotbot.tenants.policy import load_policy
+from wotbot.tenants.thing_ids import internal_thing_id
 from wotbot.virtual_things.cache import get_cached_value, set_cached_value
 from wotbot.virtual_things.handler import (
     RESULT_PREFIX,
@@ -58,7 +59,10 @@ class VirtualThingDispatcher:
         if binding.kind != "computed":
             raise KeyError(property_name)
 
-        cache_key = f"{thing_id}:property:{property_name}:shared:{binding.shared_state_version}"
+        cache_key = (
+            f"{internal_thing_id(thing_id, binding.tenant_id)}:property:{property_name}"
+            f":shared:{binding.shared_state_version}"
+        )
         cached = get_cached_value(cache_key)
         if cached.found:
             logger.debug("virtual read %s/%s cache=hit", thing_id, property_name)

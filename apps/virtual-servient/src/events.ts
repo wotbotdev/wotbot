@@ -39,15 +39,17 @@ export async function handleEvent(
     return;
   }
   const event = JSON.parse(raw);
+  // The Thing's own ID, in event.id, may exist in several tenants.
+  const thingId = String(event.internalId || "");
   if (event.eventType === "virtualThingEventEmissionRequested") {
     const emitted = emitVirtualThingEvent(
-      String(event.id || ""),
+      thingId,
       String(event.eventName || ""),
       event.payload,
     );
     if (!emitted) {
       log.warn(
-        `Received emission request for inactive virtual Thing ${String(event.id || "")}`,
+        `Received emission request for inactive virtual Thing ${thingId || String(event.id || "")}`,
       );
     }
     return;
@@ -55,10 +57,14 @@ export async function handleEvent(
   if (event.eventType !== "virtualThingDefinitionChanged") {
     return;
   }
-  await reconcileThingId(
-    String(event.id || ""),
-    String(event.action || "update"),
-  );
+  if (!thingId) {
+    // From a WoTBot older than internal IDs; the next reconciliation covers it.
+    log.warn(
+      `Ignored a change of ${String(event.id || "")} without its tenant`,
+    );
+    return;
+  }
+  await reconcileThingId(thingId, String(event.action || "update"));
 }
 
 /** Starts the Redis stream loop that reconciles virtual Thing changes. */

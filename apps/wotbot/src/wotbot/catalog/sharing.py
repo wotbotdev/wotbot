@@ -9,7 +9,8 @@ admin shares it with them or with the whole tenant, at one of two levels:
 * ``use``: also write its properties and invoke its actions through WoTBot,
   which applies the credentials stored for it without showing them.
 
-Postgres enforces who sees what (migration ``0012_multi_tenancy``): the
+Postgres enforces who sees what (migrations ``0012_multi_tenancy`` and
+``0013_things_per_tenant``): the
 policies on ``things``, the search index and credentials admit only Things
 shared with the person in ``wotbot.user_id`` or with the tenant, unless
 ``wotbot.thing_access`` is ``all``. :func:`thing_access` decides those settings
@@ -68,6 +69,7 @@ class ThingShare(TenantScoped, Base):
         # One share per Thing and grantee, including one for the whole tenant.
         Index(
             "uq_thing_shares_grantee",
+            "tenant_id",
             "thing_id",
             "user_id",
             unique=True,
@@ -105,7 +107,7 @@ class ThingNotUsableError(PermissionError):
 def thing_access() -> tuple[str, str]:
     """The database settings for the current context: (``all`` | ``shared``, user id).
 
-    Across all tenants (platform services) and for whoever manages Things,
+    Across all tenants, for internal services and for whoever manages Things,
     every Thing; otherwise the Things shared with the actor's user or the
     tenant. With nobody to act for, only Things shared with the whole tenant.
     """
@@ -117,7 +119,7 @@ def thing_access() -> tuple[str, str]:
     actor = current_actor()
     if actor is None:
         return "shared", ""
-    return ("all" if manages_things(actor) else "shared"), actor.user_id or ""
+    return ("all" if actor.service or manages_things(actor) else "shared"), actor.user_id or ""
 
 
 def describe_access(session: Session, thing_ids: Iterable[str]) -> dict[str, dict]:

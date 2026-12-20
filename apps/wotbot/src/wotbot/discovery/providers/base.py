@@ -342,9 +342,36 @@ def provider_thing_id(provider: str, source_id: str, external_id: str) -> str:
     return f"urn:wotbot:external:{provider}:{digest}"
 
 
-def provider_action_href(thing_id: str, action: str) -> str:
+def _provider_actions_base(thing_id: str) -> str:
     encoded = base64.urlsafe_b64encode(thing_id.encode()).decode().rstrip("=")
-    return f"{PROVIDER_SCHEME}://runtime/things/{encoded}/actions/{quote(action, safe='')}"
+    return f"{PROVIDER_SCHEME}://runtime/things/{encoded}/actions/"
+
+
+def provider_action_href(thing_id: str, action: str) -> str:
+    return _provider_actions_base(thing_id) + quote(action, safe="")
+
+
+def readdress_provider_actions(
+    document: dict[str, Any], thing_id: str, target_id: str
+) -> dict[str, Any]:
+    """The document with the provider actions of ``thing_id`` naming ``target_id``."""
+    actions = document.get("actions")
+    if not isinstance(actions, dict):
+        return document
+    before, after = _provider_actions_base(thing_id), _provider_actions_base(target_id)
+
+    def form(value: Any) -> Any:
+        href = value.get("href") if isinstance(value, dict) else None
+        if not isinstance(href, str) or not href.startswith(before):
+            return value
+        return {**value, "href": after + href.removeprefix(before)}
+
+    def affordance(value: Any) -> Any:
+        if not isinstance(value, dict) or not isinstance(value.get("forms"), list):
+            return value
+        return {**value, "forms": [form(item) for item in value["forms"]]}
+
+    return {**document, "actions": {name: affordance(item) for name, item in actions.items()}}
 
 
 def credential_headers(source: SourceDefinition) -> dict[str, str]:

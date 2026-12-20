@@ -14,6 +14,7 @@ from wotbot.catalog.models import (
     ThingRecord,
 )
 from wotbot.core.time import utc_now
+from wotbot.tenants.orm import tenant_key
 
 
 def sanitize_document(document: ThingDocument) -> ThingDocument:
@@ -105,7 +106,7 @@ def list_things(
     things = session.scalars(
         select(Thing)
         .where(*filters)
-        .order_by(func.lower(Thing.title), Thing.id)
+        .order_by(func.lower(Thing.title), Thing.id, Thing.tenant_id)
         .offset(offset)
         .limit(per_page)
     ).all()
@@ -114,7 +115,7 @@ def list_things(
 
 
 def get_thing(session: Session, thing_id: str) -> ThingRecord | None:
-    thing = session.get(Thing, thing_id)
+    thing = session.get(Thing, tenant_key(thing_id))
     return to_record(thing) if thing is not None else None
 
 
@@ -184,7 +185,7 @@ def put_thing(session: Session, thing_id: str, document: ThingDocument) -> tuple
 
     stmt = insert(Thing).values(**_thing_values(sanitized, include_created_at=True))
     stmt = stmt.on_conflict_do_update(
-        index_elements=[Thing.id],
+        index_elements=[Thing.tenant_id, Thing.id],
         set_={
             "title": stmt.excluded.title,
             "description": stmt.excluded.description,
@@ -193,16 +194,12 @@ def put_thing(session: Session, thing_id: str, document: ThingDocument) -> tuple
             "document_hash": stmt.excluded.document_hash,
             "updated_at": stmt.excluded.updated_at,
         },
-        # Thing IDs are global; never overwrite a Thing owned by another tenant.
-        where=Thing.tenant_id == stmt.excluded.tenant_id,
     ).returning(Thing, literal_column("xmax = 0").label("inserted"))
 
     row = session.execute(
         stmt,
         execution_options={"populate_existing": True},
-    ).one_or_none()
-    if row is None:
-        raise ThingConflictError(f"Thing ID '{thing_id}' is already in use")
+    ).one()
     thing = row[0]
     return to_record(thing), bool(row.inserted)
 
@@ -240,7 +237,7 @@ def count_source_dependents(session: Session, source_id: str) -> int:
 
 
 def delete_thing(session: Session, thing_id: str) -> bool:
-    thing = session.get(Thing, thing_id)
+    thing = session.get(Thing, tenant_key(thing_id))
     if thing is None:
         return False
 

@@ -10,7 +10,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from wotbot.auth import User, require_scopes, require_service
-from wotbot.catalog.ids import decode_thing_id
+from wotbot.catalog.addressing import ThingInPath, enter_thing
 from wotbot.auth.dependencies import ui_caller
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
@@ -312,13 +312,13 @@ async def onboard_source_resource(
 
 @router.post("/things/{thing_id:path}/refresh/preview")
 async def preview_thing_refresh(
-    thing_id: str,
+    thing_id: ThingInPath,
     request: Request,
     user: User = Depends(require_scopes(["sources:manage", "things:write"])),
 ) -> dict[str, Any]:
     try:
         return await DiscoveryService(_settings(request)).preview_thing_refresh(
-            thing_id=decode_thing_id(thing_id),
+            thing_id=thing_id,
             user_id=user.user_id,
         )
     except CredentialChallengeError as exc:
@@ -335,14 +335,14 @@ async def preview_thing_refresh(
 
 @router.post("/things/{thing_id:path}/refresh")
 async def apply_thing_refresh(
-    thing_id: str,
+    thing_id: ThingInPath,
     body: ApplyRefreshBody,
     request: Request,
     user: User = Depends(require_scopes(["sources:manage", "things:write"])),
 ) -> dict[str, Any]:
     try:
         return await DiscoveryService(_settings(request)).apply_thing_refresh(
-            thing_id=decode_thing_id(thing_id),
+            thing_id=thing_id,
             refresh_id=body.refresh_id,
             user_id=user.user_id,
         )
@@ -358,9 +358,10 @@ async def invoke_provider_action(
     request: Request,
     _service: RuntimeServiceDep,
 ) -> dict[str, object]:
+    thing_id = enter_thing(body.thing_id)
     try:
         return await DiscoveryService(_settings(request)).invoke_thing_action(
-            thing_id=body.thing_id,
+            thing_id=thing_id,
             action=body.action,
             input_data=body.input,
             uri_variables=body.uri_variables,

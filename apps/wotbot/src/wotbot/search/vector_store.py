@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.core.database import get_session_factory
 from wotbot.search.models import SearchIndexChunk
-from wotbot.tenants import current_tenant_id
+from wotbot.tenants import current_tenant_id, tenant_key
 
 
 @dataclass(frozen=True)
@@ -233,13 +233,13 @@ class SearchVectorStore:
 
                     # A queued event and a background rebuild can overlap. A
                     # superseded summary must never overwrite the new document.
-                    thing = session.get(Thing, thing_id, with_for_update={"read": True})
+                    thing = session.get(Thing, tenant_key(thing_id), with_for_update={"read": True})
                     if not thing or thing.document_hash != rows[0]["metadata_json"].get("tdHash"):
                         return
                 stmt = insert(SearchIndexChunk).values(rows)
                 session.execute(
                     stmt.on_conflict_do_update(
-                        index_elements=[SearchIndexChunk.chunk_id],
+                        index_elements=[SearchIndexChunk.tenant_id, SearchIndexChunk.chunk_id],
                         set_={
                             "thing_id": stmt.excluded.thing_id,
                             "page_content": stmt.excluded.page_content,
@@ -247,8 +247,6 @@ class SearchVectorStore:
                             "embedding": stmt.excluded.embedding,
                             "updated_at": func.now(),
                         },
-                        # Never overwrite a chunk indexed for another tenant.
-                        where=SearchIndexChunk.tenant_id == stmt.excluded.tenant_id,
                     )
                 )
 

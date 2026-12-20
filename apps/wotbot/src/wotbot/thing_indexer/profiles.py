@@ -154,7 +154,7 @@ def _event(tenant_id: str, thing_id: str):
         tenant = session.get(Tenant, tenant_id)
         if tenant is None or tenant.status != "active":
             return None
-        row = session.get(Thing, thing_id)
+        row = session.get(Thing, {"tenant_id": tenant_id, "id": thing_id})
         event = dict(row.document) if row else {}
         event.update(id=thing_id, tenantId=tenant_id, eventType="update" if row else "remove")
         return from_row(tenant), event

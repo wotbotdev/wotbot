@@ -8,6 +8,7 @@ import aiohttp
 
 from wotbot.clients._base import setting_value as _setting_value
 from wotbot.core.config import Settings
+from wotbot.tenants.thing_ids import internal_thing_id
 from wotbot.tenants.visibility import visible_thing_ids
 
 
@@ -101,10 +102,10 @@ class RdfServiceClient:
             "limit": limit,
             "use_default_graph_as_union": use_default_graph_as_union,
         }
-        # With tenants enabled the RDF service only sees this tenant's Things.
+        # The RDF service has every tenant's Things and is told which to search.
         thing_ids = await asyncio.to_thread(visible_thing_ids)
         if thing_ids is not None:
-            payload["thing_ids"] = thing_ids
+            payload["thing_ids"] = [internal_thing_id(thing_id) for thing_id in thing_ids]
         return await self._request("POST", "/rdf/query", payload)
 
     async def _request(

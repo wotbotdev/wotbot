@@ -16,6 +16,7 @@ from wotbot.jobs.records.schema import (
     validate_record_schema,
 )
 from wotbot.jobs.stores import _json_safe, iso, utc_now
+from wotbot.tenants.orm import tenant_key
 from wotbot.virtual_things.store import VirtualThingStore
 
 
@@ -33,7 +34,7 @@ class VirtualRecordStore:
 
     def thing_exists(self, thing_id: str) -> bool:
         with self._session_factory() as session:
-            return session.get(VirtualRecordThing, thing_id) is not None
+            return session.get(VirtualRecordThing, tenant_key(thing_id)) is not None
 
     def create_or_update_thing(
         self,
@@ -48,7 +49,7 @@ class VirtualRecordStore:
         schema = validate_record_schema(record_schema)
         now = utc_now()
         with self._session_factory() as session:
-            row = session.get(VirtualRecordThing, thing_id)
+            row = session.get(VirtualRecordThing, tenant_key(thing_id))
             if row is None:
                 row = VirtualRecordThing(
                     id=thing_id,
@@ -82,7 +83,7 @@ class VirtualRecordStore:
 
     def delete_thing(self, thing_id: str) -> None:
         with self._session_factory() as session:
-            row = session.get(VirtualRecordThing, thing_id)
+            row = session.get(VirtualRecordThing, tenant_key(thing_id))
             if row is not None:
                 session.delete(row)
             session.commit()
@@ -104,7 +105,7 @@ class VirtualRecordStore:
     ) -> dict[str, Any]:
         now = utc_now()
         with self._session_factory() as session:
-            thing = session.get(VirtualRecordThing, thing_id)
+            thing = session.get(VirtualRecordThing, tenant_key(thing_id))
             if thing is None:
                 raise KeyError(thing_id)
             validate_record_data(thing.record_schema, data)
@@ -210,7 +211,7 @@ class VirtualRecordStore:
             ]
 
     def _get_thing_or_404(self, session: Session, thing_id: str) -> VirtualRecordThing:
-        thing = session.get(VirtualRecordThing, thing_id)
+        thing = session.get(VirtualRecordThing, tenant_key(thing_id))
         if thing is None:
             raise KeyError(thing_id)
         return thing

@@ -10,6 +10,7 @@ from wotbot.core.config import Settings
 from wotbot.auth.actor import OPERATOR, current_actor
 from wotbot.catalog.sharing import require_usable_thing
 from wotbot.tenants.context import current_tenant_id
+from wotbot.tenants.thing_ids import internal_thing_id, plain_thing_id, without_internal_ids
 from wotbot.tenants.visibility import require_visible_thing
 
 
@@ -39,7 +40,23 @@ def _namespace(given: str | None) -> str | None:
     return f"{owner}|{given}" if given else owner
 
 
+def _with_plain_ids(answer: dict[str, Any]) -> dict[str, Any]:
+    """The runtime's answer with the Thing IDs the caller knows.
+
+    Only where the runtime puts them, never in what a device returned.
+    """
+    plain = {
+        key: plain_thing_id(value) if key in {"thing_id", "thingId"} else value
+        for key, value in answer.items()
+    }
+    if isinstance(plain.get("subscription"), dict):
+        plain["subscription"] = _with_plain_ids(plain["subscription"])
+    return plain
+
+
 class WotRuntimeClient:
+    """Calls the WoT runtime, which knows Things of all tenants by internal IDs."""
+
     def __init__(self, settings: Settings | Any) -> None:
         self._base_url = str(
             _setting_value(
@@ -128,7 +145,7 @@ class WotRuntimeClient:
             "POST",
             "/runtime/read-property",
             {
-                "thing_id": thing_id,
+                "thing_id": internal_thing_id(thing_id),
                 "property_name": property_name,
                 "uri_variables": uri_variables or {},
                 "form_index": form_index,
@@ -151,7 +168,7 @@ class WotRuntimeClient:
             "POST",
             "/runtime/write-property",
             {
-                "thing_id": thing_id,
+                "thing_id": internal_thing_id(thing_id),
                 "property_name": property_name,
                 "value": value,
                 "value_content_type": value_content_type,
@@ -178,7 +195,7 @@ class WotRuntimeClient:
             "POST",
             "/runtime/invoke-action",
             {
-                "thing_id": thing_id,
+                "thing_id": internal_thing_id(thing_id),
                 "action_name": action_name,
                 "input": input,
                 "input_content_type": input_content_type,
@@ -204,7 +221,7 @@ class WotRuntimeClient:
             "POST",
             "/runtime/observe-property",
             {
-                "thing_id": thing_id,
+                "thing_id": internal_thing_id(thing_id),
                 "property_name": property_name,
                 "uri_variables": uri_variables or {},
                 "form_index": form_index,
@@ -230,7 +247,7 @@ class WotRuntimeClient:
             "POST",
             "/runtime/subscribe-event",
             {
-                "thing_id": thing_id,
+                "thing_id": internal_thing_id(thing_id),
                 "event_name": event_name,
                 "subscription_input": subscription_input,
                 "subscription_input_content_type": subscription_input_content_type,
@@ -288,6 +305,8 @@ class WotRuntimeClient:
             data = await response.json(content_type=None)
             if response.status >= 400:
                 detail = data.get("detail") if isinstance(data, dict) else None
+                if isinstance(detail, str):
+                    detail = without_internal_ids(detail, current_tenant_id())
                 if not detail and response.status == 413:
                     detail = "Request payload too large"
                 raise ValueError(
@@ -295,4 +314,4 @@ class WotRuntimeClient:
                 )
             if not isinstance(data, dict):
                 raise TypeError("wot_runtime returned a non-object response")
-            return data
+            return _with_plain_ids(data)

@@ -180,7 +180,7 @@ class TenantRowSecurityTestCase(unittest.TestCase):
 
     def test_startup_check_refuses_missing_changed_or_added_policies(self) -> None:
         damage = {
-            "thing_sharing on things": "DROP POLICY thing_sharing ON things",
+            "thing_sharing_delete on things": "DROP POLICY thing_sharing_delete ON things",
             "tenant_isolation on jobs": "ALTER POLICY tenant_isolation ON jobs USING (true)",
             "thing_sharing on thing_credentials": (
                 "ALTER POLICY thing_sharing ON thing_credentials WITH CHECK (true)"

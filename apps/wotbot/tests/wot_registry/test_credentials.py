@@ -97,7 +97,7 @@ def test_runtime_secrets_endpoint_requires_wot_runtime_service(
         )
         assert allowed_response.status_code == 200, allowed_response.text
         assert allowed_response.json() == {
-            "urn:thing:alpha": {
+            "urn:wotbot:thing:default:urn:thing:alpha": {
                 "entries": [
                     {
                         "security_name": "basic_sc",

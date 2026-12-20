@@ -10,12 +10,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from wotbot.catalog.events.outbox import enqueue_thing_event
+from wotbot.catalog.events.payloads import TENANT_EVENT_KEY
 from wotbot.catalog.models import ThingConflictError
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
 from wotbot.jobs.records.td import build_virtual_record_td
 from wotbot.virtual_things.db import VirtualThing, VirtualThingBinding
-from wotbot.tenants.context import DEFAULT_TENANT_ID
+from wotbot.tenants.context import DEFAULT_TENANT_ID, all_tenants_scope, single_tenant_id
+from wotbot.tenants.orm import tenant_key
+from wotbot.tenants.thing_ids import internal_thing_id
 from wotbot.virtual_things.schemas import (
     DefineVirtualThingRequest,
     VirtualThingBindingSpec,
@@ -59,7 +62,7 @@ class VirtualThingStore:
         now = utc_now()
         thing_id = request.id or ""
         with self._session_factory() as session:
-            existing = session.get(VirtualThing, thing_id)
+            existing = session.get(VirtualThing, tenant_key(thing_id))
             version = (existing.version + 1) if existing is not None else 1
             if existing is None:
                 existing = VirtualThing(
@@ -79,7 +82,7 @@ class VirtualThingStore:
                 try:
                     session.flush()
                 except IntegrityError as exc:
-                    # IDs are unique across tenants, and this one is not visible here.
+                    # Another request defined it since the lookup above.
                     raise ThingConflictError(f"Thing ID '{thing_id}' is already in use") from exc
             else:
                 existing.title = request.title
@@ -111,7 +114,7 @@ class VirtualThingStore:
         newer activation's own enrichment wins. Returns whether the write was applied.
         """
         with self._session_factory() as session:
-            existing = session.get(VirtualThing, thing_id)
+            existing = session.get(VirtualThing, tenant_key(thing_id))
             if existing is None or existing.version != base_version:
                 return False
             version = existing.version + 1
@@ -177,7 +180,7 @@ class VirtualThingStore:
 
     def delete_thing(self, thing_id: str) -> None:
         with self._session_factory() as session:
-            row = session.get(VirtualThing, thing_id)
+            row = session.get(VirtualThing, tenant_key(thing_id))
             if row is None:
                 raise KeyError(thing_id)
             session.delete(row)
@@ -189,7 +192,7 @@ class VirtualThingStore:
             raise ValueError("status must be active or disabled")
         now = utc_now()
         with self._session_factory() as session:
-            row = session.get(VirtualThing, thing_id)
+            row = session.get(VirtualThing, tenant_key(thing_id))
             if row is None:
                 raise KeyError(thing_id)
             row.status = status
@@ -213,6 +216,19 @@ class VirtualThingStore:
             ).all()
             return [self._definition_from_row(session, row) for row in rows]
 
+    def list_definitions_of_all_tenants(
+        self, *, include_disabled: bool = False
+    ) -> list[tuple[str, VirtualThingDefinition]]:
+        """Every tenant's definitions with the tenant, for the virtual servient."""
+        with all_tenants_scope(), self._session_factory() as session:
+            statement = select(VirtualThing).order_by(VirtualThing.tenant_id, VirtualThing.id)
+            if not include_disabled:
+                statement = statement.where(VirtualThing.status == "active")
+            return [
+                (row.tenant_id, self._definition_from_row(session, row))
+                for row in session.scalars(statement).all()
+            ]
+
     def get_definition(
         self,
         thing_id: str,
@@ -220,7 +236,7 @@ class VirtualThingStore:
         include_disabled: bool = False,
     ) -> VirtualThingDefinition:
         with self._session_factory() as session:
-            row = session.get(VirtualThing, thing_id)
+            row = session.get(VirtualThing, tenant_key(thing_id))
             if row is None or (row.status != "active" and not include_disabled):
                 raise KeyError(thing_id)
             return self._definition_from_row(session, row)
@@ -233,7 +249,7 @@ class VirtualThingStore:
         affordance_name: str,
     ) -> VirtualThingBinding:
         with self._session_factory() as session:
-            thing = session.get(VirtualThing, thing_id)
+            thing = session.get(VirtualThing, tenant_key(thing_id))
             if thing is None or thing.status != "active":
                 raise KeyError(thing_id)
             binding = session.scalar(
@@ -256,7 +272,7 @@ class VirtualThingStore:
         affordance_name: str,
     ) -> VirtualThingRuntimeBinding:
         with self._session_factory() as session:
-            thing = session.get(VirtualThing, thing_id)
+            thing = session.get(VirtualThing, tenant_key(thing_id))
             if thing is None or thing.status != "active":
                 raise KeyError(thing_id)
             binding = session.scalar(
@@ -343,6 +359,7 @@ class VirtualThingStore:
         statement = (
             update(VirtualThing)
             .where(
+                VirtualThing.tenant_id == single_tenant_id(),
                 VirtualThing.id == thing_id,
                 VirtualThing.shared_state_version == expected_version,
             )
@@ -355,7 +372,7 @@ class VirtualThingStore:
         )
         next_version = session.scalar(statement)
         if next_version is None:
-            if session.get(VirtualThing, thing_id) is None:
+            if session.get(VirtualThing, tenant_key(thing_id)) is None:
                 raise KeyError(thing_id)
             raise VirtualThingStateConflict(
                 f"shared state for {thing_id!r} changed; retry the interaction"
@@ -376,7 +393,7 @@ class VirtualThingStore:
                 session,
                 {
                     "eventType": "virtualThingEventEmissionRequested",
-                    "id": thing_id,
+                    **_event_target(thing_id),
                     "eventName": event_name,
                     "payload": json_safe(payload),
                     "hash": f"virtual-emission:{uuid4()}",
@@ -432,7 +449,11 @@ class VirtualThingStore:
     ) -> VirtualThingDefinition:
         binding_rows = session.scalars(
             select(VirtualThingBinding)
-            .where(VirtualThingBinding.thing_id == row.id)
+            .where(
+                # The caller may be reading the definitions of all tenants.
+                VirtualThingBinding.tenant_id == row.tenant_id,
+                VirtualThingBinding.thing_id == row.id,
+            )
             .order_by(VirtualThingBinding.affordance_type, VirtualThingBinding.affordance_name)
         ).all()
         return VirtualThingDefinition(
@@ -490,11 +511,20 @@ def _binding_spec_from_row(row: VirtualThingBinding) -> VirtualThingBindingSpec:
     )
 
 
+def _event_target(thing_id: str) -> dict[str, str]:
+    """Names the Thing of an event that the virtual servient handles."""
+    return {
+        "id": thing_id,
+        TENANT_EVENT_KEY: single_tenant_id(),
+        "internalId": internal_thing_id(thing_id),
+    }
+
+
 def _definition_event(action: str, thing_id: str, version: int) -> dict[str, Any]:
     return {
         "eventType": "virtualThingDefinitionChanged",
         "action": action,
-        "id": thing_id,
+        **_event_target(thing_id),
         "hash": f"virtual-definition:{version}",
         "version": version,
         "occurredAt": utc_now().isoformat(),

@@ -22,6 +22,7 @@ from wotbot.tenants.orm import (
     TenantScoped,
     install_tenant_filter,
     tenant_filter_installed,
+    tenant_key,
 )
 
 __all__ = [
@@ -36,5 +37,6 @@ __all__ = [
     "install_tenant_filter",
     "validate_tenant_id",
     "tenant_filter_installed",
+    "tenant_key",
     "tenant_scope",
 ]

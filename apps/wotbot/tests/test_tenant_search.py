@@ -209,7 +209,13 @@ class TenantSearchTestCase(unittest.TestCase):
                 session.commit()
 
         thing_ids = sorted(thing_id for thing_id, _ in _load_all_things())
-        self.assertEqual(thing_ids, ["urn:test:alpha-lamp", "urn:test:default-lamp"])
+        self.assertEqual(
+            thing_ids,
+            [
+                "urn:wotbot:thing:alpha:urn:test:alpha-lamp",
+                "urn:wotbot:thing:default:urn:test:default-lamp",
+            ],
+        )
 
     def _create_things(self, *tenant_ids: str) -> None:
         for tenant_id in tenant_ids:
@@ -239,4 +245,4 @@ class TenantSearchTestCase(unittest.TestCase):
 
         client._request = capture  # type: ignore[method-assign]
         self._in("beta", lambda: client.query(query="SELECT * WHERE { ?s ?p ?o }", limit=5))
-        self.assertEqual(sent[0]["thing_ids"], ["urn:test:beta-lamp"])
+        self.assertEqual(sent[0]["thing_ids"], ["urn:wotbot:thing:beta:urn:test:beta-lamp"])

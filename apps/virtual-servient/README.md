@@ -25,6 +25,10 @@ wotbot VirtualThingStore
 
 Property reads and action invocations call back into `wotbot`'s virtual Thing dispatcher. Emitted events are evaluated by `wotbot`; this service owns the live WoT event emission on the produced Thing.
 
+### Things of several tenants
+
+This service produces the virtual Things of every tenant, and two tenants may use the same ID or title. `wotbot` therefore names every Thing to it by an internal ID, `urn:wotbot:thing:<tenant>:<Thing ID>`, and converts it back before a handler or a user sees it. Change events carry it as `internalId`.
+
 ## Development
 
 ### With Docker Compose

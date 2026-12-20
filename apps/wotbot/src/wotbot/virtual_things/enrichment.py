@@ -25,6 +25,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from wotbot.tenants.thing_ids import internal_thing_id
+
 logger = logging.getLogger(__name__)
 
 EnrichFn = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
@@ -45,6 +47,7 @@ class VirtualThingEnrichmentScheduler:
     def __init__(self, *, enrich: EnrichFn | None = None, apply: ApplyFn | None = None) -> None:
         self._enrich = enrich or _default_enrich
         self._apply = apply or _default_apply
+        # By internal ID: another tenant's Thing of the same ID supersedes nothing.
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
     def schedule(
@@ -61,18 +64,19 @@ class VirtualThingEnrichmentScheduler:
             logger.debug("No running event loop; skipping enrichment for %s", thing_id)
             return None
 
-        prior = self._tasks.get(thing_id)
+        key = internal_thing_id(thing_id)
+        prior = self._tasks.get(key)
         if prior is not None and not prior.done():
             prior.cancel()
 
         task = loop.create_task(self._run(thing_id, td, base_version))
-        self._tasks[thing_id] = task
-        task.add_done_callback(lambda finished, tid=thing_id: self._forget(tid, finished))
+        self._tasks[key] = task
+        task.add_done_callback(lambda finished: self._forget(key, finished))
         return task
 
-    def _forget(self, thing_id: str, task: asyncio.Task[None]) -> None:
-        if self._tasks.get(thing_id) is task:
-            self._tasks.pop(thing_id, None)
+    def _forget(self, key: str, task: asyncio.Task[None]) -> None:
+        if self._tasks.get(key) is task:
+            self._tasks.pop(key, None)
 
     async def _run(self, thing_id: str, td: dict[str, Any], base_version: int) -> None:
         try:

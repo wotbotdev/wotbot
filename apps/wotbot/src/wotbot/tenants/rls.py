@@ -61,7 +61,8 @@ TENANT_TABLES: tuple[str, ...] = (
     "thing_shares",
 )
 
-# The policies of migration ``0012_multi_tenancy`` in the form Postgres prints them.
+# The policies of ``0012_multi_tenancy``, two of them changed by ``0013_things_per_tenant``,
+# in the form Postgres prints them.
 # A migration that changes a policy must change it here as well: the service
 # does not start with any others.
 _ANY_TENANT = "(current_setting('wotbot.all_tenants'::text, true) = 'on'::text)"
@@ -69,11 +70,14 @@ _OWN_TENANT = f"((tenant_id = current_setting('wotbot.tenant_id'::text, true)) O
 _MANAGER = f"(current_setting('wotbot.thing_access'::text, true) = 'all'::text) OR {_ANY_TENANT}"
 _FOR_CALLER = "(user_id IS NULL) OR (user_id = current_setting('wotbot.user_id'::text, true))"
 _SHARED = (
-    "(EXISTS ( SELECT 1 FROM thing_shares share WHERE ((share.thing_id = things.id) AND "
-    "((share.user_id IS NULL) OR "
+    "(EXISTS ( SELECT 1 FROM thing_shares share WHERE ((share.tenant_id = things.tenant_id) AND "
+    "(share.thing_id = things.id) AND ((share.user_id IS NULL) OR "
     "(share.user_id = current_setting('wotbot.user_id'::text, true))))))"
 )
-_VISIBLE = "(EXISTS ( SELECT 1 FROM things WHERE (things.id = search_index_chunks.thing_id)))"
+_VISIBLE = (
+    "(EXISTS ( SELECT 1 FROM things WHERE ((things.tenant_id = search_index_chunks.tenant_id) "
+    "AND (things.id = search_index_chunks.thing_id))))"
+)
 
 # (table, policy) -> (kind, command, USING, WITH CHECK)
 Policy = tuple[str, str, str, str | None]
@@ -321,6 +325,6 @@ def verify_tenant_isolation(engine: Engine) -> None:
     if different:
         raise TenantIsolationError(
             "These row-level security policies are missing or not the ones WoTBot "
-            f"creates: {', '.join(different)}. Restore them as in migration "
-            "0012_multi_tenancy."
+            f"creates: {', '.join(different)}. Restore them as in the migrations "
+            "0012_multi_tenancy and 0013_things_per_tenant."
         )

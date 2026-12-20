@@ -13,7 +13,7 @@ from alembic.config import Config
 from sqlalchemy import select
 
 from tests.tenant_helpers import reset_tenants
-from wotbot.catalog.models import Thing, ThingConflictError
+from wotbot.catalog.models import Thing
 from wotbot.catalog.store import create_thing, get_thing, list_things, put_thing
 from wotbot.core.config import get_settings
 from wotbot.core.database import (
@@ -165,10 +165,11 @@ class TenantCatalogTestCase(unittest.TestCase):
         self._add_thing("alpha", "urn:test:shared")
 
         with tenant_scope("beta"), self.sessions() as session:
-            with self.assertRaises(ThingConflictError) as refused:
-                put_thing(session, "urn:test:shared", _td("urn:test:shared", title="Hijacked"))
-            self.assertNotIn("tenant", str(refused.exception))
-            session.rollback()
+            record, created = put_thing(
+                session, "urn:test:shared", _td("urn:test:shared", title="Beta's own")
+            )
+            session.commit()
+            self.assertEqual((record.tenant_id, created), ("beta", True))
 
         with tenant_scope("alpha"), self.sessions() as session:
             record = get_thing(session, "urn:test:shared")

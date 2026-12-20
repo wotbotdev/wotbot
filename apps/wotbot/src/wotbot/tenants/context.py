@@ -29,6 +29,10 @@ _current_tenant_id: ContextVar[str | None] = ContextVar(
 _all_tenants: ContextVar[bool] = ContextVar("wotbot_all_tenants", default=False)
 
 
+class TenantRequiredError(RuntimeError):
+    """Something that exists once per tenant was looked up across all tenants."""
+
+
 class InvalidTenantIdError(ValueError):
     """Raised when a tenant ID does not match the allowed slug format."""
 
@@ -46,6 +50,13 @@ def current_tenant_id() -> str:
     """Return the active tenant, or ``DEFAULT_TENANT_ID`` outside any scope."""
     tenant = _current_tenant_id.get()
     return DEFAULT_TENANT_ID if tenant is None else tenant
+
+
+def single_tenant_id() -> str:
+    """The active tenant, refusing to guess one while reading across tenants."""
+    if all_tenants_active():
+        raise TenantRequiredError("This needs one tenant, but the context spans all of them")
+    return current_tenant_id()
 
 
 def bind_platform() -> None:
