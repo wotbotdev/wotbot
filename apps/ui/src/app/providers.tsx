@@ -1,7 +1,6 @@
 'use client';
 
-import { Suspense } from 'react';
-import { usePathname, useSearchParams } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { Toaster } from 'sonner';
 import { SessionProvider } from '@/components/session-provider';
 import { ThemeProvider } from '@/components/theme-provider';
@@ -10,23 +9,6 @@ import { JobNotificationsProvider } from '@/components/jobs/job-notifications-co
 import { JobTriggerToasts } from '@/components/jobs/job-trigger-toasts';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { isPlatformPath } from '@/lib/tenant-selection';
-import { isEmbedDisabledValue } from '@/lib/embed-chat';
-
-function isEmbedChatPath(pathname: string | null): boolean {
-  return (
-    pathname === '/embed/chat' || pathname?.startsWith('/embed/chat/') === true
-  );
-}
-
-function JobTriggerToastsGate() {
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const embedJobEventsDisabled =
-    isEmbedChatPath(pathname) &&
-    isEmbedDisabledValue(searchParams?.get('jobEvents') ?? null);
-
-  return <JobTriggerToasts enabled={!embedJobEventsDisabled} />;
-}
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -38,9 +20,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
         ) : (
           <JobDetailProvider>
             <JobNotificationsProvider>
-              <Suspense fallback={null}>
-                <JobTriggerToastsGate />
-              </Suspense>
+              <JobTriggerToasts />
               <TooltipProvider>{children}</TooltipProvider>
             </JobNotificationsProvider>
           </JobDetailProvider>

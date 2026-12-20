@@ -16,7 +16,6 @@ type ResolvedTheme = 'light' | 'dark';
 interface ThemeContextValue {
   theme: Theme;
   resolvedTheme: ResolvedTheme;
-  setForcedTheme: (theme: Theme | null) => void;
   setTheme: (theme: Theme) => void;
 }
 
@@ -65,13 +64,10 @@ export function ThemeProvider({
   const [theme, setThemeState] = useState<Theme>(() =>
     storedTheme(defaultTheme),
   );
-  const [forcedTheme, setForcedThemeState] = useState<Theme | null>(null);
   const [systemResolvedTheme, setSystemResolvedTheme] = useState<ResolvedTheme>(
     () => systemTheme(),
   );
-  const effectiveTheme = forcedTheme ?? theme;
-  const resolvedTheme =
-    effectiveTheme === 'system' ? systemResolvedTheme : effectiveTheme;
+  const resolvedTheme = theme === 'system' ? systemResolvedTheme : theme;
 
   useEffect(() => {
     applyTheme(resolvedTheme);
@@ -103,18 +99,13 @@ export function ThemeProvider({
     setThemeState(nextTheme);
   }, []);
 
-  const setForcedTheme = useCallback((nextTheme: Theme | null) => {
-    setForcedThemeState(nextTheme);
-  }, []);
-
   const value = useMemo(
     () => ({
-      theme: effectiveTheme,
+      theme,
       resolvedTheme,
-      setForcedTheme,
       setTheme,
     }),
-    [effectiveTheme, resolvedTheme, setForcedTheme, setTheme],
+    [theme, resolvedTheme, setTheme],
   );
 
   return (
