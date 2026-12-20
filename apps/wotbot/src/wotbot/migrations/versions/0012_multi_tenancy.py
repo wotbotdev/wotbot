@@ -20,6 +20,7 @@
   restrictive policies admit only the Things the caller may see (see
   ``wotbot.catalog.sharing``) and let only Thing managers write Things, shares
   and credentials, or see credentials.
+* Search compares with everything the caller may see, so its vector index goes.
 
 Migrations keep running as the configured user, which owns the tables and is
 therefore not subject to the (non-forced) policies. Roles are shared by all
@@ -74,6 +75,8 @@ _TENANT_REFERENCES = (
 
 # Tables under the tenant policy (``wotbot.tenants.rls.TENANT_TABLES``).
 _TENANT_TABLES = (*_TENANT_COLUMNS, "users", "thing_shares")
+
+_VECTOR_INDEX = "idx_search_index_chunks_embedding_hnsw"
 
 _TENANT_RULE = (
     "tenant_id = current_setting('wotbot.tenant_id', true) "
@@ -137,6 +140,7 @@ def upgrade() -> None:
             f"fk_{table}_tenant_id", table, "tenants", ["tenant_id"], ["id"], ondelete="RESTRICT"
         )
     _create_platform_audit()
+    op.drop_index(_VECTOR_INDEX, table_name="search_index_chunks", if_exists=True)
     _enable_row_security()
 
 
@@ -484,6 +488,19 @@ def downgrade() -> None:
     op.execute(f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {_ROLE}")
     op.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {_ROLE}")
     op.execute(f"REVOKE USAGE ON SCHEMA public FROM {_ROLE}")
+
+    # As in 0001. pgvector cannot index more than 2000 dimensions this way.
+    op.execute(f"""
+        DO $$
+        BEGIN
+            IF (SELECT atttypmod FROM pg_attribute WHERE attname = 'embedding'
+                AND attrelid = 'search_index_chunks'::regclass) <= 2000 THEN
+                CREATE INDEX {_VECTOR_INDEX} ON search_index_chunks
+                    USING hnsw (embedding vector_cosine_ops);
+            END IF;
+        END
+        $$
+    """)
 
     op.execute("UPDATE api_keys SET scopes = scopes - 'things:operate'")
     op.drop_table("platform_audit")

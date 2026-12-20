@@ -245,14 +245,16 @@ def upgrade() -> None:
         ["thing_id"],
         if_not_exists=True,
     )
-    op.create_index(
-        "idx_search_index_chunks_embedding_hnsw",
-        "search_index_chunks",
-        ["embedding"],
-        postgresql_using="hnsw",
-        postgresql_ops={"embedding": "vector_cosine_ops"},
-        if_not_exists=True,
-    )
+    # pgvector cannot index more dimensions. 0012 drops this index again.
+    if vector_dimensions <= 2000:
+        op.create_index(
+            "idx_search_index_chunks_embedding_hnsw",
+            "search_index_chunks",
+            ["embedding"],
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+            if_not_exists=True,
+        )
 
     op.create_table(
         "jobs",

@@ -168,14 +168,14 @@ class SearchVectorStore:
         limit: int,
     ) -> list[SearchIndexMatch]:
         distance = SearchIndexChunk.embedding.cosine_distance(query_embedding)
-        # Compare with everything the caller may see. The HNSW index would first
-        # pick the nearest 40 chunks of all tenants, and row-level security then
-        # drops those of other tenants and of Things not shared with the caller,
-        # often all of them. Its iterative scans miss matches as well. Ordering by
-        # an expression keeps Postgres from using that index.
+        # Compares with everything the caller may see, so there must be no vector
+        # index. An HNSW index would first pick the nearest 40 chunks of all
+        # tenants, and row-level security then drops those of other tenants and of
+        # Things not shared with the caller, often all of them. Its iterative
+        # scans miss matches as well.
         stmt = (
             select(SearchIndexChunk, distance)
-            .order_by(distance + 0, SearchIndexChunk.chunk_id)
+            .order_by(distance, SearchIndexChunk.chunk_id)
             .limit(limit)
         )
         with self._session_factory() as session:

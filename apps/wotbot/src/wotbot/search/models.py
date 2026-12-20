@@ -14,15 +14,8 @@ from wotbot.tenants import TenantScoped
 
 class SearchIndexChunk(TenantScoped, Base):
     __tablename__ = "search_index_chunks"
-    __table_args__ = (
-        Index("idx_search_index_chunks_thing_id", "thing_id"),
-        Index(
-            "idx_search_index_chunks_embedding_hnsw",
-            "embedding",
-            postgresql_using="hnsw",
-            postgresql_ops={"embedding": "vector_cosine_ops"},
-        ),
-    )
+    # No vector index: see SearchVectorStore._query_similar_sync.
+    __table_args__ = (Index("idx_search_index_chunks_thing_id", "thing_id"),)
 
     chunk_id: Mapped[str] = mapped_column(Text, primary_key=True)
     thing_id: Mapped[str] = mapped_column(Text, nullable=False)
