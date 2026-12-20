@@ -16,6 +16,7 @@ import {
   stopAll,
 } from "./manager.js";
 import { getWot, shutdownWot } from "./servient.js";
+import { thingPath } from "./td.js";
 import type { VirtualThingBinding, VirtualThingDefinition } from "./types.js";
 
 // This service runs the virtual Things of every tenant. Whatever happens to one
@@ -47,7 +48,10 @@ function define(
     title: "Panel",
     description: "",
     td: {
-      properties: { value: { type: "string", observable: true } },
+      properties: {
+        value: { type: "string", observable: true },
+        fixed: { type: "string" },
+      },
       events: { signal: { data: { type: "string" } } },
     },
     version: 1,
@@ -141,6 +145,29 @@ async function subscribe(
   return request;
 }
 
+/** Sends a GET request and returns the status of the answer, if there is one. */
+async function status(
+  thingId: string,
+  path: string,
+  headers: http.OutgoingHttpHeaders = {},
+): Promise<number | undefined> {
+  const [form] = catalog.get(thingId).events.signal.forms;
+  const request = http.get({
+    host: "127.0.0.1",
+    port: new URL(form.href).port,
+    path: path.replace("{thing}", thingPath(thingId)),
+    headers,
+    signal: AbortSignal.timeout(500),
+  });
+  try {
+    const [response] = await once(request, "response");
+    response.resume();
+    return response.statusCode;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Makes node-wot give up a quiet subscription soon instead of in an hour. */
 function shortenQuietHour(): void {
   const setTimeout = http.ServerResponse.prototype.setTimeout;
@@ -183,6 +210,22 @@ test("a deleted virtual Thing may have had an observed property", async () => {
   await sleep(300);
   observer.destroy();
   assert.deepEqual(uncaught.splice(0), []);
+});
+
+test("a request that node-wot fails on is refused", async () => {
+  await reconcileDefinition(define(ALPHA));
+
+  assert.deepEqual(
+    [
+      await status(ALPHA, "//"),
+      await status(ALPHA, "/{thing}", { Host: "[" }),
+      await status(ALPHA, "/{thing}/properties/fixed/observable"),
+      await status(ALPHA, "/{thing}/events/signal?filter=%"),
+    ],
+    [400, 400, 400, 400],
+  );
+  assert.deepEqual(uncaught.splice(0), []);
+  assert.equal(await status(ALPHA, "/{thing}"), 200);
 });
 
 /**
