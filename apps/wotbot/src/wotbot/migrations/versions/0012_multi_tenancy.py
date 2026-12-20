@@ -7,7 +7,8 @@
 * Users with roles, their login sessions and sign-ins in progress; API keys and
   chats remember the user they belong to.
 * Jobs and panels remember who made them; existing ones take the API key of
-  the agent conversation they came from.
+  the agent conversation they came from, or of the job that made them. A job
+  whose conversation is gone waits for an administrator to take it over.
 * Short-lived run tokens with which code the agent runs reaches devices.
 * Things shared with people of the tenant, to view or to use. Existing Things
   are shared with their whole tenant to view, so nobody loses sight of them.
@@ -75,6 +76,41 @@ _TENANT_REFERENCES = (
 
 # Tables under the tenant policy (``wotbot.tenants.rls.TENANT_TABLES``).
 _TENANT_TABLES = (*_TENANT_COLUMNS, "users", "thing_shares")
+
+# Who made each existing job and panel. No users exist yet, so only API keys own
+# anything. Agent conversations belong to a key but are deleted after their
+# retention period. ``lost`` marks jobs whose conversation is gone, which may
+# have been a key's. Jobs made without a conversation say ``manual:<id>``, and a
+# job made by another job's run belongs to whoever owns that one. The artifact
+# list of the agent API outlives conversations and still names a panel's key.
+ORIGINS = """
+    WITH RECURSIVE job_origin AS (
+        SELECT job.id, job.job_thread_id, thread.owner_api_key_id AS owner,
+            thread.id IS NULL AND job.created_from_thread_id <> 'manual:' || job.id AS lost
+        FROM jobs AS job
+        LEFT JOIN threads AS thread ON thread.id = job.created_from_thread_id
+        WHERE NOT EXISTS (
+            SELECT 1 FROM jobs AS parent WHERE parent.job_thread_id = job.created_from_thread_id
+        )
+        UNION ALL
+        SELECT job.id, job.job_thread_id, parent.owner, parent.lost
+        FROM jobs AS job JOIN job_origin AS parent
+            ON parent.job_thread_id = job.created_from_thread_id
+    ), panel_origin AS (
+        SELECT panel.id, CASE
+            WHEN job.id IS NOT NULL THEN job.owner
+            WHEN thread.id IS NOT NULL THEN thread.owner_api_key_id
+            ELSE (
+                SELECT artifact.owner FROM panel_versions AS version
+                JOIN a2a_artifacts AS artifact ON artifact.panel_version_id = version.id
+                WHERE version.panel_id = panel.id AND version.version = 1
+                ORDER BY artifact.created_at LIMIT 1
+            ) END AS owner
+        FROM panels AS panel
+        LEFT JOIN threads AS thread ON thread.id = panel.source_thread_id
+        LEFT JOIN job_origin AS job ON job.job_thread_id = panel.source_thread_id
+    )
+"""
 
 _VECTOR_INDEX = "idx_search_index_chunks_embedding_hnsw"
 
@@ -312,15 +348,6 @@ def _add_owners() -> None:
         op.add_column(table, sa.Column("owner_user_id", sa.Text()))
         op.add_column(table, sa.Column("owner_api_key_id", sa.Text()))
         op.create_index(index, table, ["owner_user_id"])
-    # No users exist yet, so only agent API conversations have an owner.
-    op.execute(
-        "UPDATE jobs AS job SET owner_api_key_id = thread.owner_api_key_id "
-        "FROM threads AS thread WHERE thread.id = job.created_from_thread_id"
-    )
-    op.execute(
-        "UPDATE panels AS panel SET owner_api_key_id = thread.owner_api_key_id "
-        "FROM threads AS thread WHERE thread.id = panel.source_thread_id"
-    )
     op.add_column(
         "jobs", sa.Column("queue_revision", sa.Integer(), nullable=False, server_default="0")
     )
@@ -331,10 +358,22 @@ def _add_owners() -> None:
     op.create_check_constraint(
         "ck_jobs_reassignment", "jobs", "NOT requires_reassignment OR NOT enabled"
     )
-    op.execute("""UPDATE jobs SET enabled=false, requires_reassignment=true,
-        queue_revision=queue_revision+1, next_run_at=NULL,
-        last_error='Owner lost tenant access. Reassign before enabling.'
+    for table, origin in (("jobs", "job_origin"), ("panels", "panel_origin")):
+        op.execute(
+            f"{ORIGINS} UPDATE {table} AS item SET owner_api_key_id = origin.owner "
+            f"FROM {origin} AS origin WHERE origin.id = item.id"
+        )
+    pause = """enabled = false, requires_reassignment = true,
+        queue_revision = queue_revision + 1, next_run_at = NULL"""
+    op.execute(f"""UPDATE jobs SET {pause},
+        last_error = 'Owner lost tenant access. Reassign before enabling.'
         WHERE owner_api_key_id IN (SELECT id FROM api_keys WHERE tenant_id IS NULL)""")
+    # Without an owner a job runs with administrator rights. Let an
+    # administrator decide that, since the job may have been an agent key's.
+    op.execute(f"""{ORIGINS} UPDATE jobs AS item SET {pause},
+        last_error = 'The conversation that created this job no longer exists, so its '
+            'owner is unknown. Reassign before enabling.'
+        FROM job_origin AS origin WHERE origin.id = item.id AND origin.lost""")
 
 
 def _create_thing_shares() -> None:

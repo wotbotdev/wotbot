@@ -65,6 +65,9 @@ export function JobDetailsPage({
     handleCancel,
     handleDelete,
   } = useJobDetails(jobId, { onDeleted });
+  const ownerless = job?.requires_reassignment;
+  const mayTakeOver =
+    can('jobs:manage') && Boolean(ownerless || job?.owner_api_key_id);
 
   return (
     <div className="space-y-5">
@@ -84,12 +87,15 @@ export function JobDetailsPage({
         onDelete={handleDelete}
       />
 
-      {job?.requires_reassignment && can('jobs:manage') && (
+      {job && mayTakeOver && (
         <Alert>
-          <AlertTitle>Administrator required</AlertTitle>
+          <AlertTitle>
+            {ownerless ? 'Administrator required' : 'Owned by an API key'}
+          </AlertTitle>
           <AlertDescription>
-            This job lost its tenant owner during the upgrade. Review its
-            actions before resuming it. Assigning an owner leaves it paused.
+            {ownerless
+              ? 'This job lost its tenant owner during the upgrade. Review its actions before resuming it. Assigning an owner leaves it paused.'
+              : 'This job can only do what its key may do. To run it with the rights of an administrator instead, pause it and review its actions first. It stays paused until you resume it.'}
             <form
               className="mt-2 flex flex-wrap gap-2"
               onSubmit={async (event) => {
@@ -124,7 +130,12 @@ export function JobDetailsPage({
                   required
                 />
               )}
-              <Button size="sm">
+              <Button
+                size="sm"
+                disabled={
+                  !ownerless && (job.enabled || Boolean(job.active_run_id))
+                }
+              >
                 {login === 'none' ? 'Assign administrator' : 'Take ownership'}
               </Button>
             </form>

@@ -332,7 +332,12 @@ def reassign_job(
     session: SessionDep,
     user: User = Depends(require_scopes(["jobs:manage"])),
 ):
-    """Recover a migrated job without re-enabling or transferring its old threads."""
+    """Give an administrator a job without re-enabling or transferring its old threads.
+
+    For jobs the upgrade left without an owner, and for jobs of API keys: those
+    stop doing anything useful once their key is revoked or lacks a scope, and a
+    key's scopes cannot be changed.
+    """
     from wotbot.core.time import utc_now
     from wotbot.jobs.db import JobRecord
     from wotbot.users.models import UserAccount
@@ -342,8 +347,14 @@ def reassign_job(
     job = session.scalar(select(JobRecord).where(JobRecord.id == job_id).with_for_update())
     if not job:
         raise HTTPException(404, "Job not found")
-    if not job.requires_reassignment or job.enabled:
-        raise HTTPException(409, "This job does not require reassignment")
+    if not job.requires_reassignment:
+        if job.owner_api_key_id is None:
+            raise HTTPException(409, "This job does not require reassignment")
+        # Pausing also ends its event subscription, which belongs to the key.
+        if job.enabled or job.active_run_id:
+            raise HTTPException(
+                409, "Pause this job, and let its current run finish or cancel it, first"
+            )
     target = UserAccount.id == user.account_id
     if user.auth_type == "development":
         target = UserAccount.email == (body.administrator_email or "").strip().lower()

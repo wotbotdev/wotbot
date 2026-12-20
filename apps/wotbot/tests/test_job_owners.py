@@ -35,6 +35,7 @@ from wotbot.jobs.schemas import CreateJobRequest, EventTrigger
 from wotbot.jobs.service import JobService
 from wotbot.jobs.stores import JobStore
 from wotbot.tenants import tenant_scope
+from wotbot.tenants.router import router as tenants_router
 from wotbot.tenants.store import create_tenant
 from wotbot.users.store import create_session, create_user, get_account
 
@@ -458,6 +459,49 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
             session.commit()
         result = await executor.run_job(job.id, {"source": "manual"})
         self.assertEqual(result["error"], _OWNER_GONE)
+
+    async def test_admins_take_over_a_paused_job_of_a_key(self) -> None:
+        runtime = self._event_jobs()
+        self.client.app.include_router(tenants_router)
+        mia, mia_headers = self._user("mia@example.org")
+        ada, ada_headers = self._user("ada@example.org", "admin")
+        with self.sessions() as session:
+            key, _ = create_api_key(
+                session, "integration", "integration", ["agent:invoke"], tenant_id="alpha"
+            )
+        self._share("urn:alpha:door", mia)
+        request = CreateJobRequest(name="Watch", **_watching("door"))
+        with (
+            tenant_scope("alpha"),
+            actor_scope(Actor(scopes=frozenset({"things:write"}), api_key_id=key.id)),
+        ):
+            job = await self.client.app.state.service.create_job(request)
+        path, take = f"/jobs/{job.id}", f"/api/tenant/jobs/{job.id}/reassign"
+        self.assertEqual(
+            [namespace for namespace, *_ in runtime.active.values()], [f"key:alpha:{key.id}"]
+        )
+
+        self._request("POST", take, mia_headers, {}, status=403)
+        # While it is enabled, its subscription belongs to the key.
+        self.assertIn("Pause", self._request("POST", take, ada_headers, {}, status=409)["detail"])
+        self._request("PATCH", path, ada_headers, {"enabled": False})
+        self._request("POST", take, ada_headers, {})
+
+        taken = self._request("GET", path, ada_headers)
+        self.assertEqual(
+            (taken["owner_user_id"], taken["owner_api_key_id"], taken["enabled"]),
+            (ada.user_id, None, False),
+        )
+        self._request("PATCH", path, ada_headers, {"enabled": True})
+        self.assertEqual(
+            [namespace for namespace, *_ in runtime.active.values()], [f"user:alpha:{ada.user_id}"]
+        )
+        # People's jobs stay theirs.
+        theirs = self._watch(mia_headers)
+        self._request("PATCH", f"/jobs/{theirs['id']}", mia_headers, {"enabled": False})
+        self._request(
+            "POST", f"/api/tenant/jobs/{theirs['id']}/reassign", ada_headers, {}, status=409
+        )
 
     async def test_jobs_cannot_be_created_on_nobodys_behalf(self) -> None:
         with patch.object(actor_module, "_unbound", None):

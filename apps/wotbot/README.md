@@ -331,15 +331,20 @@ The migrations create `wotbot_app` and grant it to the configured user, which th
 The last single-tenant revision is `0011_panel_narrow_screenshot`. Migration `0012_multi_tenancy` creates the default tenant, assigns existing workspace data to it and introduces separate platform administration. Fresh databases can go directly to head.
 
 1. Stop all application services and back up the database. Startup automatically upgrades the schema. Use the same `REGISTRY_DATABASE_URL`, migration role, OIDC settings and current `INIT_ADMIN_TOKEN` for the inventory and upgrade. The token identifies the bootstrap key by its hash. If the internal credential has the same value, change `INTERNAL_API_KEY` across services.
-2. From `apps/wotbot` in the new checkout, bring older databases up to the last single-tenant revision, then run the read-only inventory. Review the initial sign-in provider, affected keys, jobs, threads and panels privately.
+2. From `apps/wotbot` in the new checkout, bring older databases up to the last single-tenant revision, then run the read-only inventory. Review the initial sign-in provider, affected keys, jobs, threads and panels privately. `agent_keys_losing_tools` lists the keys whose agents could use every tool so far, as the README of 0.3.0 suggested, and the scopes they lack for that from now on.
 
    ```bash
    python -m alembic -c src/wotbot/alembic.ini upgrade 0011_panel_narrow_screenshot
    python -m wotbot.tenants.preflight
    ```
 
-3. Run `python -m alembic -c src/wotbot/alembic.ini upgrade head` and start the updated services together. [Set up tenant sign-in](#upgrading-tenant-sign-in) and invite a tenant administrator. The configured bootstrap key and keys with `platform:manage` retain only platform access. Other keys belong to the default tenant. As a tenant administrator, issue replacement integration keys through **Settings → API keys** or `POST /api/keys`. Update clients including MCP and A2A.
-4. Jobs and panels inherit the API key of their source conversation. Jobs owned by platform keys stay disabled. In the tenant workspace, review each affected job and select **Take ownership**. In development mode provide an active tenant administrator's email. The equivalent request is `POST /api/tenant/jobs/{id}/reassign` with `{}` for signed-in administrators or `{"administrator_email":"ada@example.org"}` in development. Resume the job separately. Old queue entries remain invalid.
+3. Run `python -m alembic -c src/wotbot/alembic.ini upgrade head` and start the updated services together. [Set up tenant sign-in](#upgrading-tenant-sign-in) and invite a tenant administrator. The configured bootstrap key and keys with `platform:manage` retain only platform access. Other keys belong to the default tenant. As a tenant administrator, issue replacement integration keys with [the scopes they need](#what-the-agent-may-do-for-someone) through **Settings → API keys** or `POST /api/keys`; the scopes of an existing key cannot be changed. Update clients including MCP and A2A.
+4. Jobs and panels inherit the API key of their source conversation, or of the job that made them. These jobs need attention in the tenant workspace:
+   - Jobs owned by platform keys stay disabled.
+   - Jobs whose source conversation no longer exists are paused, because their owner is unknown: agent conversations are deleted after `A2A_TASK_RETENTION_DAYS`. This includes jobs from chats that somebody deleted.
+   - Jobs of other keys keep running, but only with the scopes of their key. Those of revoked keys fail.
+
+   Review each affected job and select **Take ownership**, after pausing it if it is enabled. It then runs with the rights of that administrator. In development mode provide an active tenant administrator's email. The equivalent request is `POST /api/tenant/jobs/{id}/reassign` with `{}` for signed-in administrators or `{"administrator_email":"ada@example.org"}` in development. Resume the job separately. Old queue entries remain invalid.
 5. For a full rollback, restore the backup. A schema downgrade cannot recover previous key scopes or job schedules. It refuses to discard additional tenants, user accounts or platform audit history.
 
 ### Platform controls
@@ -455,7 +460,7 @@ Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wo
 
 ### Jobs belong to whoever creates them
 
-A job belongs to the person who created it, through a chat or the jobs API, or to the API key whose agent run created it (a key a user created counts as that user). Only the owner, and keys or users with `jobs:manage` (admins), see the job, its runs and its events, change, run or delete it. To everyone else it does not exist (404). A run acts for the owner with the rights they have when it runs, so a job never does more than its owner could do now. If the owner has been deactivated or deleted, or the key revoked, each due run fails with a message saying so; an admin can delete the job.
+A job belongs to the person who created it, through a chat or the jobs API, or to the API key whose agent run created it (a key a user created counts as that user). Only the owner, and keys or users with `jobs:manage` (admins), see the job, its runs and its events, change, run or delete it. To everyone else it does not exist (404). A run acts for the owner with the rights they have when it runs, so a job never does more than its owner could do now. If the owner has been deactivated or deleted, or the key revoked, each due run fails with a message saying so. An admin can delete the job, or take over one that belongs to a key once it is paused (**Take ownership** on the job's page); it then runs with the admin's rights.
 
 Jobs created without sign-in have no owner: they run for the operator and only `jobs:manage` sees them. Existing jobs took the owner of the chat or agent API conversation they were created from.
 

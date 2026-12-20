@@ -482,6 +482,128 @@ def test_upgrade_from_0011_recognizes_bootstrap_key_without_platform_scope(monke
         }
 
 
+def test_upgrade_keeps_owners_and_pauses_jobs_of_unknown_origin(capsys):
+    import json
+
+    from wotbot.tenants.preflight import main as inventory
+
+    config = _alembic_config()
+    command.downgrade(config, "0011_panel_narrow_screenshot")
+    try:
+        with get_connection_pool().connection() as conn:
+            for key, scopes, active in (
+                ("agent", ["agent:invoke"], True),
+                ("editor", ["agent:invoke", "things:read", "things:write"], True),
+                ("reader", ["things:read"], True),
+                ("revoked", ["agent:invoke"], False),
+                ("platform", ["platform:manage"], True),
+            ):
+                conn.execute(
+                    """INSERT INTO api_keys
+                    (id, key_prefix, key_hash, name, scopes, user_id, is_active)
+                    VALUES (%s, %s, %s, %s, %s, 'admin', %s)""",
+                    (key, key, key, key, json.dumps(scopes), active),
+                )
+            conn.execute("""INSERT INTO threads
+                (id, title, created_at, updated_at, kind, visible, owner_api_key_id) VALUES
+                ('of-agent', 'A', '', '', 'a2a', false, 'agent'),
+                ('of-revoked', 'A', '', '', 'a2a', false, 'revoked'),
+                ('chat', 'Chat', '', '', 'chat', true, NULL)""")
+            # Agent conversations are deleted after a while, unlike what they made.
+            for job, source in (
+                ("by-agent", "of-agent"),
+                ("by-job", "run-by-agent"),
+                ("by-job-of-job", "run-by-job"),
+                ("by-revoked", "of-revoked"),
+                ("in-chat", "chat"),
+                ("without-chat", "manual:without-chat"),
+                ("unknown", "deleted"),
+                ("by-unknown", "run-unknown"),
+            ):
+                conn.execute(
+                    """INSERT INTO jobs (id, name, created_from_thread_id, job_thread_id, action,
+                    trigger_kind, trigger, output, created_at, updated_at, next_run_at)
+                    VALUES (%s, 'Report', %s, %s, '{"kind":"prompt"}', 'time', '{"kind":"time"}',
+                    '{"kind":"narrative"}', now(), now(), now())""",
+                    (job, source, f"run-{job}"),
+                )
+            for panel, source in (
+                ("from-job", "run-by-job"),
+                ("from-chat", "chat"),
+                ("listed", "deleted"),
+                ("changed", "deleted"),
+                ("other", "deleted"),
+            ):
+                conn.execute(
+                    """INSERT INTO panels (id, title, html, capabilities, source_thread_id)
+                    VALUES (%s, 'Panel', '', '[]', %s)""",
+                    (panel, source),
+                )
+            # The agent API still lists its first version, or one it changed later.
+            for panel, version in (("listed", 1), ("changed", 2), ("from-chat", 1)):
+                conn.execute(
+                    """INSERT INTO panel_versions (id, panel_id, version, title, html, capabilities)
+                    VALUES (%s, %s, %s, 'Panel', '', '[]')""",
+                    (panel, panel, version),
+                )
+                conn.execute(
+                    """INSERT INTO a2a_artifacts (id, task_id, owner, panel_version_id, name,
+                    media_type, metadata, created_at)
+                    VALUES (%s, 'task', 'agent', %s, 'Panel', 'text/html', '{}', now())""",
+                    (panel, panel),
+                )
+        inventory()
+        report = json.loads(capsys.readouterr().out)
+    finally:
+        command.upgrade(config, "head")
+
+    def ids(section):
+        return [row["id"] for row in report[section]]
+
+    assert {row["id"]: row["missing"] for row in report["agent_keys_losing_tools"]} == {
+        "agent": [
+            "things:read",
+            "things:operate",
+            "things:write",
+            "things:delete",
+            "search:read",
+            "sources:manage",
+        ],
+        "editor": ["things:delete", "search:read", "sources:manage"],
+    }
+    assert ids("jobs_of_agent_keys_losing_tools") == ["by-agent", "by-job", "by-job-of-job"]
+    assert ids("jobs_of_revoked_keys") == ["by-revoked"]
+    assert ids("jobs_paused_without_conversation") == ["by-unknown", "unknown"]
+    assert ids("jobs") == ids("panels") == []
+
+    with get_connection_pool().connection() as conn:
+        jobs = {
+            row["id"]: (row["owner_api_key_id"], row["enabled"], row["requires_reassignment"])
+            for row in conn.execute("SELECT * FROM jobs")
+        }
+        panels = {
+            row["id"]: row["owner_api_key_id"] for row in conn.execute("SELECT * FROM panels")
+        }
+        conn.execute("TRUNCATE api_keys, threads, jobs, panels, a2a_artifacts CASCADE")
+    assert jobs == {
+        "by-agent": ("agent", True, False),
+        "by-job": ("agent", True, False),
+        "by-job-of-job": ("agent", True, False),
+        "by-revoked": ("revoked", True, False),
+        "in-chat": (None, True, False),
+        "without-chat": (None, True, False),
+        "unknown": (None, False, True),
+        "by-unknown": (None, False, True),
+    }
+    assert panels == {
+        "from-job": "agent",
+        "from-chat": None,
+        "listed": "agent",
+        "changed": None,
+        "other": None,
+    }
+
+
 def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignment(capsys):
     import asyncio
     import json
