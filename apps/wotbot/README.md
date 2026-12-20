@@ -344,6 +344,8 @@ Migration `0014_groups` keeps all data. Stop every WoTBot process and update the
 
 A downgrade is refused for the same reason while groups exist. The message names them; delete them first.
 
+Migration `0015_login_groups` adds groups and accounts that come from the sign-in provider. It changes nothing until a tenant gets a rule for joining or a group is linked. Everyone signs in once more after the update, because the provider settings now include the claim for groups.
+
 ### Upgrading platform accounts and keys
 
 The last single-tenant revision is `0011_panel_narrow_screenshot`. Migration `0012_multi_tenancy` creates the default tenant, assigns existing workspace data to it and introduces separate platform administration. Fresh databases can go directly to head.
@@ -482,6 +484,8 @@ Admins create groups under **Settings → Groups** and put members of the tenant
 
 `GET` and `POST /api/groups` list and create groups, `PATCH` and `DELETE /api/groups/{id}` rename and delete one, and `PUT` and `DELETE /api/groups/{id}/members/{user_id}` change who is in it. Being in a group gives access to Things, so all of them need both `users:manage` and `things:write`. Members cannot list groups; Postgres shows them only their own memberships.
 
+A group can take its members from a group of the sign-in provider instead: link it with `login_group`, in the group's dialog or with `PATCH /api/groups/{id}` and e.g. `{"login_group": "/lakeside"}`. At every sign-in WoTBot puts the person into exactly those linked groups that the ID token names. A name starting with `/` is a path, as Keycloak sends them, and includes the groups below it. Linking removes members added by hand, and while a group is linked nobody can be added or removed by hand (`409`). `null` unlinks it and keeps the members it has. WoTBot ignores the provider's groups that no group is linked to and creates none by itself.
+
 ### Jobs belong to whoever creates them
 
 A job belongs to the person who created it, through a chat or the jobs API, or to the API key whose agent run created it (a key a user created counts as that user). Only the owner, and keys or users with `jobs:manage` (admins), see the job, its runs and its events, change, run or delete it. To everyone else it does not exist (404). A run acts for the owner with the rights they have when it runs, so a job never does more than its owner could do now. If the owner has been deactivated or deleted, or the key revoked, each due run fails with a message saying so. An admin can delete the job, or take over one that belongs to a key once it is paused (**Take ownership** on the job's page); it then runs with the admin's rights.
@@ -500,16 +504,28 @@ Use [named providers or bundled Dex](../../deploy/dex/README.md). The API loads 
 
 1. `/login` asks for a tenant ID. `/t/{tenant_id}/login` and `/platform/login` start sign-in directly. The UI sends `POST /api/auth/login` with `{"context":"tenant","tenant_id":"acme","return_to":"/settings"}` or `{"context":"platform"}`. A one-use state, PKCE verifier, nonce, destination and provider version are bound for ten minutes. The browser holds a matching HttpOnly state cookie.
 2. The UI sends the code, state, provider ID and optional response issuer to `POST /api/auth/callback`. Both routes require the UI server credential. The backend checks the intended provider before redeeming the code and validates the signed token, exact issuer, audience, expiry and nonce.
-3. Identity matching is scoped to the destination. A verified email can bind an invitation on first login. Subsequent logins require the bound issuer and subject. Only the platform login can provision an allowlisted platform account. Removing that address from the list disables platform access after restart. Each tenant has independent invitations, roles and ownership even if the same person uses one provider across several tenants.
+3. Identity matching is scoped to the destination. A verified email can bind an invitation on first login. Subsequent logins require the bound issuer and subject. If the tenant has a rule for joining, someone who meets it gets a new member account instead of being refused. Only the platform login can provision an allowlisted platform account. Removing that address from the list disables platform access after restart. Each tenant has independent invitations, roles and ownership even if the same person uses one provider across several tenants.
 4. A WoTBot session lasts up to `SESSION_TTL_HOURS`. Logout revokes it and uses the original provider’s logout endpoint if available. A provider assignment change ends tenant sessions and invalidates outstanding logins. Changing a provider’s credentials or settings invalidates existing sessions through its configuration version.
 
 #### Managing authentication
 
-Platform administrators list providers and assignments at `GET /api/platform/auth-providers` and test discovery and signing keys at `POST /api/platform/auth-providers/{id}/test`. The interactive test uses `?interactive=true` and a separate browser tab. It verifies an actual sign-in without issuing a session or binding an account. Test using an authorized account for that provider.
+Platform administrators list providers and assignments at `GET /api/platform/auth-providers` and test discovery and signing keys at `POST /api/platform/auth-providers/{id}/test`. The answer names configured scopes that the provider does not offer (`missing_scopes`); many providers then refuse every sign-in, so leave those out of `scopes`. The interactive test uses `?interactive=true` and a separate browser tab. It verifies an actual sign-in without issuing a session or binding an account, and shows the email address, groups and other claims that arrived. Test using an authorized account for that provider.
 
 Provide `oidc_provider` on `POST /api/tenants` in OIDC mode. To change it, send `PATCH /api/tenants/{id}` with e.g. `{"oidc_provider":"customer"}` or use **Tenants → Manage → Authentication**. The pre-created default tenant and development tenants without a provider remain inaccessible until assigned. No fallback provider is selected.
 
 After switching providers, verify each identity independently. Platform administrators use **Administrators → Reset identity** for tenant admins (`POST /api/tenants/{id}/admins/{user_id}/reset-identity`). Tenant admins do the same for members in **Settings → Users** (`POST /api/users/{user_id}/reset-identity`). This ends the account’s sessions and lets the next verified sign-in for that address bind the new identity. Review the audit log for assignment and reset events. Account IDs, job ownership and API keys remain unchanged. Revoke integration keys separately if ownership is changing.
+
+#### Who can join
+
+By default only people an administrator invited can sign in. With a rule for joining, others get an account at their first sign-in. Platform administrators set it under **Tenants → Manage → Authentication** or with `join_rule` on `POST /api/tenants` and `PATCH /api/tenants/{id}`:
+
+- `{"group": "/region"}` admits everyone in this group of the provider. Its claim is `groups_claim` of the provider (`OIDC_GROUPS_CLAIM` for `legacy`), `groups` by default.
+- `{"claim": "tenant_id", "value": "valley"}` admits everyone with this value in a claim of the ID token. Claims that people can often edit themselves, such as `name`, are refused.
+- `null` admits only invited people.
+
+New accounts are members and need a verified email address that no other account of the tenant has. The rule is checked again at every sign-in: whoever no longer meets it is refused, and their sessions and memberships from the login end. Invited people do not have to meet it. Removing the rule keeps the accounts that exist. Someone who was removed but still meets the rule gets a new account, so deactivate them instead. Nobody becomes an administrator this way, and WoTBot creates no tenants from a login.
+
+Only the ID token counts. A provider that leaves out the groups claim, also because there are too many groups, grants no groups.
 
 #### Customer domains
 

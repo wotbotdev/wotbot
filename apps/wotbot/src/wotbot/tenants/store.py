@@ -41,6 +41,7 @@ def to_record(row: Tenant) -> TenantRecord:
         branding=dict(row.branding or {}),
         status=row.status,
         oidc_provider=row.oidc_provider,
+        join_rule=row.join_rule,
         inference_profile=row.inference_profile,
         index_status=row.index_status,
         sync_pending=row.reconcile_id is not None,
@@ -68,6 +69,7 @@ def create_tenant(
     branding: dict[str, Any] | None = None,
     features: Mapping[Feature, bool] | None = None,
     oidc_provider: str | None = None,
+    join_rule: dict[str, str] | None = None,
     inference_profile: str | None = None,
 ) -> TenantRecord:
     now = utc_now()
@@ -79,6 +81,7 @@ def create_tenant(
         branding=branding or {},
         features={str(k): v for k, v in (features or {}).items()},
         oidc_provider=oidc_provider,
+        join_rule=join_rule,
         inference_profile=inference_profile,
         embedding_signature=signature(resolve(get_settings(), inference_profile)),
         created_at=now,
@@ -105,6 +108,8 @@ def update_tenant(
     oidc_provider: str | None = None,
     inference_profile: str | None = None,
     assign_profile: bool = False,
+    join_rule: dict[str, str] | None = None,
+    assign_join_rule: bool = False,
 ) -> TenantRecord | None:
     """Change the given fields; returns None when the tenant does not exist.
 
@@ -117,11 +122,17 @@ def update_tenant(
         return None
     prior = from_row(row)
     if oidc_provider and row.oidc_provider != oidc_provider:
+        from wotbot.users.groups import empty_linked_groups
         from wotbot.users.models import LoginAttempt, UserSession
 
         row.oidc_provider = oidc_provider
         for model in (LoginAttempt, UserSession):
             session.execute(delete(model).where(model.tenant_id == tenant_id))
+        # The groups of another provider may have the same names. They fill
+        # again as people sign in.
+        empty_linked_groups(session, tenant_id)
+    if assign_join_rule:
+        row.join_rule = join_rule
     if status is not None:
         if status == "suspended" and tenant_id == DEFAULT_TENANT_ID:
             raise ValueError("The default tenant cannot be suspended")

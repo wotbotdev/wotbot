@@ -3,12 +3,17 @@
 Postgres decides by these rows who sees a Thing, so it also guards them: only
 whoever manages Things may change them, and everyone else sees just the
 memberships of their own (migration ``0014_groups``).
+
+A group may be linked to a group of the sign-in provider (``login_group``). It
+then has exactly the members whom the provider last reported in that group, and
+admins cannot change them by hand.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -29,7 +34,9 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from wotbot.core.orm import Base
 from wotbot.core.time import utc_now
+from wotbot.tenants.context import all_tenants_scope
 from wotbot.tenants.orm import TenantScoped
+from wotbot.users.claims import is_in_group, login_group_name
 from wotbot.users.models import UserAccount
 
 MAX_NAME_LENGTH = 128
@@ -41,10 +48,13 @@ class UserGroup(TenantScoped, Base):
         # Target of tenant-consistent foreign keys (members and shares).
         UniqueConstraint("tenant_id", "id", name="uq_user_groups_tenant_id_id"),
         Index("uq_user_groups_name", "tenant_id", text("lower(name)"), unique=True),
+        Index("uq_user_groups_login_group", "tenant_id", "login_group", unique=True),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
+    # The provider's group whose members these are; None if filled by hand.
+    login_group: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
@@ -81,13 +91,14 @@ class GroupMember(TenantScoped, Base):
 
 
 class GroupConflictError(ValueError):
-    """Another group of this tenant already has this name."""
+    """Another group of this tenant already has this name or login group."""
 
 
 @dataclass(frozen=True)
 class GroupRecord:
     id: str
     name: str
+    login_group: str | None
     created_at: datetime
     updated_at: datetime
     members: list[str] = field(default_factory=list)
@@ -100,12 +111,17 @@ def _clean_name(name: str) -> str:
     return name
 
 
-def _flush_name(session: Session, name: str) -> None:
+def _flush(session: Session, group: UserGroup) -> None:
+    name, login_group = group.name, group.login_group
     try:
         session.flush()
     except IntegrityError as exc:
         session.rollback()
-        raise GroupConflictError(f"A group named {name} already exists") from exc
+        if "uq_user_groups_login_group" in str(exc.orig):
+            message = f"Another group is already linked to the login group {login_group}"
+        else:
+            message = f"A group named {name} already exists"
+        raise GroupConflictError(message) from exc
 
 
 def list_groups(session: Session) -> list[GroupRecord]:
@@ -120,6 +136,7 @@ def list_groups(session: Session) -> list[GroupRecord]:
         GroupRecord(
             id=group.id,
             name=group.name,
+            login_group=group.login_group,
             created_at=group.created_at,
             updated_at=group.updated_at,
             members=members[group.id],
@@ -132,19 +149,67 @@ def get_group(session: Session, group_id: str) -> UserGroup | None:
     return session.scalar(select(UserGroup).where(UserGroup.id == group_id))
 
 
-def create_group(session: Session, *, name: str) -> UserGroup:
+def create_group(session: Session, *, name: str, login_group: str | None = None) -> UserGroup:
     now = utc_now()
-    group = UserGroup(id=str(uuid.uuid4()), name=_clean_name(name), created_at=now, updated_at=now)
+    group = UserGroup(
+        id=str(uuid.uuid4()),
+        name=_clean_name(name),
+        login_group=None if login_group is None else login_group_name(login_group),
+        created_at=now,
+        updated_at=now,
+    )
     session.add(group)
-    _flush_name(session, group.name)
+    _flush(session, group)
     return group
 
 
 def rename_group(session: Session, group: UserGroup, name: str) -> None:
-    name = _clean_name(name)
-    group.name = name
+    group.name = _clean_name(name)
     group.updated_at = utc_now()
-    _flush_name(session, name)
+    _flush(session, group)
+
+
+def link_group(session: Session, group: UserGroup, login_group: str | None) -> None:
+    """Fill a group from the login (from now on, as people sign in) or by hand again.
+
+    A new link starts without members: whoever was added before may not be in the
+    login group. Without a link, the members it has stay.
+    """
+    login_group = None if login_group is None else login_group_name(login_group)
+    if login_group == group.login_group:
+        return
+    if login_group is not None:
+        session.execute(delete(GroupMember).where(GroupMember.group_id == group.id))
+    group.login_group = login_group
+    group.updated_at = utc_now()
+    _flush(session, group)
+
+
+def empty_linked_groups(session: Session, tenant_id: str) -> None:
+    """Forget what a sign-in provider said about a tenant's people."""
+    linked = select(UserGroup.id).where(
+        UserGroup.tenant_id == tenant_id, UserGroup.login_group.is_not(None)
+    )
+    with all_tenants_scope():
+        session.execute(
+            delete(GroupMember).where(
+                GroupMember.tenant_id == tenant_id, GroupMember.group_id.in_(linked)
+            )
+        )
+
+
+def sync_login_groups(session: Session, user_id: str, login_groups: Iterable[str]) -> None:
+    """Put a user into exactly those linked groups that their login reports."""
+    login_groups = list(login_groups)
+    # Shared locks: no group is deleted or linked elsewhere until this commits.
+    linked = session.scalars(
+        select(UserGroup).where(UserGroup.login_group.is_not(None)).with_for_update(read=True)
+    ).all()
+    for group in linked:
+        if is_in_group(login_groups, group.login_group or ""):
+            add_member(session, group.id, user_id)
+        else:
+            remove_member(session, group.id, user_id)
 
 
 def delete_group(session: Session, group_id: str) -> bool:

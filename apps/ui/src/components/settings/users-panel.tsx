@@ -37,7 +37,12 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { httpClient, httpJson } from '@/lib/http-client';
-import { fetchUsers, type TenantUser } from '@/lib/people-api';
+import {
+  fetchGroups,
+  fetchUsers,
+  type TenantUser,
+  type UserGroup,
+} from '@/lib/people-api';
 
 const ASSIGNABLE_ROLES = [
   {
@@ -74,6 +79,7 @@ function errorMessage(err: unknown, fallback: string) {
 export function UsersPanel() {
   const { user: me, login } = useSession();
   const [users, setUsers] = useState<TenantUser[]>([]);
+  const [groups, setGroups] = useState<UserGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<TenantUser | null>(null);
@@ -84,7 +90,12 @@ export function UsersPanel() {
 
   const loadUsers = useCallback(async () => {
     try {
-      setUsers(await fetchUsers());
+      const [userList, groupList] = await Promise.all([
+        fetchUsers(),
+        fetchGroups(),
+      ]);
+      setUsers(userList);
+      setGroups(groupList);
     } catch (err) {
       toast.error(errorMessage(err, 'Failed to load users'));
     } finally {
@@ -203,6 +214,9 @@ export function UsersPanel() {
             <TableBody>
               {users.map((account) => {
                 const isSelf = account.id === me?.user_id;
+                const groupNames = groups
+                  .filter((group) => group.members.includes(account.id))
+                  .map((group) => group.name);
                 return (
                   <TableRow key={account.id}>
                     <TableCell>
@@ -219,6 +233,16 @@ export function UsersPanel() {
                           {account.email}
                         </div>
                       )}
+                      <div className="whitespace-normal text-xs text-muted-foreground">
+                        {[
+                          groupNames.length > 0 &&
+                            `In ${groupNames.join(', ')}`,
+                          account.joined_automatically &&
+                            'Joined by signing in',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Select
@@ -390,6 +414,8 @@ export function UsersPanel() {
               Remove &quot;{removeTarget?.email}&quot;? They are signed out and
               their API keys stop working. Their chats stay in the tenant
               without an owner.
+              {removeTarget?.joined_automatically &&
+                ' They joined by signing in and may get a new account the same way. To keep them out, turn off Active instead.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

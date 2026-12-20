@@ -18,6 +18,7 @@ from wotbot.users.groups import (
     create_group,
     delete_group,
     get_group,
+    link_group,
     list_groups,
     remove_member,
     rename_group,
@@ -28,16 +29,27 @@ router = APIRouter(prefix="/api/groups", tags=["groups"])
 _MANAGE = require_scopes(["users:manage", "things:write"])
 
 
-class GroupRequest(BaseModel):
+class CreateGroupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
+    # Fill the group from this group of the sign-in provider.
+    login_group: str | None = None
+
+
+class UpdateGroupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    # null: the group is filled by hand again.
+    login_group: str | None = None
 
 
 def _serialize(record: GroupRecord) -> dict[str, Any]:
     return {
         "id": record.id,
         "name": record.name,
+        "login_group": record.login_group,
         "members": record.members,
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
@@ -49,6 +61,15 @@ def _group(session, group_id: str) -> UserGroup:
     if group is None:
         raise HTTPException(status_code=404, detail="Group not found")
     return group
+
+
+def _filled_by_hand(session, group_id: str) -> None:
+    group = _group(session, group_id)
+    if group.login_group is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The members of this group come from the login group {group.login_group}",
+        )
 
 
 def _record(session, group_id: str) -> dict[str, Any]:
@@ -67,10 +88,10 @@ def list_groups_route(session: SessionDep, _caller: User = Depends(_MANAGE)) -> 
 
 @router.post("", status_code=201)
 def create_group_route(
-    body: GroupRequest, session: SessionDep, _caller: User = Depends(_MANAGE)
+    body: CreateGroupRequest, session: SessionDep, _caller: User = Depends(_MANAGE)
 ) -> dict[str, Any]:
     try:
-        group_id = create_group(session, name=body.name).id
+        group_id = create_group(session, name=body.name, login_group=body.login_group).id
     except ValueError as exc:
         raise _refused(exc) from exc
     session.commit()
@@ -79,10 +100,14 @@ def create_group_route(
 
 @router.patch("/{group_id}")
 def update_group_route(
-    group_id: str, body: GroupRequest, session: SessionDep, _caller: User = Depends(_MANAGE)
+    group_id: str, body: UpdateGroupRequest, session: SessionDep, _caller: User = Depends(_MANAGE)
 ) -> dict[str, Any]:
+    group = _group(session, group_id)
     try:
-        rename_group(session, _group(session, group_id), body.name)
+        if body.name is not None:
+            rename_group(session, group, body.name)
+        if "login_group" in body.model_fields_set:
+            link_group(session, group, body.login_group)
     except ValueError as exc:
         raise _refused(exc) from exc
     session.commit()
@@ -103,7 +128,7 @@ def delete_group_route(
 def add_member_route(
     group_id: str, user_id: str, session: SessionDep, _caller: User = Depends(_MANAGE)
 ) -> Response:
-    _group(session, group_id)
+    _filled_by_hand(session, group_id)
     if get_user(session, user_id) is None:
         raise HTTPException(status_code=404, detail="User not found")
     add_member(session, group_id, user_id)
@@ -115,6 +140,7 @@ def add_member_route(
 def remove_member_route(
     group_id: str, user_id: str, session: SessionDep, _caller: User = Depends(_MANAGE)
 ) -> Response:
+    _filled_by_hand(session, group_id)
     if not remove_member(session, group_id, user_id):
         raise HTTPException(status_code=404, detail="This person is not in the group")
     session.commit()

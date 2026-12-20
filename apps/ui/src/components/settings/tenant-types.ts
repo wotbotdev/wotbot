@@ -7,12 +7,16 @@ export const featureLabels = {
   panels: 'Generated panels',
 };
 export type Feature = keyof typeof featureLabels;
+/** Who gets an account at their first sign-in. */
+export type JoinRule = { group: string } | { claim: string; value: string };
 export interface Tenant {
   id: string;
   title: string;
   description: string;
   prompt_extra: string;
   oidc_provider: string | null;
+  /** Null: only invited people. */
+  join_rule: JoinRule | null;
   login_url?: string | null;
   inference_profile: string | null;
   index_status: string;

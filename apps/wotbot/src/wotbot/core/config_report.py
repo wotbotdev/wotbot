@@ -194,6 +194,7 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
             FieldSpec("oidc_client_id"),
             FieldSpec("oidc_client_secret", Render.SECRET),
             FieldSpec("oidc_scopes"),
+            FieldSpec("oidc_groups_claim"),
             FieldSpec("oidc_internal_issuer_url", Render.URL),
             FieldSpec("platform_admin_emails"),
             FieldSpec("session_ttl_hours"),

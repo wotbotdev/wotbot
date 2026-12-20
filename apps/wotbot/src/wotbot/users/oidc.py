@@ -57,6 +57,8 @@ class Provider:
     jwks_uri: str
     end_session_endpoint: str | None
     token_auth_methods: tuple[str, ...]
+    # None when the provider does not list them, which is allowed.
+    scopes: frozenset[str] | None
 
 
 def code_challenge(verifier: str) -> str:
@@ -92,6 +94,7 @@ class OidcClient:
         self.issuer = settings.oidc_issuer
         self.provider_id = provider_id
         self.trust_email = settings.oidc_trust_email
+        self.groups_claim = settings.oidc_groups_claim
         self.origins = {_origin(raw) for raw in [self.issuer, *(additional_origins or [])]}
         self.client_id = settings.oidc_client_id
         self.client_secret = settings.oidc_client_secret
@@ -163,6 +166,11 @@ class OidcClient:
                     document.get("token_endpoint_auth_methods_supported")
                     or ("client_secret_basic",)
                 ),
+                scopes=(
+                    frozenset(map(str, document["scopes_supported"]))
+                    if isinstance(document.get("scopes_supported"), list)
+                    else None
+                ),
             )
         except (KeyError, ValueError, TypeError) as exc:
             raise OidcError(f"The provider's discovery document lacks {exc}") from exc
@@ -170,12 +178,17 @@ class OidcClient:
             self._provider = (time.monotonic(), provider)
         return provider
 
-    def test_connection(self) -> None:
+    def test_connection(self) -> list[str]:
+        """Read the metadata and keys anew; returns configured scopes the provider lacks."""
         with self._lock:
             self._provider = self._keys = None
-        keys = self._get_json(self.provider().jwks_uri)
+        provider = self.provider()
+        keys = self._get_json(provider.jwks_uri)
         if not any(k.public_key_use in (None, "sig") for k in _signing_keys(keys)):
             raise OidcError("No signing keys")
+        if provider.scopes is None:
+            return []
+        return [scope for scope in self.scopes.split() if scope not in provider.scopes]
 
     def _signing_key(self, kid: str | None) -> jwt.PyJWK:
         for refresh in (False, True):

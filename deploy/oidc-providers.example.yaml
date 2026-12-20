@@ -11,5 +11,7 @@ providers:
     client_secret_file: /run/oidc/customer-client
     scopes: openid email profile
     trust_email: false
+    # ID token claim that lists a person's groups; nested ones as a.b.
+    groups_claim: groups
     # If discovery uses a separate host for signing keys, list its origin.
     # additional_origins: [https://keys.example.org]

@@ -5,6 +5,7 @@ import { Pencil, Plus, Trash2, UsersRound, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { ConfirmDialog } from '@/components/confirm-dialog';
+import { useSession } from '@/components/session-provider';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import {
@@ -39,8 +40,8 @@ import {
   fetchGroups,
   fetchUsers,
   personName,
-  renameGroup,
   setGroupMember,
+  updateGroup,
   type TenantUser,
   type UserGroup,
 } from '@/lib/people-api';
@@ -138,7 +139,14 @@ export function GroupsPanel() {
           <TableBody>
             {groups.map((group) => (
               <TableRow key={group.id}>
-                <TableCell className="font-medium">{group.name}</TableCell>
+                <TableCell>
+                  <div className="font-medium">{group.name}</div>
+                  {group.login_group ? (
+                    <div className="text-xs text-muted-foreground">
+                      From login group {group.login_group}
+                    </div>
+                  ) : null}
+                </TableCell>
                 <TableCell className="whitespace-normal text-sm text-muted-foreground">
                   {listMembers(
                     group.members
@@ -242,7 +250,7 @@ function NewGroupDialog({
           <DialogHeader>
             <DialogTitle>New group</DialogTitle>
             <DialogDescription>
-              You add its members in the next step.
+              You choose its members in the next step.
             </DialogDescription>
           </DialogHeader>
           <div>
@@ -285,6 +293,7 @@ function GroupDialog({
   onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
+  const { login } = useSession();
   const [name, setName] = useState(group.name);
   const [saving, setSaving] = useState(false);
   const members = users.filter((user) => group.members.includes(user.id));
@@ -318,7 +327,7 @@ function GroupDialog({
           onSubmit={(event) => {
             event.preventDefault();
             void change(
-              () => renameGroup(group.id, name),
+              () => updateGroup(group.id, { name }),
               'Failed to rename the group',
             );
           }}
@@ -343,10 +352,28 @@ function GroupDialog({
           </Button>
         </form>
 
+        {login !== 'none' || group.login_group ? (
+          <LoginGroupField
+            key={group.login_group}
+            group={group}
+            saving={saving}
+            onSave={(login_group) =>
+              void change(
+                () => updateGroup(group.id, { login_group }),
+                'Failed to change the login group',
+              )
+            }
+          />
+        ) : null}
+
         <div className="space-y-2">
           <p className="text-sm font-medium">Members</p>
           {members.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Nobody yet.</p>
+            <p className="text-sm text-muted-foreground">
+              {group.login_group
+                ? `Nobody yet. People in ${group.login_group} appear here once they sign in.`
+                : 'Nobody yet.'}
+            </p>
           ) : (
             <ul
               className="max-h-64 space-y-1 overflow-y-auto"
@@ -367,25 +394,27 @@ function GroupDialog({
                       </p>
                     ) : null}
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    disabled={saving}
-                    aria-label={`Remove ${personName(user, user.id)} from ${group.name}`}
-                    onClick={() =>
-                      void change(
-                        () => setGroupMember(group.id, user.id, false),
-                        'Failed to remove the member',
-                      )
-                    }
-                  >
-                    <X className="size-4" />
-                  </Button>
+                  {group.login_group ? null : (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      disabled={saving}
+                      aria-label={`Remove ${personName(user, user.id)} from ${group.name}`}
+                      onClick={() =>
+                        void change(
+                          () => setGroupMember(group.id, user.id, false),
+                          'Failed to remove the member',
+                        )
+                      }
+                    >
+                      <X className="size-4" />
+                    </Button>
+                  )}
                 </li>
               ))}
             </ul>
           )}
-          {others.length > 0 ? (
+          {others.length > 0 && !group.login_group ? (
             <Select
               value=""
               disabled={saving}
@@ -418,5 +447,78 @@ function GroupDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Let a group of the sign-in provider decide who is in the group. */
+function LoginGroupField({
+  group,
+  saving,
+  onSave,
+}: {
+  group: UserGroup;
+  saving: boolean;
+  onSave: (loginGroup: string | null) => void;
+}) {
+  const [value, setValue] = useState(group.login_group ?? '');
+  const [confirming, setConfirming] = useState(false);
+  const wanted = value.trim();
+  const count = group.members.length;
+
+  return (
+    <form
+      className="space-y-1.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (count > 0) setConfirming(true);
+        else onSave(wanted);
+      }}
+    >
+      <label className="text-sm font-medium" htmlFor="login-group">
+        Login group
+      </label>
+      <div className="flex items-center gap-2">
+        <Input
+          id="login-group"
+          className="flex-1"
+          maxLength={512}
+          placeholder="Such as /lakeside"
+          autoCapitalize="none"
+          spellCheck={false}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+        />
+        <Button
+          type="submit"
+          variant="outline"
+          disabled={saving || !wanted || wanted === group.login_group}
+        >
+          {group.login_group ? 'Change' : 'Link'}
+        </Button>
+        {group.login_group ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={() => onSave(null)}
+          >
+            Unlink
+          </Button>
+        ) : null}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {group.login_group
+          ? 'Your sign-in provider decides who is a member. The list is updated whenever someone signs in. Unlink it to change members by hand.'
+          : 'Optional. Takes the members from a group of your sign-in provider. Enter its name exactly as the provider sends it.'}
+      </p>
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title={`Take the members from ${wanted}?`}
+        description={`The ${count === 1 ? 'current member is' : `${count} current members are`} removed and lose access to the Things shared with this group. Those who are in ${wanted} get it back at their next sign-in.`}
+        confirmLabel="Link group"
+        onConfirm={() => onSave(wanted)}
+      />
+    </form>
   );
 }

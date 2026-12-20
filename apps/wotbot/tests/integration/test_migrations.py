@@ -79,8 +79,8 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0014_groups"]
-    assert script.get_revision("head").down_revision == "0013_things_per_tenant"
+    assert script.get_heads() == ["0015_login_groups"]
+    assert script.get_revision("head").down_revision == "0014_groups"
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
 
@@ -884,3 +884,34 @@ def test_downgrade_never_turns_a_group_share_into_one_for_everyone(two_tenants) 
     assert two_tenants.execute("SELECT count(*) FROM thing_shares").fetchone() == (0,)
     command.downgrade(config, "0013_things_per_tenant")
     command.upgrade(config, "head")
+
+
+def test_login_groups_migration_changes_nothing_by_itself(two_tenants) -> None:
+    config = _alembic_config()
+    two_tenants.execute("DELETE FROM users")
+    command.downgrade(config, "0014_groups")
+    try:
+        two_tenants.execute(
+            "INSERT INTO users (tenant_id, id, email, role) VALUES ('beta', 'u', 'u@x.org', 'admin')"
+        )
+        two_tenants.execute(
+            "INSERT INTO user_groups (tenant_id, id, name) VALUES ('beta', 'g', 'Lab')"
+        )
+        two_tenants.execute(
+            "INSERT INTO group_members (tenant_id, group_id, user_id) VALUES ('beta', 'g', 'u')"
+        )
+        command.upgrade(config, "head")
+        command.check(config)
+        # Still invited people only, and a group that is filled by hand.
+        row = two_tenants.execute(
+            "SELECT t.join_rule, u.joined_automatically, g.login_group, m.user_id FROM tenants t "
+            "JOIN users u ON u.tenant_id = t.id JOIN user_groups g ON g.tenant_id = t.id "
+            "JOIN group_members m ON m.group_id = g.id WHERE t.id = 'beta'"
+        ).fetchone()
+        assert row == (None, False, None, "u")
+        command.downgrade(config, "0014_groups")
+        assert two_tenants.execute("SELECT count(*) FROM group_members").fetchone() == (1,)
+    finally:
+        command.upgrade(config, "head")
+        two_tenants.execute("DELETE FROM user_groups")
+        two_tenants.execute("DELETE FROM users")

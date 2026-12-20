@@ -28,6 +28,8 @@ class Profile(BaseModel):
     client_secret_file: str | None = None
     scopes: str = "openid email profile"
     trust_email: bool = False
+    # The ID token claim that lists a person's groups; nested ones as in a.b.
+    groups_claim: str = Field(default="groups", min_length=1)
     internal_issuer_url: str = ""
     additional_origins: list[str] = Field(default_factory=list)
 
@@ -90,6 +92,7 @@ def _load(settings: Settings) -> dict[str, OidcClient]:
                 client_id=settings.oidc_client_id,
                 scopes=settings.oidc_scopes,
                 trust_email=settings.oidc_trust_email,
+                groups_claim=settings.oidc_groups_claim,
                 internal_issuer_url=settings.oidc_internal_issuer_url,
                 additional_origins=[
                     origin.strip()
@@ -110,6 +113,7 @@ def _load(settings: Settings) -> dict[str, OidcClient]:
                         "oidc_client_secret": profile.secret(),
                         "oidc_scopes": profile.scopes,
                         "oidc_trust_email": profile.trust_email,
+                        "oidc_groups_claim": profile.groups_claim,
                         "oidc_internal_issuer_url": profile.internal_issuer_url,
                     }
                 )
@@ -149,6 +153,7 @@ def provider_version(client: OidcClient) -> str:
         client.client_secret,
         client.scopes,
         client.trust_email,
+        client.groups_claim,
         client.redirect_uri,
         client.internal_url,
         sorted(client.origins),

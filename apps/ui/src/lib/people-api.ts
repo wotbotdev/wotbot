@@ -8,12 +8,16 @@ export interface TenantUser {
   role: 'member' | 'admin';
   is_active: boolean;
   signed_in: boolean;
+  /** Got the account by the tenant's rule for joining, not by invitation. */
+  joined_automatically: boolean;
   last_login_at: string | null;
 }
 
 export interface UserGroup {
   id: string;
   name: string;
+  /** The provider's group that decides who is in it; null if filled by hand. */
+  login_group: string | null;
   /** The IDs of its members. */
   members: string[];
 }
@@ -48,14 +52,14 @@ export async function createGroup(name: string): Promise<UserGroup> {
   });
 }
 
-export async function renameGroup(
+export async function updateGroup(
   groupId: string,
-  name: string,
+  change: Partial<Pick<UserGroup, 'name' | 'login_group'>>,
 ): Promise<UserGroup> {
   return httpJson<UserGroup>(groupPath(groupId), {
     method: 'PATCH',
     headers: JSON_HEADERS,
-    body: JSON.stringify({ name }),
+    body: JSON.stringify(change),
   });
 }
 

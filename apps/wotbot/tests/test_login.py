@@ -76,6 +76,8 @@ class FakeProvider:
         self.codes: dict[str, tuple[dict[str, Any], str]] = {}
         # Overrides for the next ID token: a different key, algorithm or secret.
         self.signing: dict[str, Any] = {}
+        # More of the discovery document.
+        self.metadata: dict[str, Any] = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         ISSUER = self.issuer
@@ -89,6 +91,7 @@ class FakeProvider:
                     "token_endpoint": ISSUER + "/token",
                     "jwks_uri": ISSUER + "/jwks",
                     "end_session_endpoint": ISSUER + "/logout",
+                    **self.metadata,
                 },
             )
         if url == ISSUER + "/jwks":
@@ -129,7 +132,9 @@ class FakeProvider:
         return code, query["state"][0]
 
 
-class LoginTestCase(unittest.TestCase):
+class SignInCase(unittest.TestCase):
+    """Tenant alpha signs in through the fake provider."""
+
     def setUp(self) -> None:
         names = ("REGISTRY_DATABASE_URL", *_ENV)
         self._saved_env = {name: os.environ.get(name) for name in names}
@@ -198,8 +203,8 @@ class LoginTestCase(unittest.TestCase):
         self.assertEqual(me.status_code, 200, me.text)
         return me.json()
 
-    # -- tests -----------------------------------------------------------------------
 
+class LoginTestCase(SignInCase):
     def test_customer_origin_binds_login_session_and_logout(self):
         import hashlib
         import hmac
@@ -362,7 +367,11 @@ class LoginTestCase(unittest.TestCase):
                     )
 
                 result = complete(probe["authorization_url"])
-                self.assertEqual(result.json(), {"probe": True, "provider_id": "company"})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(
+                    (result.json()["probe"], result.json()["provider_id"]), (True, "company")
+                )
+                self.assertNotIn("session_token", result.json())
                 self.assertEqual(
                     self.client.post(
                         "/api/tenants", headers=headers, json={"id": "extra", "title": "Extra"}

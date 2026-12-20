@@ -27,6 +27,7 @@ class UserAccount(TenantScoped, Base):
 
     An admin creates the account with an email address; the first login with
     a verified matching email binds the OIDC identity (issuer and subject).
+    Whoever meets the tenant's join rule gets an account at their first login.
     """
 
     __tablename__ = "users"
@@ -74,6 +75,10 @@ class UserAccount(TenantScoped, Base):
     oidc_subject: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    # Created by the join rule instead of an admin: signs in only while it is met.
+    joined_automatically: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
@@ -144,6 +149,7 @@ class UserRecord:
     last_login_at: datetime | None = None
     # False until the first login binds an OIDC identity.
     signed_in: bool = False
+    joined_automatically: bool = False
 
 
 def to_record(row: UserAccount) -> UserRecord:
@@ -158,4 +164,5 @@ def to_record(row: UserAccount) -> UserRecord:
         updated_at=row.updated_at,
         last_login_at=row.last_login_at,
         signed_in=row.oidc_subject is not None,
+        joined_automatically=row.joined_automatically,
     )

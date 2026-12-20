@@ -5,7 +5,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { redirectTo, signInFailed } from '@/app/api/auth/redirect';
 import { loginStateCookie, sessionCookie } from '@/lib/backend-auth';
 import { getLocalReturnTo } from '@/lib/return-to';
-import type { SignInError } from '@/lib/sign-in';
+import {
+  describeTestSignIn,
+  providerFailure,
+  type ReceivedClaims,
+  type SignInError,
+} from '@/lib/sign-in';
 import { TENANT_COOKIE } from '@/lib/tenant-selection';
 import { fetchWotbot } from '@/lib/wotbot-backend';
 
@@ -44,8 +49,16 @@ export async function completeSignIn(req: NextRequest, providerId: string) {
     return response;
   };
 
-  if (params.get('error')) {
-    return finish(signInFailed('denied'));
+  const error = params.get('error');
+  if (error) {
+    // Anyone can open this address with any text, so it goes to the log only.
+    const reason = JSON.stringify(
+      [error, params.get('error_description') ?? ''].map((text) =>
+        text.slice(0, 200),
+      ),
+    );
+    console.warn(`Sign-in provider ${providerId} returned an error: ${reason}`);
+    return finish(signInFailed(providerFailure(error)));
   }
   if (!code || !sameState(expected, state)) {
     return finish(signInFailed('expired'));
@@ -67,20 +80,19 @@ export async function completeSignIn(req: NextRequest, providerId: string) {
   );
   const body = (await res.json().catch(() => ({}))) as {
     probe?: boolean;
+    received?: ReceivedClaims;
     session_token?: unknown;
     expires_at?: unknown;
     return_to?: unknown;
   };
   if (res.ok && body.probe === true) {
-    const response = new NextResponse(
-      'Sign-in test passed. You can close this tab. Your WoTBot session has not changed.',
-      {
-        headers: {
-          'Content-Type': 'text/plain; charset=utf-8',
-          'Cache-Control': 'no-store',
-        },
+    const response = new NextResponse(describeTestSignIn(body.received), {
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
       },
-    );
+    });
     return finish(response);
   }
   if (!res.ok || typeof body.session_token !== 'string') {

@@ -24,6 +24,18 @@ function isSignInError(value: string | null): value is SignInError {
   return value !== null && Object.hasOwn(SIGN_IN_ERRORS, value);
 }
 
+function SignInFailure({ error }: { error: string | null }) {
+  if (!isSignInError(error)) return null;
+  return (
+    <CardContent>
+      <Alert variant="destructive">
+        <CircleAlert />
+        <AlertDescription>{SIGN_IN_ERRORS[error]}</AlertDescription>
+      </Alert>
+    </CardContent>
+  );
+}
+
 function SignIn({ fixed }: { fixed: boolean }) {
   const params = useSearchParams();
   const { login, user } = useSession();
@@ -45,6 +57,8 @@ function SignIn({ fixed }: { fixed: boolean }) {
               : 'You are already signed in.'}
           </CardDescription>
         </CardHeader>
+        {/* A test sign-in fails while one stays signed in. */}
+        {login !== 'none' && <SignInFailure error={error} />}
         <CardFooter>
           <Button asChild className="w-full">
             <Link href={returnTo}>Continue</Link>
@@ -66,14 +80,7 @@ function SignIn({ fixed }: { fixed: boolean }) {
               : 'Enter your tenant ID to continue with your organization.'}
         </CardDescription>
       </CardHeader>
-      {isSignInError(error) && (
-        <CardContent>
-          <Alert variant="destructive">
-            <CircleAlert />
-            <AlertDescription>{SIGN_IN_ERRORS[error]}</AlertDescription>
-          </Alert>
-        </CardContent>
-      )}
+      <SignInFailure error={error} />
       <CardFooter className="flex-col gap-4">
         <form
           action="/api/auth/login"

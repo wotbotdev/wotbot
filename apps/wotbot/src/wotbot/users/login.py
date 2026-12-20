@@ -10,16 +10,24 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from wotbot.auth.actor import OPERATOR, actor_scope
 from wotbot.core.config import get_settings
 from wotbot.core.time import utc_now
 from wotbot.tenants.context import all_tenants_scope, tenant_scope
 from wotbot.tenants.models import Tenant
 from wotbot.tenants.routing import BrowserRoute
+from wotbot.users.claims import claim_values, describe_claims, may_join
+from wotbot.users.groups import sync_login_groups
 from wotbot.users.roles import platform_admin_emails
 from wotbot.users.models import LoginAttempt, UserAccount
 from wotbot.users.oidc import OidcClient, new_secret
 from wotbot.users.providers import provider_version, registry
-from wotbot.users.store import UserConflictError, create_session, create_user
+from wotbot.users.store import (
+    UserConflictError,
+    create_session,
+    create_user,
+    delete_sessions_for,
+)
 
 LOGIN_ATTEMPT_TTL = timedelta(minutes=10)
 
@@ -125,8 +133,9 @@ def finish_login(
         nonce=attempt.nonce,
     )
     if attempt.probe:
-        # A platform-initiated test proves code exchange only. Never issue a session.
-        return {"probe": True, "provider_id": provider_id}
+        # A test started by a platform admin, who sees what arrived. Never issue a session.
+        received = describe_claims(claims, client.groups_claim, trust_email=client.trust_email)
+        return {"probe": True, "provider_id": provider_id, "received": received}
     if destination(session, tenant_id, lock=True) is not client:
         raise LoginError(400, "Sign-in provider changed")
     try:
@@ -134,6 +143,10 @@ def finish_login(
             account = match_account(session, claims, tenant_id, client, attempt)
             if account is None or not account.is_active:
                 raise LoginError(403, "There is no active account for this login.")
+            if not apply_login(session, account, claims, client):
+                # Keep what that changed: this person is signed out everywhere.
+                session.commit()
+                raise LoginError(403, "This login does not meet the tenant's rule for joining.")
             account.last_login_at = utc_now()
             account.updated_at = account.last_login_at
             token, expires_at = create_session(
@@ -158,6 +171,38 @@ def finish_login(
             "role": account.role,
         },
     }
+
+
+def _join_rule(session: Session, tenant_id: str | None) -> dict[str, str] | None:
+    tenant = session.get(Tenant, tenant_id) if tenant_id else None
+    return tenant.join_rule if tenant else None
+
+
+def apply_login(
+    session: Session, account: UserAccount, claims: dict[str, Any], client: OidcClient
+) -> bool:
+    """Take over what the login says about an account; False if it may not stay.
+
+    Invited people stay until an admin removes them. Those who joined by the
+    tenant's rule have to keep meeting it; otherwise their sessions and their
+    memberships from the login end.
+    """
+    if account.tenant_id is None:
+        return True
+    rule = _join_rule(session, account.tenant_id)
+    stays = (
+        not account.joined_automatically
+        or rule is None
+        or may_join(rule, claims, client.groups_claim)
+    )
+    if not stays:
+        delete_sessions_for(session, account.id)
+    # Memberships are for those who manage Things to change; here the provider decides.
+    with actor_scope(OPERATOR):
+        session.flush()
+        groups = claim_values(claims, client.groups_claim) if stays else []
+        sync_login_groups(session, account.id, groups)
+    return stays
 
 
 def match_account(
@@ -188,6 +233,11 @@ def match_account(
             return None
         if account is None and tenant_id is None and email in admins:
             account = create_user(session, email=email, role="platform_admin", display_name=name)
+        rule = _join_rule(session, tenant_id) if account is None else None
+        if rule and may_join(rule, claims, client.groups_claim):
+            # Refused (UserConflictError) if the address already has an account.
+            account = create_user(session, email=email, role="member", display_name=name)
+            account.joined_automatically = True
         if account:
             account.oidc_provider, account.oidc_issuer, account.oidc_subject = (
                 client.provider_id,
