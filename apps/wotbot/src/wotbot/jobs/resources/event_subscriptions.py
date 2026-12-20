@@ -35,6 +35,12 @@ class EventSubscriptionReconciler:
         self._runtime_client = runtime_client
 
     async def sync(self, *, only_tenant: str | None = None) -> int:
+        """Renew the subscriptions of every job, or of one tenant's jobs.
+
+        For one tenant a failure is raised, so that the caller tries again.
+        Otherwise it is logged and does not affect the other jobs.
+        """
+        strict = only_tenant is not None
         jobs = await self._repo.list_enabled_event_jobs()
         synced = 0
         for job in jobs:
@@ -48,28 +54,19 @@ class EventSubscriptionReconciler:
 
                 policy = await asyncio.to_thread(load_policy, tenant_id)
                 if not policy.allows(*job_features(job)):
-                    if job.subscription_id:
-                        await self._stop(job.subscription_id)
+                    # Forget it only once it is gone, so the next sync tries again.
+                    if job.subscription_id and await self._stop_stale(job, strict=strict):
                         await self._repo.set_subscription_id(job.id, None)
                     continue
                 actor = await asyncio.to_thread(job_actor, job)
-                synced += await self._sync_job(job, actor, strict=only_tenant is not None)
+                synced += await self._sync_job(job, actor, strict=strict)
         return synced
 
     async def _sync_job(self, job: Job, actor: Actor | None, *, strict: bool = False) -> int:
         if job.subscription_id:
             # Even if another job shares it: every enabled job is synced, and
             # each then subscribes again.
-            try:
-                await self._stop(job.subscription_id)
-            except Exception as exc:
-                if strict:
-                    raise
-                logger.warning(
-                    "Failed to remove stale runtime subscription for job %s: %s",
-                    job.id,
-                    exc,
-                )
+            await self._stop_stale(job, strict=strict)
 
         if actor is None:
             await self._repo.set_subscription_id(job.id, None)
@@ -100,6 +97,20 @@ class EventSubscriptionReconciler:
                 raise
             logger.error("Failed to sync subscription for job %s: %s", job.id, exc)
             return 0
+
+    async def _stop_stale(self, job: Job, *, strict: bool) -> bool:
+        try:
+            await self._stop(job.subscription_id)
+        except Exception as exc:
+            if strict:
+                raise
+            logger.warning(
+                "Failed to remove stale runtime subscription for job %s: %s",
+                job.id,
+                exc,
+            )
+            return False
+        return True
 
     async def subscribe_event_request(self, request: CreateJobRequest) -> dict:
         """Subscribe for a new job, which will belong to the caller."""

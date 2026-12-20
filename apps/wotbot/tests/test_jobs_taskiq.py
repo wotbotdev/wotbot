@@ -5,7 +5,7 @@ import io
 import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -2284,6 +2284,31 @@ class JobResourceManagerTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "subscribe failed"):
             await sync.sync(only_tenant="default")
         self.assertEqual(repo.subscription_updates, [])
+
+    async def test_failing_cleanup_does_not_stop_the_sync_of_other_jobs(self) -> None:
+        from wotbot.jobs.resources.event_subscriptions import EventSubscriptionReconciler
+
+        def event_job(job_id: str) -> Job:
+            return _job(
+                trigger_kind=JobTriggerKind.EVENT,
+                schedule_kind=None,
+                interval_seconds=None,
+                next_run_at=None,
+                thing_id="thing-1",
+                event_name="overheated",
+                subscription_id=f"sub-{job_id}",
+            ).model_copy(update={"id": job_id})
+
+        repo = _FakeEventRepo([event_job("not-allowed"), event_job("allowed")])
+        runtime = AsyncMock()
+        runtime.remove_subscription.side_effect = RuntimeError("runtime restarting")
+        runtime.subscribe_event.return_value = {"subscription_id": "new-sub"}
+        sync = EventSubscriptionReconciler(repo=repo, runtime_client=runtime)
+        policies = [Mock(**{"allows.return_value": allowed}) for allowed in (False, True)]
+        with patch("wotbot.tenants.policy.load_policy", side_effect=policies):
+            self.assertEqual(await sync.sync(), 1)
+        # The first keeps its subscription ID, so that the next sync removes it.
+        self.assertEqual(repo.subscription_updates, [("allowed", "new-sub")])
 
     async def test_sync_event_subscriptions_replaces_stale_subscription(self) -> None:
         repo = _FakeEventRepo(
