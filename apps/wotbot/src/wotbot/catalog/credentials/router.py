@@ -4,8 +4,8 @@ from fastapi import APIRouter, Body, Depends
 from pydantic import BaseModel
 
 from wotbot.auth import User, require_scopes, require_service
+from wotbot.catalog.addressing import ThingInPath
 from wotbot.catalog.credentials.service import CredentialService
-from wotbot.catalog.ids import decode_thing_id
 from wotbot.core.api_dependencies import SessionDep
 
 router = APIRouter(tags=["thing credentials"])
@@ -18,15 +18,14 @@ class SetCredentialBody(BaseModel):
 
 @router.put("/credentials/{thing_id:path}/{security_name}")
 def upsert_credential(
-    thing_id: str,
+    thing_id: ThingInPath,
     security_name: str,
     session: SessionDep,
     body: SetCredentialBody = Body(...),
     _user: User = Depends(require_scopes(["credentials:write"])),
 ) -> dict[str, str]:
-    decoded_id = decode_thing_id(thing_id)
     CredentialService(session).upsert(
-        thing_id=decoded_id,
+        thing_id=thing_id,
         security_name=security_name,
         scheme=body.scheme,
         credentials=body.credentials,
@@ -36,25 +35,23 @@ def upsert_credential(
 
 @router.get("/credentials/{thing_id:path}")
 def list_thing_credentials(
-    thing_id: str,
+    thing_id: ThingInPath,
     session: SessionDep,
     _user: User = Depends(require_scopes(["credentials:read"])),
 ) -> dict[str, Any]:
-    decoded_id = decode_thing_id(thing_id)
-    items = CredentialService(session).list_for_thing(decoded_id)
+    items = CredentialService(session).list_for_thing(thing_id)
     return {"items": items}
 
 
 @router.delete("/credentials/{thing_id:path}/{security_name}")
 def remove_credential(
-    thing_id: str,
+    thing_id: ThingInPath,
     security_name: str,
     session: SessionDep,
     _user: User = Depends(require_scopes(["credentials:write"])),
 ) -> dict[str, str]:
-    decoded_id = decode_thing_id(thing_id)
     CredentialService(session).delete(
-        thing_id=decoded_id,
+        thing_id=thing_id,
         security_name=security_name,
     )
     return {"status": "deleted"}

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from wotbot.catalog.credentials.models import CredentialRecord, ThingCredential
 from wotbot.core.time import utc_now
+from wotbot.tenants.thing_ids import internal_thing_id
 
 
 def _to_record(credential: ThingCredential) -> CredentialRecord:
@@ -50,14 +51,10 @@ def _serialize_credential_record(row: CredentialRecord) -> dict[str, Any]:
 def _append_runtime_secret(
     secrets: dict[str, Any],
     *,
+    thing_id: str,
     row: CredentialRecord,
 ) -> None:
-    current = secrets.get(row.thing_id)
-    if current is None:
-        current = {"entries": []}
-        secrets[row.thing_id] = current
-
-    current["entries"].append(
+    secrets.setdefault(thing_id, {"entries": []})["entries"].append(
         {
             "security_name": row.security_name,
             "scheme": row.scheme,
@@ -146,9 +143,10 @@ def delete_credentials_for_thing(session: Session, thing_id: str) -> None:
 
 
 def get_runtime_secrets(session: Session) -> dict[str, Any]:
-    """Return credentials keyed by Thing id for runtime consumption."""
+    """Every tenant's credentials for the WoT runtime, by internal Thing ID."""
     credentials = session.scalars(
         select(ThingCredential).order_by(
+            ThingCredential.tenant_id,
             ThingCredential.thing_id,
             ThingCredential.security_name,
         )
@@ -157,6 +155,7 @@ def get_runtime_secrets(session: Session) -> dict[str, Any]:
     for credential in credentials:
         _append_runtime_secret(
             secrets,
+            thing_id=internal_thing_id(credential.thing_id, credential.tenant_id),
             row=_to_record(credential),
         )
     return secrets

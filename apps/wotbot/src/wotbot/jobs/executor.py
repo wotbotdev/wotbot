@@ -9,7 +9,7 @@ from typing import Any
 try:
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 except ImportError:  # pragma: no cover - dependency is installed in the app image.
-    AsyncPostgresSaver = None  # type: ignore[assignment]
+    AsyncPostgresSaver = None  # type: ignore[assignment,misc]
 
 from wotbot.agent import build_background_job_graph
 from wotbot.agent.tools.ask_job_user import ask_job_user
@@ -17,6 +17,7 @@ from wotbot.agent.tools.get_current_time import get_current_time
 from wotbot.agent.tools.run_code import run_code
 from wotbot.agent.tools.submit_job_record import submit_job_record
 from wotbot.agent.tools.wot_registry import REGISTRY_TOOLS
+from wotbot.auth.actor import actor_scope
 from wotbot.clients.code_executor import (
     CodeExecutorClient,
     format_code_execution_result,
@@ -25,6 +26,7 @@ from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.database import init_db, psycopg_conninfo
 from wotbot.core.llm import make_llm
 from wotbot.core.settings import Settings
+from wotbot.jobs.access import job_actor
 from wotbot.jobs.enums import JobRunSource, JobRunStatus
 from wotbot.jobs.graph_results import (
     graph_config_for_run,
@@ -35,11 +37,42 @@ from wotbot.jobs.graph_results import (
 from wotbot.jobs.record_summary import submitted_record_summary
 from wotbot.jobs.records import VirtualRecordStore
 from wotbot.jobs.results import JobRunEventPublisher
-from wotbot.jobs.schemas import AnalysisAction, Job, JobRun, StructuredRecordOutput
+from wotbot.jobs.schemas import (
+    AnalysisAction,
+    EventTrigger,
+    Job,
+    JobRun,
+    StructuredRecordOutput,
+)
 from wotbot.jobs.stores import JobStore, utc_now
+from wotbot.jobs.stores.runs import StaleJobRevision
 from wotbot.search import ThingSearchService, set_active_search_service
+from wotbot.tenants.context import tenant_scope
+from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 
 logger = logging.getLogger(__name__)
+
+_OWNER_GONE = (
+    "The job did not run: its owner was deactivated or deleted, or its API key was revoked."
+)
+
+
+def _trigger_hidden(thing_id: str) -> str:
+    return (
+        f"The job did not run: its owner can no longer see the Thing '{thing_id}' "
+        "whose event triggers it. An administrator can share it with them again."
+    )
+
+
+async def _owner_sees_trigger(job: Job) -> bool:
+    """Event jobs only run while their owner may see the Thing that triggers them."""
+    if not isinstance(job.trigger, EventTrigger):
+        return True
+    try:
+        await asyncio.to_thread(require_visible_thing, job.trigger.thing_id)
+    except ThingNotVisibleError:
+        return False
+    return True
 
 
 class BackgroundAgentRunner:
@@ -47,7 +80,8 @@ class BackgroundAgentRunner:
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        self._graph: Any | None = None
+        self._graphs: dict[str | None, Any] = {}
+        self._init_lock = asyncio.Lock()
         self._checkpointer_context: Any | None = None
         self._checkpointer: Any | None = None
         self._search_service: ThingSearchService | None = None
@@ -61,45 +95,53 @@ class BackgroundAgentRunner:
         if self._search_service is not None:
             await self._search_service.close()
             self._search_service = None
-        self._graph = None
+        self._graphs.clear()
 
     async def _ensure_graph(self) -> Any:
-        if self._graph is not None:
-            return self._graph
+        from wotbot.tenants.policy import current_policy
+        from wotbot.tenants.profiles import tenant_settings
 
-        if AsyncPostgresSaver is None:
-            raise RuntimeError(
-                "Postgres checkpointing requires langgraph-checkpoint-postgres to be installed"
+        async with self._init_lock:
+            name = current_policy().profile
+            if name in self._graphs:
+                return self._graphs[name]
+            if self._checkpointer is None:
+                if AsyncPostgresSaver is None:
+                    raise RuntimeError(
+                        "Postgres checkpointing requires langgraph-checkpoint-postgres to be installed"
+                    )
+
+                init_db()
+                registry_settings = get_registry_settings()
+                self._search_service = ThingSearchService(registry_settings)
+                set_active_search_service(self._search_service)
+                database_url = (
+                    self._settings.agent_state_database_url or registry_settings.DATABASE_URL
+                )
+                self._checkpointer_context = AsyncPostgresSaver.from_conn_string(
+                    psycopg_conninfo(database_url)
+                )
+                self._checkpointer = await self._checkpointer_context.__aenter__()
+                await self._checkpointer.setup()
+
+            settings = tenant_settings(self._settings)
+            llm = make_llm(settings)
+            graph = build_background_job_graph(
+                llm=llm,
+                registry_tools=REGISTRY_TOOLS,
+                local_tools=[
+                    run_code,
+                    get_current_time,
+                    ask_job_user,
+                    submit_job_record,
+                ],
+                max_tokens=settings.max_context_tokens,
+                checkpointer=self._checkpointer,
+                parallel_tool_calls=settings.parallel_tool_calls,
+                agent_system_prompt_extra=settings.agent_system_prompt_extra,
             )
-
-        init_db()
-        registry_settings = get_registry_settings()
-        self._search_service = ThingSearchService(registry_settings)
-        set_active_search_service(self._search_service)
-        database_url = self._settings.agent_state_database_url or registry_settings.DATABASE_URL
-        self._checkpointer_context = AsyncPostgresSaver.from_conn_string(
-            psycopg_conninfo(database_url)
-        )
-        self._checkpointer = await self._checkpointer_context.__aenter__()
-        await self._checkpointer.setup()
-
-        llm = make_llm(self._settings)
-        graph = build_background_job_graph(
-            llm=llm,
-            registry_tools=REGISTRY_TOOLS,
-            local_tools=[
-                run_code,
-                get_current_time,
-                ask_job_user,
-                submit_job_record,
-            ],
-            max_tokens=self._settings.max_context_tokens,
-            checkpointer=self._checkpointer,
-            parallel_tool_calls=self._settings.parallel_tool_calls,
-            agent_system_prompt_extra=self._settings.agent_system_prompt_extra,
-        )
-        self._graph = graph
-        return self._graph
+            self._graphs[name] = graph
+            return graph
 
     async def run(
         self,
@@ -150,10 +192,52 @@ class JobExecutor:
         return stale_count
 
     async def run_job(self, job_id: str, trigger: dict[str, Any]) -> dict[str, Any]:
+        """Run a job in its own tenant: what the run reads and writes stays there."""
+        tenant_id = await self._repo.get_job_tenant(job_id)
+        if tenant_id is None:
+            return {"ok": False, "error": "Job not found."}
+        from wotbot.tenants.policy import job_features, load_policy, policy_scope
+
+        with tenant_scope(tenant_id):
+            policy = await asyncio.to_thread(load_policy, tenant_id)
+            job = await self._repo.get_job(job_id)
+            if not policy.allows(*job_features(job)):
+                return {"ok": False, "error": "Job disabled by tenant policy."}
+            trigger = dict(trigger)
+            revision = trigger.pop("queue_revision", 0)
+            try:
+                with policy_scope(policy):
+                    return await self._run_job(job, trigger, revision)
+            except StaleJobRevision:
+                return {"ok": False, "error": "Job queued before a tenant policy change."}
+
+    async def _run_job(self, job: Job, trigger: dict[str, Any], revision: int) -> dict[str, Any]:
+        job_id = job.id
+        # Both started and skipped runs persist their input immediately. Decide
+        # what may enter history before handing the trigger to either path.
+        actor = await asyncio.to_thread(job_actor, job)
+        denial = _OWNER_GONE if actor is None else None
+        if _run_source_from_trigger(trigger) == JobRunSource.EVENT and (
+            not isinstance(job.trigger, EventTrigger)
+            or trigger.get("thing_id", job.trigger.thing_id) != job.trigger.thing_id
+            or trigger.get("event_name", job.trigger.event_name) != job.trigger.event_name
+        ):
+            return {"ok": False, "error": "Event no longer matches the job trigger."}
+        if actor is not None and isinstance(job.trigger, EventTrigger):
+            with actor_scope(actor):
+                if not actor.can("things:read"):
+                    denial = "Event jobs require things:read"
+                elif not await _owner_sees_trigger(job):
+                    denial = _trigger_hidden(job.trigger.thing_id)
+        if denial and trigger.get("source") == "user_reply":
+            return {"ok": False, "error": denial}
+
         now = utc_now()
+        run: JobRun | None
         if trigger.get("source") == "user_reply":
             run = await self._repo.start_reply_job_run(
                 job_id=job_id,
+                expected_revision=revision,
                 message=str(trigger.get("message") or ""),
                 client_reply_id=trigger.get("client_reply_id"),
                 previous_run_id=trigger.get("previous_run_id"),
@@ -164,8 +248,9 @@ class JobExecutor:
             run_source = _run_source_from_trigger(trigger)
             run = await self._repo.try_start_job_run(
                 job_id=job_id,
+                expected_revision=revision,
                 source=run_source,
-                trigger_payload=trigger,
+                trigger_payload={} if denial else trigger,
                 now=now,
             )
 
@@ -187,12 +272,15 @@ class JobExecutor:
             await self._event_publisher.publish_job_run(job_id, run_id=run.id)
             return _duplicate_reply_result(run)
 
-        job = await self._repo.get_job(job_id)
-
-        if isinstance(job.action, AnalysisAction):
-            result = await self._run_analysis_job(job, run=run, trigger=trigger)
+        result: dict[str, Any]
+        if denial or actor is None:
+            result = {"ok": False, "error": denial}
         else:
-            result = await self._run_prompt_job(job, run=run, trigger=trigger)
+            with actor_scope(actor):
+                if isinstance(job.action, AnalysisAction):
+                    result = await self._run_analysis_job(job, run=run, trigger=trigger)
+                else:
+                    result = await self._run_prompt_job(job, run=run, trigger=trigger)
 
         now = utc_now()
         is_scheduled_time_run = run_source == JobRunSource.TIME
@@ -241,6 +329,7 @@ class JobExecutor:
         trigger: dict[str, Any],
     ) -> dict[str, Any]:
         try:
+            assert isinstance(job.action, AnalysisAction)
             response = await self._code_executor_client.execute(
                 session_id=f"job-analysis:{job.id}",
                 code=_analysis_code_for_run(job.action.analysis_code, trigger=trigger),

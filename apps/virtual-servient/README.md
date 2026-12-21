@@ -25,6 +25,14 @@ wotbot VirtualThingStore
 
 Property reads and action invocations call back into `wotbot`'s virtual Thing dispatcher. Emitted events are evaluated by `wotbot`; this service owns the live WoT event emission on the produced Thing.
 
+### Things of several tenants
+
+This service produces the virtual Things of every tenant, and two tenants may use the same ID or title. `wotbot` therefore names every Thing to it by an internal ID, `urn:wotbot:thing:<tenant>:<Thing ID>`, and converts it back before a handler or a user sees it. Change events carry it as `internalId`.
+
+Each Thing is served below a path made from that ID, never from its title. node-wot would make it from the title and number equal ones in the order in which they start, so that after a restart a path could lead to another tenant's Thing.
+
+One Thing must not disturb the others. If one cannot start, for example because the device it listens to is gone or does not answer within `HTTP_REQUEST_TIMEOUT_MS`, that is logged and the next one starts. An error that nothing catches ends the process and stops the Things of every tenant.
+
 ## Development
 
 ### With Docker Compose

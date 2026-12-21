@@ -100,7 +100,6 @@ def clear_backend_state(monkeypatch):
     monkeypatch.setenv("REGISTRY_PUBLIC_URL", "http://testserver")
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     monkeypatch.setenv("OPENAI_MODEL", "gpt-test")
-    monkeypatch.setenv("SEARCH_VECTOR_DIMENSIONS", "4")
     monkeypatch.setenv("WOT_RUNTIME_REGISTRY_TOKEN", "test-runtime-registry-token")
     monkeypatch.setenv("WOT_RUNTIME_API_TOKEN", "test-runtime-api-token")
 
@@ -114,7 +113,7 @@ def clear_backend_state(monkeypatch):
     with init_pool.connection() as connection:
         connection.execute(
             """
-            TRUNCATE api_keys, things, thing_credentials, thing_event_outbox,
+            TRUNCATE api_keys, things, discovery_sources, thing_credentials, thing_event_outbox,
                 search_index_chunks, threads, job_runs, jobs
             RESTART IDENTITY CASCADE
             """
@@ -155,5 +154,10 @@ def registry_only_app_lifespan(clear_backend_state, stub_search_runtime):
 
 
 @pytest.fixture
-def authenticated_headers():
-    return {"Authorization": f"Bearer {INIT_ADMIN_TOKEN}"}
+def authenticated_headers(clear_backend_state):
+    from wotbot.api_keys.store import create_api_key
+    from wotbot.core.scopes import ROLE_SCOPES
+
+    with get_session_factory()() as session:
+        _, token = create_api_key(session, "tenant-admin", "test", list(ROLE_SCOPES["admin"]))
+    return {"Authorization": f"Bearer {token}"}

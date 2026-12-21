@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from wotbot.agent.camera_context import CameraFrameAttachment
@@ -29,6 +30,8 @@ from wotbot.agent.nodes import (
     make_virtual_things_node,
 )
 from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle, Settings
+
+pytestmark = pytest.mark.usefixtures("no_tenant_guidance")
 
 
 def _tool(name: str) -> SimpleNamespace:

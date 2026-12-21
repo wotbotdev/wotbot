@@ -18,6 +18,8 @@ test('getLocalReturnTo only accepts local paths', () => {
   assert.equal(getLocalReturnTo('/jobs/123', '/jobs'), '/jobs/123');
   assert.equal(getLocalReturnTo('https://example.test', '/jobs'), '/jobs');
   assert.equal(getLocalReturnTo('//example.test/jobs', '/jobs'), '/jobs');
+  assert.equal(getLocalReturnTo('/\\example.test/jobs', '/jobs'), '/jobs');
+  assert.equal(getLocalReturnTo('/\t/evil.example.org', '/jobs'), '/jobs');
   assert.equal(getLocalReturnTo(undefined, '/jobs'), '/jobs');
 });
 

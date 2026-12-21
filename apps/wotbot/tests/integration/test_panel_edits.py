@@ -7,21 +7,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, ToolMessage
-from sqlalchemy import text
 
 from wotbot.auth import User, get_current_user
-from wotbot.core.database import get_session_factory
 from wotbot.panels.reports import save_report
 from wotbot.panels.router import router
 
-pytestmark = pytest.mark.integration
-
-
-@pytest.fixture(autouse=True)
-def environment(jobs_integration_environment):
-    with get_session_factory()() as session:
-        session.execute(text("TRUNCATE panels, panel_data, panel_validation_reports CASCADE"))
-        session.commit()
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("jobs_integration_environment")]
 
 
 @pytest.mark.parametrize("status", ["passed", "failed", "inconclusive", "unavailable"])
@@ -78,7 +69,7 @@ def test_edit_returns_the_matching_report_and_only_applies_successful_markup(sta
     app.state.graph = graph
     app.state.checkpointer = AsyncMock()
     app.dependency_overrides[get_current_user] = lambda: User(
-        user_id="editor", scopes=["things:read", "things:write"]
+        tenant_id="default", user_id="editor", scopes=["things:read", "things:write"]
     )
     with TestClient(app) as client:
         panel = client.post(

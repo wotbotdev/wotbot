@@ -1,0 +1,12 @@
+# Overlay for deploy/compose.yaml. Mount only the API's client credentials.
+services:
+  wotbot:
+    environment:
+      WOTBOT_AUTH_MODE: oidc
+      WOTBOT_OIDC_PROVIDERS_FILE: /run/oidc/providers.yaml
+      WOTBOT_PLATFORM_OIDC_PROVIDER: "${WOTBOT_PLATFORM_OIDC_PROVIDER:-dex}"
+    volumes:
+      - ${OIDC_CONFIG_DIR:?Supply the provider directory}:/run/oidc:ro
+  livekit-agent:
+    environment:
+      WOTBOT_AUTH_MODE: oidc

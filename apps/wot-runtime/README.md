@@ -12,6 +12,8 @@
 
 It does not own Thing registry persistence. `wotbot` remains the source of truth for Things, credentials, search, jobs, and API keys. Virtual and record-backed Things arrive as normal catalog Thing Descriptions produced by `virtual-servient`; this service does not keep a separate virtual-record dispatch path.
 
+It serves the Things of every tenant, and the same Thing ID may exist in several. `wotbot` names them by an internal ID that has the tenant in it, `urn:wotbot:thing:<tenant>:<Thing ID>`. Credentials, cached responses and subscriptions are kept by that ID. Never keep them by the plain ID or a title.
+
 ## Runtime Shape
 
 ```text

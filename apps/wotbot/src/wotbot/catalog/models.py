@@ -2,11 +2,20 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Text, text
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    PrimaryKeyConstraint,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
+from wotbot.tenants import DEFAULT_TENANT_ID, TenantScoped
 
 ThingDocument = dict[str, Any]
 
@@ -15,9 +24,11 @@ class ThingConflictError(RuntimeError):
     """Raised when a Thing document conflicts with an existing catalog record."""
 
 
-class Thing(Base):
+class Thing(TenantScoped, Base):
     __tablename__ = "things"
     __table_args__ = (
+        # Several tenants may have a Thing with the same ID.
+        PrimaryKeyConstraint("tenant_id", "id", name="things_pkey"),
         CheckConstraint(
             "(origin_kind = 'manual' "
             "AND origin_provider IS NULL AND origin_external_id IS NULL "
@@ -36,7 +47,7 @@ class Thing(Base):
         ),
     )
 
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    id: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     tags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
@@ -74,3 +85,4 @@ class ThingRecord:
     origin_source_id: str | None
     document: ThingDocument
     document_hash: str
+    tenant_id: str = DEFAULT_TENANT_ID

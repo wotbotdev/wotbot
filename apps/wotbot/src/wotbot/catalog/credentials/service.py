@@ -1,6 +1,7 @@
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wotbot.catalog.credentials.store import (
@@ -9,6 +10,7 @@ from wotbot.catalog.credentials.store import (
     list_credentials,
     set_credential,
 )
+from wotbot.catalog.models import Thing
 
 
 class CredentialService:
@@ -23,6 +25,11 @@ class CredentialService:
         scheme: str,
         credentials: dict[str, Any],
     ) -> None:
+        # Credentials belong to the tenant of their Thing. Without this check a
+        # key could store credentials for another tenant's Thing ID, and the WoT
+        # runtime, which reads every tenant's secrets, would use them.
+        if self._session.scalar(select(Thing.id).where(Thing.id == thing_id)) is None:
+            raise HTTPException(status_code=404, detail="Thing not found")
         try:
             set_credential(
                 self._session,

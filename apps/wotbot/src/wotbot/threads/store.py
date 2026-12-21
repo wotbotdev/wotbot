@@ -10,6 +10,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
+from wotbot.tenants.context import all_tenants_active, current_tenant_id
+from dataclasses import dataclass
+
 from wotbot.threads.models import DEFAULT_THREAD_TITLE, Thread, ThreadKind, ThreadRecord
 from wotbot.threads.titles import MAX_THREAD_TITLE_LENGTH
 
@@ -38,6 +41,19 @@ def _to_record(thread: Thread) -> ThreadRecord:
     }
 
 
+@dataclass(frozen=True)
+class ThreadAccess:
+    """Who a thread belongs to, for access checks (not part of the API record)."""
+
+    kind: str
+    tenant_id: str
+    owner_user_id: str | None
+
+
+class ThreadOwnershipError(Exception):
+    """The ID already belongs to a different tenant, owner or thread type."""
+
+
 class ThreadStore:
     def __init__(
         self,
@@ -45,7 +61,9 @@ class ThreadStore:
     ) -> None:
         self._session_factory = session_factory or get_session_factory()
 
-    def list(self, *, include_hidden: bool = False) -> list[ThreadRecord]:
+    def list(
+        self, *, include_hidden: bool = False, owner_user_id: str | None = None
+    ) -> list[ThreadRecord]:
         statement = select(Thread).order_by(
             Thread.updated_at.desc(),
             Thread.created_at.desc(),
@@ -55,6 +73,10 @@ class ThreadStore:
                 Thread.kind == ThreadKind.CHAT.value,
                 Thread.visible.is_(True),
             )
+        if not all_tenants_active():
+            statement = statement.where(Thread.tenant_id == current_tenant_id())
+        if owner_user_id is not None:
+            statement = statement.where(Thread.owner_user_id == owner_user_id)
         with self._session_factory() as session:
             threads = session.scalars(statement).all()
 
@@ -66,6 +88,13 @@ class ThreadStore:
 
         return _to_record(thread) if thread is not None else None
 
+    def access(self, thread_id: str) -> ThreadAccess | None:
+        with self._session_factory() as session:
+            thread = session.get(Thread, thread_id)
+            if thread is None:
+                return None
+            return ThreadAccess(thread.kind, thread.tenant_id, thread.owner_user_id)
+
     def create(
         self,
         *,
@@ -76,6 +105,7 @@ class ThreadStore:
         kind: ThreadKind = ThreadKind.CHAT,
         visible: bool = True,
         job_id: str | None = None,
+        owner_user_id: str | None = None,
     ) -> ThreadRecord:
         now = _now_iso()
         record_id = thread_id or str(uuid.uuid4())
@@ -94,6 +124,7 @@ class ThreadStore:
                     kind=kind.value,
                     visible=visible,
                     job_id=job_id,
+                    owner_user_id=owner_user_id,
                 )
                 session.add(thread)
                 try:
@@ -104,6 +135,14 @@ class ThreadStore:
 
         if thread is None:
             raise RuntimeError(f"Thread {record_id} could not be created")
+        # A concurrent creator may have won the insert since the route
+        # checked for a missing ID. Only return a matching existing record.
+        if (
+            thread.tenant_id != current_tenant_id()
+            or thread.kind != kind.value
+            or (owner_user_id is not None and thread.owner_user_id != owner_user_id)
+        ):
+            raise ThreadOwnershipError()
 
         return _to_record(thread)
 
@@ -176,8 +215,12 @@ class ThreadStore:
         return True
 
 
-def list_threads() -> list[ThreadRecord]:
-    return ThreadStore().list()
+def list_threads(*, owner_user_id: str | None = None) -> list[ThreadRecord]:
+    return ThreadStore().list(owner_user_id=owner_user_id)
+
+
+def get_thread_access(thread_id: str) -> ThreadAccess | None:
+    return ThreadStore().access(thread_id)
 
 
 def get_thread(thread_id: str) -> ThreadRecord | None:
@@ -193,6 +236,7 @@ def create_thread(
     kind: ThreadKind = ThreadKind.CHAT,
     visible: bool = True,
     job_id: str | None = None,
+    owner_user_id: str | None = None,
 ) -> ThreadRecord:
     return ThreadStore().create(
         thread_id=thread_id,
@@ -202,6 +246,7 @@ def create_thread(
         kind=kind,
         visible=visible,
         job_id=job_id,
+        owner_user_id=owner_user_id,
     )
 
 

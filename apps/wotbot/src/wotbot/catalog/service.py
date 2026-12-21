@@ -8,6 +8,7 @@ from wotbot.catalog.events import build_change_event, build_remove_event
 from wotbot.catalog.events.outbox import enqueue_thing_event
 from wotbot.catalog.models import ThingConflictError, ThingDocument, ThingRecord
 from wotbot.catalog.presentation import serialize_thing
+from wotbot.catalog.sharing import describe_access
 from wotbot.catalog.store import (
     create_thing,
     delete_thing,
@@ -19,8 +20,10 @@ from wotbot.catalog.store import (
 
 
 class ThingCatalogQueryService:
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, *, internal: bool = False):
+        """``internal`` is for the internal services, which use internal Thing IDs."""
         self._session = session
+        self._internal = internal
 
     def list_owned_things(
         self,
@@ -39,8 +42,15 @@ class ThingCatalogQueryService:
             per_page=per_page,
             origin_kind=origin_kind,
         )
+        # Services get every tenant's Things, and no one's rights to them.
+        access = {}
+        if not self._internal:
+            access = describe_access(self._session, (item.id for item in items))
         return {
-            "items": [serialize_thing(item) for item in items],
+            "items": [
+                {**serialize_thing(item, internal=self._internal), **access.get(item.id, {})}
+                for item in items
+            ],
             "total": total,
             "page": page,
             "per_page": per_page,
@@ -48,7 +58,10 @@ class ThingCatalogQueryService:
 
     def get_owned_thing(self, thing_id: str) -> dict[str, Any]:
         record = self._get_thing_or_404(thing_id)
-        return serialize_thing(record, include_document=True)
+        if self._internal:
+            return serialize_thing(record, include_document=True, internal=True)
+        access = describe_access(self._session, [record.id])
+        return {**serialize_thing(record, include_document=True), **access.get(record.id, {})}
 
     def list_affordances(self, thing_id: str, kind: str) -> dict[str, Any]:
         record = self._get_thing_or_404(thing_id)
@@ -221,6 +234,7 @@ class ThingCatalogWriteService:
 
     def _delete(self, thing_id: str) -> None:
         try:
+            current = get_thing(self._session, thing_id)
             deleted = delete_thing(self._session, thing_id)
             if not deleted:
                 self._session.rollback()
@@ -228,7 +242,10 @@ class ThingCatalogWriteService:
 
             delete_credentials_for_thing(self._session, thing_id)
 
-            enqueue_thing_event(self._session, build_remove_event(thing_id))
+            enqueue_thing_event(
+                self._session,
+                build_remove_event(thing_id, current.tenant_id if current else None),
+            )
             self._session.commit()
         except HTTPException:
             raise

@@ -8,6 +8,7 @@ import psycopg
 import pytest
 import redis
 
+from tests.tenant_helpers import reset_tenants
 from wotbot.core.config import get_settings
 from wotbot.core.database import (
     get_connection_pool,
@@ -95,7 +96,7 @@ def jobs_integration_environment(monkeypatch, job_dependency_urls: JobDependency
     _close_cached_database_handles()
     init_db()
     with get_connection_pool().connection() as connection:
-        connection.execute("TRUNCATE job_runs, jobs, threads RESTART IDENTITY CASCADE")
+        reset_tenants(connection)
         connection.commit()
 
     redis_client = redis.Redis.from_url(job_dependency_urls.redis_url)

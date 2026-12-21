@@ -1,4 +1,5 @@
 import { evaluateVirtualEvent, fetchCatalogThing } from "./clients/wotbot.js";
+import { config } from "./config.js";
 import log from "./logger.js";
 import { getWot } from "./servient.js";
 import type { VirtualThingBinding, VirtualThingDefinition } from "./types.js";
@@ -75,7 +76,7 @@ async function startSourceEventTrigger(
   const wot = await getWot();
   const sourceTd = await fetchCatalogThing(sourceThingId);
   const sourceThing = await wot.consume(sourceTd);
-  const subscription = await sourceThing.subscribeEvent(
+  const subscribing: Promise<EventSubscription> = sourceThing.subscribeEvent(
     sourceEventName,
     async (output: unknown) => {
       try {
@@ -99,7 +100,34 @@ async function startSourceEventTrigger(
       }
     },
   );
-  active.subscriptions.push(subscription);
+  active.subscriptions.push(
+    await answered(subscribing, `${sourceThingId}/${sourceEventName}`),
+  );
+}
+
+/**
+ * Waits for a device to accept a subscription, but not forever: virtual Things
+ * start one after the other, and the next ones may belong to other tenants.
+ */
+async function answered(
+  subscribing: Promise<EventSubscription>,
+  source: string,
+): Promise<EventSubscription> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`No answer to the subscription to ${source}`));
+      // If the device still answers later, nobody would stop that subscription.
+      subscribing
+        .then((subscription) => subscription?.stop?.())
+        .catch(() => undefined);
+    }, config.requestTimeoutMs);
+  });
+  try {
+    return await Promise.race([subscribing, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Dry-runs emitted-event handlers before exposing a virtual Thing. */

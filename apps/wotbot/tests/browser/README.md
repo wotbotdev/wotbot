@@ -94,7 +94,7 @@ For the UI deep-link check, start the UI in another terminal:
 ```bash
 cd apps/ui
 WOTBOT_URL=http://localhost:8918 WOT_API_URL=http://localhost:8918/api \
-  INTERNAL_API_KEY=fixture INIT_ADMIN_TOKEN=fixture npm run dev -- --port 3117
+  INTERNAL_API_KEY=fixture INIT_ADMIN_TOKEN=fixture-platform npm run dev -- --port 3117
 ```
 
 Open `http://localhost:3117/panels?panelId=panel-fixture`. The saved panel drawer

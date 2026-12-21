@@ -40,6 +40,9 @@ import {
 } from '@/lib/chat-list-cache';
 import { Spinner } from '@/components/ui/spinner';
 
+import { AccountMenu } from '@/components/account-menu';
+import { useSession } from '@/components/session-provider';
+
 type Chat = ChatSummary;
 
 interface AppSidebarProps {
@@ -53,10 +56,88 @@ interface AppSidebarProps {
 }
 
 export function AppSidebar({
+  navigation,
+  ...chat
+}: AppSidebarProps & { navigation?: React.ReactNode }) {
+  const { user, login } = useSession();
+  const platform = user?.context === 'platform';
+  const pathname = usePathname();
+  return (
+    <Sidebar variant="floating" collapsible="icon">
+      <SidebarHeader>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild size="lg" tooltip="WoTBot">
+              <Link href={platform ? '/platform' : '/'}>
+                <div className="flex size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+                  <Bot className="size-4" />
+                </div>
+                <div className="grid flex-1 text-left text-sm leading-tight group-data-[collapsible=icon]:hidden">
+                  <span className="truncate text-base font-semibold">
+                    WoTBot
+                  </span>
+                  <span
+                    className="truncate text-xs"
+                    title={`Build ${APP_VERSION}`}
+                  >
+                    {APP_VERSION}
+                  </span>
+                </div>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+        <div
+          className="truncate px-2 text-sm font-medium group-data-[collapsible=icon]:hidden"
+          title={user?.tenant_id ?? undefined}
+        >
+          {platform
+            ? 'Platform administration'
+            : user?.tenant_title || user?.tenant_id}
+        </div>
+      </SidebarHeader>
+
+      {platform ? (
+        <SidebarContent>{navigation}</SidebarContent>
+      ) : (
+        <WorkspaceNavigation {...chat} />
+      )}
+
+      <SidebarFooter>
+        {platform && login === 'none' && (
+          <p className="px-2 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
+            Development · Sign-in off
+          </p>
+        )}
+        <SidebarMenu>
+          {!platform && (
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                asChild
+                isActive={pathname.startsWith('/settings')}
+                tooltip="Settings"
+              >
+                <Link href="/settings">
+                  <Settings />
+                  <span>Settings</span>
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
+          <AccountMenu />
+        </SidebarMenu>
+      </SidebarFooter>
+    </Sidebar>
+  );
+}
+
+// Chat history, subscriptions and actions only mount inside a tenant workspace.
+function WorkspaceNavigation({
   activeChatId,
   onNewChat,
   refreshToken = 0,
 }: AppSidebarProps) {
+  const { can, enabled } = useSession();
   const pathname = usePathname();
   const router = useRouter();
   const isOnChat = pathname.startsWith('/chat');
@@ -253,37 +334,12 @@ export function AppSidebar({
   );
 
   return (
-    <Sidebar variant="floating" collapsible="icon">
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton asChild size="lg" tooltip="WoTBot">
-              <Link href="/">
-                <div className="flex size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
-                  <Bot className="size-4" />
-                </div>
-                <div className="grid flex-1 text-left text-sm leading-tight group-data-[collapsible=icon]:hidden">
-                  <span className="truncate text-base font-semibold">
-                    WoTBot
-                  </span>
-                  <span
-                    className="truncate text-xs"
-                    title={`Build ${APP_VERSION}`}
-                  >
-                    {APP_VERSION}
-                  </span>
-                </div>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarHeader>
-
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>Catalog</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
+    <SidebarContent>
+      <SidebarGroup>
+        <SidebarGroupLabel>Catalog</SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            {enabled('external_discovery') && can('sources:manage') && (
               <SidebarMenuItem>
                 <SidebarMenuButton
                   asChild
@@ -296,18 +352,20 @@ export function AppSidebar({
                   </Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  asChild
-                  isActive={pathname.startsWith('/things')}
-                  tooltip="Things"
-                >
-                  <Link href="/things">
-                    <LayoutDashboard />
-                    <span>Things</span>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+            )}
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                asChild
+                isActive={pathname.startsWith('/things')}
+                tooltip="Things"
+              >
+                <Link href="/things">
+                  <LayoutDashboard />
+                  <span>Things</span>
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            {enabled('automation') && (
               <SidebarMenuItem>
                 <SidebarMenuButton
                   asChild
@@ -320,6 +378,8 @@ export function AppSidebar({
                   </Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>
+            )}
+            {enabled('panels') && (
               <SidebarMenuItem>
                 <SidebarMenuButton
                   asChild
@@ -332,67 +392,50 @@ export function AppSidebar({
                   </Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+            )}
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
 
-        <SidebarGroup>
-          <SidebarGroupLabel>Chat</SidebarGroupLabel>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              onClick={() => void handleNewChat()}
-              disabled={isCreatingChat}
-              tooltip="New chat"
-            >
-              {isCreatingChat ? (
-                <Spinner className="size-4" />
-              ) : (
-                <MessageSquarePlus />
-              )}
-              <span>New chat</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>History</SidebarGroupLabel>
-          <ChatHistoryList
-            activeChatId={activeChatId}
-            chatList={chatList}
-            deletingChatId={deletingChatId}
-            editingChatId={editingChatId}
-            editingTitle={editingTitle}
-            isLoading={isLoading}
-            isOnChat={isOnChat}
-            savingChatId={savingChatId}
-            onCancelRename={handleCancelRename}
-            onDelete={(chatId) => void handleDelete(chatId)}
-            onEditingTitleChange={setEditingTitle}
-            onFirstChat={() => void handleNewChat()}
-            onRename={(chatId) => void handleRename(chatId)}
-            onSelectChat={handleSelectChat}
-            onStartRename={handleStartRename}
-          />
-        </SidebarGroup>
+      <SidebarGroup>
+        <SidebarGroupLabel>Chat</SidebarGroupLabel>
+        <SidebarMenuItem>
+          <SidebarMenuButton
+            onClick={() => void handleNewChat()}
+            disabled={isCreatingChat}
+            tooltip="New chat"
+          >
+            {isCreatingChat ? (
+              <Spinner className="size-4" />
+            ) : (
+              <MessageSquarePlus />
+            )}
+            <span>New chat</span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      </SidebarGroup>
+      <SidebarGroup>
+        <SidebarGroupLabel>History</SidebarGroupLabel>
+        <ChatHistoryList
+          activeChatId={activeChatId}
+          chatList={chatList}
+          deletingChatId={deletingChatId}
+          editingChatId={editingChatId}
+          editingTitle={editingTitle}
+          isLoading={isLoading}
+          isOnChat={isOnChat}
+          savingChatId={savingChatId}
+          onCancelRename={handleCancelRename}
+          onDelete={(chatId) => void handleDelete(chatId)}
+          onEditingTitleChange={setEditingTitle}
+          onFirstChat={() => void handleNewChat()}
+          onRename={(chatId) => void handleRename(chatId)}
+          onSelectChat={handleSelectChat}
+          onStartRename={handleStartRename}
+        />
+      </SidebarGroup>
 
-        <SidebarSeparator />
-      </SidebarContent>
-
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              asChild
-              isActive={pathname.startsWith('/settings')}
-              tooltip="Settings"
-            >
-              <Link href="/settings">
-                <Settings />
-                <span>Settings</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarFooter>
-    </Sidebar>
+      <SidebarSeparator />
+    </SidebarContent>
   );
 }

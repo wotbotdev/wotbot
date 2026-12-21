@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    false,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -19,13 +20,18 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
 from wotbot.jobs.enums import JobActionKind, JobInteractionMode, JobOutputKind
+from wotbot.tenants.orm import TenantScoped
 
 
-class JobRecord(Base):
+class JobRecord(TenantScoped, Base):
     """SQLAlchemy mapping for automation job definitions."""
 
     __tablename__ = "jobs"
+    requires_reassignment: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false(), default=False
+    )
     __table_args__ = (
+        CheckConstraint("NOT requires_reassignment OR NOT enabled", name="ck_jobs_reassignment"),
         CheckConstraint(
             "action_kind IN ('prompt', 'analysis')",
             name="ck_jobs_action_kind",
@@ -66,12 +72,17 @@ class JobRecord(Base):
         ),
         Index("idx_jobs_due", "trigger_kind", "enabled", "next_run_at"),
         Index("idx_jobs_created_from_thread", "created_from_thread_id"),
+        Index("idx_jobs_owner_user", "owner_user_id"),
         Index("idx_jobs_subscription", "subscription_id", "enabled"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     created_from_thread_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # Who created the job (see jobs/access.py). Plain IDs, no foreign keys: when
+    # the user or key is gone the job stays for an admin to see, but no longer runs.
+    owner_user_id: Mapped[str | None] = mapped_column(Text)
+    owner_api_key_id: Mapped[str | None] = mapped_column(Text)
     job_thread_id: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     action_kind: Mapped[str] = mapped_column(
         Text,
@@ -91,6 +102,9 @@ class JobRecord(Base):
     action: Mapped[Any] = mapped_column(JSONB, nullable=False)
     trigger: Mapped[Any] = mapped_column(JSONB, nullable=False)
     output: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    queue_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     trigger_kind: Mapped[str] = mapped_column(Text, nullable=False)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -110,7 +124,7 @@ class JobRecord(Base):
     waiting_question: Mapped[str | None] = mapped_column(Text)
 
 
-class JobRunRecord(Base):
+class JobRunRecord(TenantScoped, Base):
     """SQLAlchemy mapping for individual job executions."""
 
     __tablename__ = "job_runs"
@@ -145,7 +159,7 @@ class JobRunRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-class JobRunEventRecord(Base):
+class JobRunEventRecord(TenantScoped, Base):
     """Canonical user/debug timeline for a job run."""
 
     __tablename__ = "job_run_events"

@@ -5,6 +5,7 @@ from typing import Any, Self
 
 import pytest
 
+from wotbot.tenants import current_tenant_id, tenant_scope
 from wotbot.virtual_things.enrichment import VirtualThingEnrichmentScheduler
 from wotbot.virtual_things.store import VirtualThingStore
 
@@ -116,6 +117,29 @@ async def test_scheduler_supersedes_in_flight_enrichment():
 
     assert first.cancelled()
     assert applied == [("t", 2)]
+
+
+@pytest.mark.anyio
+async def test_another_tenants_thing_of_the_same_id_supersedes_nothing():
+    applied: list[tuple[str, str]] = []
+
+    async def enrich(td):
+        await asyncio.sleep(0)
+        return td
+
+    async def apply(thing_id, _enriched, _base_version):
+        applied.append((current_tenant_id(), thing_id))
+        return True
+
+    scheduler = VirtualThingEnrichmentScheduler(enrich=enrich, apply=apply)
+    tasks = []
+    for tenant_id in ("alpha", "beta"):
+        with tenant_scope(tenant_id):
+            tasks.append(scheduler.schedule("t", {}, base_version=1))
+    await asyncio.gather(*tasks)
+
+    assert applied == [("alpha", "t"), ("beta", "t")]
+    assert scheduler._tasks == {}
 
 
 def test_record_thing_mint_schedules_enrichment(monkeypatch):

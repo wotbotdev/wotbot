@@ -2,11 +2,10 @@
 
 import asyncio
 import json
-import os
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, HTTPException, Request, UploadFile
+from fastapi import Depends, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 
 from code_executor.api.app import app
@@ -28,7 +27,9 @@ from code_executor.utils import plotly_json_to_html
 async def execute(req: ExecuteRequest, request: Request):
     pool = request.app.state.pool
     try:
-        result = await pool.execute(req.session_id, req.code)
+        result = await pool.execute(
+            req.session_id, req.code, wot_token=req.wot_token, owner=req.owner
+        )
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
     return ExecuteResponse(**result)
@@ -41,12 +42,11 @@ async def execute(req: ExecuteRequest, request: Request):
 )
 async def store_web_artifact(req: WebArtifactRequest, request: Request):
     """Persist a generated HTML interface and return its artifact filename."""
-    settings = request.app.state.settings
-    os.makedirs(settings.artifacts_dir, exist_ok=True)
-
     filename = f"{uuid.uuid4().hex}.html"
-    filepath = os.path.join(settings.artifacts_dir, filename)
-    await asyncio.to_thread(Path(filepath).write_text, req.html, encoding="utf-8")
+    store = FileArtifacts(request.app.state.settings)
+    await asyncio.to_thread(
+        store.store, filename, req.html.encode("utf-8"), owner=req.owner
+    )
 
     return WebArtifactResponse(filename=filename)
 
@@ -57,29 +57,49 @@ async def store_web_artifact(req: WebArtifactRequest, request: Request):
     dependencies=[Depends(verify_api_key)],
 )
 async def upload_file(request: Request, file: UploadFile):
-    """Upload a data file (CSV, JSON, image, etc.) that the Python sandbox can access.
+    """Store a data file (CSV, JSON, image, etc.) under a UUID filename.
 
-    The file is saved to the artifacts directory with a UUID filename.
-    Use ``/artifacts/{filename}`` to retrieve it, or reference it in Python code
-    via ``/tmp/code-executor-artifacts/{filename}``.
+    Use ``/artifacts/{filename}`` to retrieve it. Python code can open it in the
+    artifacts directory only without ``ISOLATE_SESSIONS``: sessions that have
+    their own users cannot read what the server stores.
     """
-    settings = request.app.state.settings
-    os.makedirs(settings.artifacts_dir, exist_ok=True)
-
     # Preserve original extension
     ext = ""
     if file.filename and "." in file.filename:
         ext = "." + file.filename.rsplit(".", 1)[1]
     filename = f"{uuid.uuid4().hex}{ext}"
-    filepath = os.path.join(settings.artifacts_dir, filename)
 
     content = await file.read()
-    await asyncio.to_thread(Path(filepath).write_bytes, content)
+    store = FileArtifacts(request.app.state.settings)
+    try:
+        await asyncio.to_thread(store.store, filename, content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid file name") from exc
 
     return UploadResponse(filename=filename, size_bytes=len(content))
 
 
-@app.get("/artifacts/{filename}", dependencies=[Depends(verify_api_key)])
+def require_artifact_owner(
+    filename: str, request: Request, x_artifact_owner: str | None = Header(None)
+) -> None:
+    """Treat an artifact of another owner than the one named as missing.
+
+    Callers that may read any artifact name no owner.
+    """
+    if x_artifact_owner is None:
+        return
+    try:
+        owner = FileArtifacts(request.app.state.settings).owner(filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid artifact id") from exc
+    if owner != x_artifact_owner:
+        raise HTTPException(status_code=404, detail="Artifact not found or expired")
+
+
+_READ_ARTIFACT = [Depends(verify_api_key), Depends(require_artifact_owner)]
+
+
+@app.get("/artifacts/{filename}", dependencies=_READ_ARTIFACT)
 async def get_artifact(filename: str, request: Request):
     """Serve an artifact file (PNG image, Plotly HTML from JSON, or HTML interface)."""
     settings = request.app.state.settings
@@ -116,7 +136,22 @@ async def get_artifact(filename: str, request: Request):
     return FileResponse(filepath)
 
 
-@app.get("/artifacts/{filename}/metadata", dependencies=[Depends(verify_api_key)])
+@app.get("/artifacts/{filename}/owner", dependencies=[Depends(verify_api_key)])
+async def get_artifact_owner(filename: str, request: Request):
+    """Whose artifact this is, for callers that hold only its ID."""
+    store = FileArtifacts(request.app.state.settings)
+    try:
+        store.path(filename)
+        return {"owner": store.owner(filename)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid artifact id") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404, detail="Artifact not found or expired"
+        ) from exc
+
+
+@app.get("/artifacts/{filename}/metadata", dependencies=_READ_ARTIFACT)
 async def get_artifact_metadata(filename: str, request: Request):
     try:
         return FileArtifacts(request.app.state.settings).describe(filename)
@@ -128,7 +163,7 @@ async def get_artifact_metadata(filename: str, request: Request):
         ) from exc
 
 
-@app.get("/artifacts/{filename}/content", dependencies=[Depends(verify_api_key)])
+@app.get("/artifacts/{filename}/content", dependencies=_READ_ARTIFACT)
 async def get_artifact_content(filename: str, request: Request):
     metadata = await get_artifact_metadata(filename, request)
     store = FileArtifacts(request.app.state.settings)

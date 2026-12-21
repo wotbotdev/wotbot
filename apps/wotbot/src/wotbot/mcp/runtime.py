@@ -54,7 +54,11 @@ class ApiKeyTokenVerifier(TokenVerifier):
             client_id=user.api_key_id,
             subject=user.api_key_id,
             scopes=list(user.scopes or []),
-            claims={"auth_type": user.auth_type},
+            claims={
+                "auth_type": user.auth_type,
+                "tenant_id": user.tenant_id,
+                "account_id": user.account_id,
+            },
         )
 
 
@@ -163,6 +167,8 @@ def request_user() -> User:
     owner = access_token.subject or access_token.client_id
     return User(
         user_id=owner,
+        tenant_id=(access_token.claims or {}).get("tenant_id"),
+        account_id=(access_token.claims or {}).get("account_id"),
         api_key_id=owner,
         scopes=list(access_token.scopes),
         auth_type=str((access_token.claims or {}).get("auth_type") or "api_key"),

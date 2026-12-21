@@ -151,7 +151,7 @@ class FileExecutionTest(unittest.IsolatedAsyncioTestCase):
         from code_executor.execution_environment import ExecutionEnvironment
 
         with tempfile.TemporaryDirectory() as warm:
-            ExecutionEnvironment(warm, "http://unused", "")
+            ExecutionEnvironment(warm, "http://unused")
         with tempfile.TemporaryDirectory() as root:
             settings = Settings(
                 _env_file=None, artifacts_dir=root, execution_timeout_seconds=2

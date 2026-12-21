@@ -11,7 +11,9 @@ from typing import Any, Protocol
 
 import httpx
 
+from wotbot.auth.actor import Actor, actor_scope
 from wotbot.clients.code_executor import CodeExecutionUncertainError, CodeExecutorClient
+from wotbot.tenants.context import current_tenant_id, tenant_scope
 from wotbot.virtual_things.schemas import json_safe
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,11 @@ def decode_result_envelope(stdout: str, result_token: str) -> tuple[bool, Any]:
             continue
         return True, json.loads(decoded.decode("utf-8"))
     return False, None
+
+
+# Handlers are written by people who may build virtual Things; at run time they
+# read and operate the Things their capabilities name, in their own tenant.
+VIRTUAL_THING_ACTOR = Actor(scopes=frozenset({"things:read", "things:operate", "things:write"}))
 
 
 class HandlerBinding(Protocol):
@@ -122,12 +129,16 @@ class VirtualThingHandlerRunner:
             result_token=result_token,
         )
         executor_started = time.perf_counter()
+        # The handler acts for its virtual Thing, in the Thing's tenant: its
+        # device calls may read and operate that tenant's Things, never another's.
+        tenant_id = getattr(binding, "tenant_id", None) or current_tenant_id()
         try:
-            response = await self._code_executor.execute(
-                session_id=f"virtual-thing:{binding.id}",
-                code=code,
-                timeout_seconds=getattr(binding, "timeout_seconds", None),
-            )
+            with tenant_scope(tenant_id), actor_scope(VIRTUAL_THING_ACTOR):
+                response = await self._code_executor.execute(
+                    session_id=f"virtual-thing:{binding.id}",
+                    code=code,
+                    timeout_seconds=getattr(binding, "timeout_seconds", None),
+                )
         except CodeExecutionUncertainError as exc:
             raise VirtualThingHandlerError(str(exc)) from exc
         except httpx.TimeoutException as exc:

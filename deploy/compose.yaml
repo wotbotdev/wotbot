@@ -35,6 +35,7 @@ services:
       - frontend-internal
       - backend-isolated
       - egress-api
+      - sandbox
     restart: unless-stopped
 
   job-worker:
@@ -63,6 +64,7 @@ services:
     networks:
       - backend-isolated
       - egress-api
+      - sandbox
     restart: unless-stopped
 
   livekit-agent:
@@ -97,6 +99,7 @@ services:
     networks:
       - backend-isolated
       - egress-api
+      - sandbox
     restart: unless-stopped
 
   livekit:
@@ -175,13 +178,15 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: "http://localhost:8123"
       WOTBOT_URL: "http://wotbot:8123"
-      CODE_EXECUTOR_URL: "http://code-executor:8888"
       JOB_RUNNER_URL: "http://wotbot:8123"
       WOT_API_URL: "http://wotbot:8123/api"
       HOSTNAME: "0.0.0.0"
     depends_on:
       wotbot:
         condition: service_started
+    # Not on the sandbox network: executed code can reach everything there,
+    # and the UI forwards requests with its own credentials. It reaches the
+    # code executor's artifacts and sessions through wotbot.
     networks:
       - frontend-internal
       - backend-isolated
@@ -222,15 +227,28 @@ services:
 
   code-executor:
     image: ${CODE_EXECUTOR_IMAGE:-localhost/wotbot-code-executor:0.3.0}
-    init: true
-    env_file: ../.env
+    # Executed code shares this container with the server. So it gets no
+    # env_file and no init process: nothing in it may hold more than the
+    # settings below. The server hides its own environment from executed code
+    # and reaps the workers it starts.
     volumes:
       - executor-artifacts:/tmp/code-executor-artifacts
     read_only: true
     tmpfs:
       - /tmp:size=100M
+    # The server starts each session as a Unix user of its own, so code of one
+    # tenant cannot reach the files or processes of another. Only the server
+    # has these capabilities; executed code has none and cannot gain any.
+    user: "0:0"
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+      - SETGID
+      - SETUID
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -239,14 +257,25 @@ services:
           cpus: '0.50'
           memory: 1024M
           pids: 64
+    # Only its callers, not the database, Valkey or the WoT runtime.
     networks:
-      - backend-isolated
+      - sandbox
     environment:
+      # From the shell or Compose's own .env, not from an env_file as elsewhere.
+      INTERNAL_API_KEY: "${INTERNAL_API_KEY:?Set it in .env and start Compose with --env-file .env}"
+      ISOLATE_SESSIONS: "true"
       IDLE_TIMEOUT_SECONDS: "1800"
       MAX_SESSIONS: "50"
       LOG_LEVEL: "INFO"
-      WOT_RUNTIME_URL: "http://wot-runtime:3003"
+      # Code reaches devices through WoTBot, with a token per execution.
+      WOTBOT_URL: "http://wotbot:8123"
       ARTIFACTS_DIR: "/tmp/code-executor-artifacts"
+      EXECUTION_TIMEOUT_SECONDS: "${EXECUTION_TIMEOUT_SECONDS:-300}"
+      ARTIFACTS_TTL_SECONDS: "${ARTIFACTS_TTL_SECONDS:-604800}"
+      FILE_ARTIFACTS_TTL_SECONDS: "${FILE_ARTIFACTS_TTL_SECONDS:-604800}"
+      ARTIFACT_MAX_BYTES: "${ARTIFACT_MAX_BYTES:-67108864}"
+      ARTIFACT_MAX_FILES_PER_EXECUTION: "${ARTIFACT_MAX_FILES_PER_EXECUTION:-16}"
+      ARTIFACT_MAX_EXECUTION_BYTES: "${ARTIFACT_MAX_EXECUTION_BYTES:-268435456}"
     restart: unless-stopped
 
   valkey:
@@ -341,6 +370,11 @@ volumes:
 networks:
   frontend-internal:
   backend-isolated:
+    internal: true
+  # The code executor and the services it calls back or that call it. Executed
+  # code can reach every service on it, so nothing here may forward requests
+  # with credentials of its own.
+  sandbox:
     internal: true
   egress-api:
 

@@ -13,7 +13,6 @@ export default async function ChatPage({
   return (
     <ChatRoutePage
       chatId={chatId}
-      mode="full"
       reasoningEffortConfig={getReasoningEffortRuntimeConfig()}
     />
   );

@@ -7,18 +7,21 @@ path. These endpoints wrap the same client so the privileged
 relays observe/subscribe deliveries from the ``wot_runtime_events`` stream.
 
 Authorization reuses the registry user scopes: reads/observes require
-``things:read``; writes/invocations require ``things:write``. Capability scoping
+``things:read``; writes/invocations require ``things:operate`` and the Thing
+shared for use (or the right to manage Things). Capability scoping
 per generated interface is enforced in the trusted parent UI before it ever
 calls these routes.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
 import logging
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, TypeVar
 
 import redis.asyncio as redis
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -26,7 +29,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from wotbot.auth import User, require_scopes
+from wotbot.auth.dependencies import require_identity
+from wotbot.auth.providers import get_current_user
 from wotbot.clients.wot_runtime import WotRuntimeClient
+from wotbot.tenants.context import current_tenant_id
+from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 from wotbot.core.settings import Settings
 from wotbot.jobs.stream import parse_runtime_stream_fields
 
@@ -96,9 +103,16 @@ class RemoveSubscriptionBody(BaseModel):
     cancellation_input_base64: str | None = None
 
 
-async def _call(coro) -> dict[str, Any]:
+_T = TypeVar("_T")
+
+
+async def _call(coro: Awaitable[_T]) -> _T:
     try:
         return await coro
+    except LookupError as exc:  # Thing not visible in the caller's tenant
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:  # Thing shared with the caller only to view
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except Exception as exc:  # pragma: no cover - transport/connection failures
@@ -122,11 +136,13 @@ async def read_property(
     )
 
 
+# Writing and acting need things:operate and the Thing shared for use (or the
+# right to manage Things); the runtime client checks the share.
 @router.post("/write-property")
 async def write_property(
     body: WritePropertyBody,
     request: Request,
-    _user: User = Depends(require_scopes(["things:write"])),
+    _user: User = Depends(require_scopes(["things:operate"])),
 ) -> dict[str, Any]:
     return await _call(
         _runtime_client(request).write_property(
@@ -145,7 +161,7 @@ async def write_property(
 async def invoke_action(
     body: InvokeActionBody,
     request: Request,
-    _user: User = Depends(require_scopes(["things:write"])),
+    _user: User = Depends(require_scopes(["things:operate"])),
 ) -> dict[str, Any]:
     result = await _call(
         _runtime_client(request).invoke_action(
@@ -291,14 +307,15 @@ async def _event_stream(
     *,
     redis_url: str,
     stream: str,
-    subscription_ids: set[str],
+    subscription_ids: dict[str, str],
 ):
     client = redis.from_url(redis_url, decode_responses=True)
     last_id = "$"
     try:
         # Prime the SSE so the browser's EventSource opens promptly.
         yield ": connected\n\n"
-        while not await request.is_disconnected():
+        tenant = current_tenant_id()
+        while subscription_ids and not await request.is_disconnected():
             records = await client.xread({stream: last_id}, block=_SSE_BLOCK_MS, count=20)
             if not records:
                 continue
@@ -308,7 +325,23 @@ async def _event_stream(
                     event = parse_runtime_stream_fields(fields)
                     if event["event_type"] not in _RELAYED_EVENT_TYPES:
                         continue
-                    if event["subscription_id"] not in subscription_ids:
+                    identifier = event["subscription_id"]
+                    thing_id = subscription_ids.get(identifier)
+                    if not thing_id or event["thing_id"] != thing_id:
+                        continue
+                    try:
+                        user = await require_identity(
+                            request, await asyncio.to_thread(get_current_user, request)
+                        )
+                        if current_tenant_id() != tenant or "things:read" not in (
+                            user.scopes or ()
+                        ):
+                            return
+                        await asyncio.to_thread(require_visible_thing, thing_id)
+                    except HTTPException:
+                        return
+                    except ThingNotVisibleError:
+                        del subscription_ids[identifier]
                         continue
                     message = {
                         "eventType": event["event_type"],
@@ -332,13 +365,20 @@ async def events(
     subscription_ids = {s for s in (subscriptions or "").split(",") if s}
     if not subscription_ids:
         raise HTTPException(status_code=400, detail="No subscription ids provided")
+    # Only the caller's own; others' are skipped as if they had ended.
+    client = _runtime_client(request)
+    readable = {}
+    for subscription_id in subscription_ids:
+        thing_id = await _call(client.readable_subscription(subscription_id))
+        if thing_id:
+            readable[subscription_id] = thing_id
 
     settings = getattr(request.app.state, "settings", None) or Settings()
     generator = _event_stream(
         request,
         redis_url=settings.redis_url,
         stream=settings.wot_runtime_stream,
-        subscription_ids=subscription_ids,
+        subscription_ids=readable,
     )
     return StreamingResponse(
         generator,

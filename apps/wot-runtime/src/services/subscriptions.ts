@@ -27,6 +27,8 @@ type InteractionType = 'property' | 'event';
 type SubscriptionRecordBase = {
   subscriptionId: string;
   key: string;
+  /** Who asked for it: callers may only see and stop their own (see WoTBot). */
+  namespace: string;
   thingId: string;
   name: string;
   interactionType: InteractionType;
@@ -544,6 +546,7 @@ export async function ensurePropertyObservation(request: any): Promise<any> {
   const pending: PendingSubscription = {
     subscriptionId: crypto.randomUUID(),
     key,
+    namespace: String(request?.subscriptionNamespace || ''),
     thingId,
     name: propertyName,
     interactionType: 'property',
@@ -588,6 +591,7 @@ export async function ensureEventSubscription(request: any): Promise<any> {
   const pending: PendingSubscription = {
     subscriptionId: crypto.randomUUID(),
     key,
+    namespace: String(request?.subscriptionNamespace || ''),
     thingId,
     name: eventName,
     interactionType: 'event',
@@ -661,7 +665,19 @@ export async function stopAllSubscriptions(): Promise<void> {
 }
 
 /** Inspect a handle without creating/restarting its subscription. */
-export function subscriptionStatus(subscriptionId: string): { exists: boolean; status?: string } {
+export function subscriptionStatus(subscriptionId: string): {
+  exists: boolean;
+  status?: string;
+  namespace?: string;
+  thingId?: string;
+} {
   const subscription = subscriptionsById.get(subscriptionId);
-  return subscription ? { exists: true, status: subscription.status } : { exists: false };
+  return subscription
+    ? {
+        exists: true,
+        status: subscription.status,
+        namespace: subscription.namespace,
+        thingId: subscription.thingId,
+      }
+    : { exists: false };
 }

@@ -11,6 +11,7 @@ from code_executor.execution_environment import ExecutionEnvironment
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import Settings
 from code_executor.models.schemas import ExecuteResponse
+from code_executor.wot_client import SandboxWotClient
 from code_executor.worker import (
     _receive_child_result,
     _run_child_code,
@@ -32,6 +33,9 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
         self.env.images = []
         self.env.plotly = []
         self.env.wot_calls = []
+        self.env.wot = SandboxWotClient(
+            "http://wotbot.invalid", self.env.wot_calls.append
+        )
         self.env.records = []
         self.env.reports = []
         self.env.plt = SimpleNamespace(show=lambda: None)
@@ -93,6 +97,23 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
         self.assertEqual(
             result["available_data"], {f"items{i}": "list[0]" for i in range(3, 15)}
         )
+
+    def test_device_access_lasts_only_for_its_execution(self) -> None:
+        seen = []
+        self.env.user_globals["token"] = lambda: seen.append(self.env.wot._token)
+
+        self.env.execute_code("token()", wot_token="wbr_one")
+        self.assertEqual(seen, ["wbr_one"])
+        self.assertIsNone(self.env.wot._token)
+
+        result = self.env.execute_code(
+            "token(); raise ValueError('boom')", wot_token="wbr_two"
+        )
+        self.assertFalse(result["ok"])
+        self.assertIsNone(self.env.wot._token)
+
+        self.env.execute_code("token()")
+        self.assertEqual(seen, ["wbr_one", "wbr_two", None])
 
     def test_echoes_final_expression_when_no_visible_output(self) -> None:
         result = self.env.execute_code("result = {'ok': True}\nresult")

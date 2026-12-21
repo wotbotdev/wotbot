@@ -11,8 +11,10 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
+from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.core.database import get_session_factory
 from wotbot.search.models import SearchIndexChunk
+from wotbot.tenants import current_tenant_id, tenant_key
 
 
 @dataclass(frozen=True)
@@ -98,13 +100,16 @@ class SearchVectorStore:
         if documents_by_id:
             embeddings = self._require_embeddings()
             documents = list(documents_by_id.values())
+            await refresh_policy()
             vectors = await embeddings.aembed_documents(
                 [document.page_content for document in documents]
             )
+            tenant_id = current_tenant_id()
             rows = [
                 {
                     "chunk_id": chunk_id,
                     "thing_id": thing_id,
+                    "tenant_id": tenant_id,
                     "page_content": document.page_content,
                     "metadata_json": dict(document.metadata),
                     "embedding": self._validate_embedding(vector),
@@ -162,7 +167,12 @@ class SearchVectorStore:
         query_embedding: list[float],
         limit: int,
     ) -> list[SearchIndexMatch]:
-        distance = SearchIndexChunk.embedding.cosine_distance(query_embedding).label("distance")
+        distance = SearchIndexChunk.embedding.cosine_distance(query_embedding)
+        # Compares with everything the caller may see, so there must be no vector
+        # index. An HNSW index would first pick the nearest 40 chunks of all
+        # tenants, and row-level security then drops those of other tenants and of
+        # Things not shared with the caller, often all of them. Its iterative
+        # scans miss matches as well.
         stmt = (
             select(SearchIndexChunk, distance)
             .order_by(distance, SearchIndexChunk.chunk_id)
@@ -206,10 +216,30 @@ class SearchVectorStore:
     ) -> None:
         with self._session_factory() as session:
             if rows:
+                signature = rows[0]["metadata_json"].get("embeddingSignature")
+                if signature:
+                    from wotbot.tenants.models import Tenant
+
+                    tenant = session.get(
+                        Tenant, current_tenant_id(), with_for_update={"read": True}
+                    )
+                    if (
+                        not tenant
+                        or tenant.status != "active"
+                        or tenant.embedding_signature not in (None, signature)
+                    ):
+                        raise RuntimeError("Tenant changed while indexing")
+                    from wotbot.catalog.models import Thing
+
+                    # A queued event and a background rebuild can overlap. A
+                    # superseded summary must never overwrite the new document.
+                    thing = session.get(Thing, tenant_key(thing_id), with_for_update={"read": True})
+                    if not thing or thing.document_hash != rows[0]["metadata_json"].get("tdHash"):
+                        return
                 stmt = insert(SearchIndexChunk).values(rows)
                 session.execute(
                     stmt.on_conflict_do_update(
-                        index_elements=[SearchIndexChunk.chunk_id],
+                        index_elements=[SearchIndexChunk.tenant_id, SearchIndexChunk.chunk_id],
                         set_={
                             "thing_id": stmt.excluded.thing_id,
                             "page_content": stmt.excluded.page_content,

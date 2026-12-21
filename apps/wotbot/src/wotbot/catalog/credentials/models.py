@@ -7,11 +7,14 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
+from wotbot.tenants import TenantScoped
 
 
-class ThingCredential(Base):
+class ThingCredential(TenantScoped, Base):
     __tablename__ = "thing_credentials"
-    __table_args__ = (UniqueConstraint("thing_id", "security_name", name="uq_thing_security"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "thing_id", "security_name", name="uq_thing_security"),
+    )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     thing_id: Mapped[str] = mapped_column(Text, nullable=False)

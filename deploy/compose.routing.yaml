@@ -1,0 +1,20 @@
+# Add after the OIDC or demo overlay. Only the API reads the operator file.
+services:
+  wotbot:
+    environment:
+      WOTBOT_AUTH_MODE: oidc
+      WOTBOT_TENANT_ROUTING_FILE: /run/wotbot/tenant-routing.yaml
+    volumes:
+      - type: bind
+        source: ${WOTBOT_TENANT_ROUTING_FILE:?Supply the absolute path to the tenant routing file}
+        target: /run/wotbot/tenant-routing.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+  ui:
+    environment:
+      WOTBOT_AUTH_MODE: oidc
+      WOTBOT_TENANT_ROUTING_FILE: /run/wotbot/tenant-routing.yaml
+    # The reverse proxy is the public entry point.
+    ports: !override
+      - "127.0.0.1:3000:3000"

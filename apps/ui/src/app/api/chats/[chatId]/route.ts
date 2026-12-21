@@ -1,6 +1,6 @@
-import { proxyWotbotJson } from '@/lib/wotbot-backend';
+import { proxyWotbotJson, wotbotBrowserHeaders } from '@/lib/wotbot-backend';
 import { cleanupChatResources } from '@/lib/chat-deletion';
-import { getCodeExecutorUrl, getWotbotUrl } from '@/lib/backend-env';
+import { getWotbotUrl } from '@/lib/backend-env';
 
 export async function GET(
   _req: Request,
@@ -18,8 +18,8 @@ export async function DELETE(
   const failures = await cleanupChatResources({
     chatId,
     wotbotUrl: getWotbotUrl(),
-    executorUrl: getCodeExecutorUrl(),
     internalApiKey: process.env.INTERNAL_API_KEY,
+    wotbotHeaders: await wotbotBrowserHeaders(),
   });
 
   if (failures.length) {

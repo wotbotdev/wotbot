@@ -1,23 +1,56 @@
+import { uiContext } from '@/lib/ui-context';
+import { browserAuthorization } from '@/lib/backend-auth';
 import { backendUnavailableResponse, getWotbotUrl } from '@/lib/backend-env';
+import { tenantHeaders } from '@/lib/tenant';
 
 const internalApiKey = process.env.INTERNAL_API_KEY || '';
 
-function buildHeaders(headers?: HeadersInit) {
+export interface BackendCallOptions {
+  /**
+   * Act as the UI server itself instead of the browser: for calls no user can
+   * make (starting a sign-in) or that never carry a user (panel hosts).
+   */
+  asServer?: boolean;
+}
+
+/** Authorization and tenant headers for a call on the browser's behalf. */
+export async function wotbotBrowserHeaders(): Promise<Record<string, string>> {
+  const authorization = await browserAuthorization(internalApiKey);
+  return {
+    ...(authorization ? { Authorization: authorization } : {}),
+    ...(await tenantHeaders()),
+    ...(await uiContext(authorization)),
+  };
+}
+
+async function buildHeaders(
+  headers: HeadersInit | undefined,
+  { asServer = false }: BackendCallOptions,
+) {
   const merged = new Headers(headers);
-  if (internalApiKey) {
-    merged.set('Authorization', `Bearer ${internalApiKey}`);
+  const own = asServer
+    ? internalApiKey
+      ? { Authorization: 'Bearer ' + internalApiKey, ...(await uiContext()) }
+      : {}
+    : await wotbotBrowserHeaders();
+  for (const [name, value] of Object.entries(own)) {
+    merged.set(name, value);
   }
   return merged;
 }
 
-export async function fetchWotbot(path: string, init: RequestInit = {}) {
+export async function fetchWotbot(
+  path: string,
+  init: RequestInit = {},
+  options: BackendCallOptions = {},
+) {
   const wotbotUrl = getWotbotUrl();
 
   try {
     return await fetch(`${wotbotUrl}${path}`, {
       ...init,
       cache: init.cache ?? 'no-store',
-      headers: buildHeaders(init.headers),
+      headers: await buildHeaders(init.headers, options),
     });
   } catch (error) {
     if (init.signal?.aborted) {

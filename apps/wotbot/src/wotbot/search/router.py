@@ -1,9 +1,9 @@
 from typing import Any
-from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Query, Request
 
 from wotbot.auth import User, require_scopes
+from wotbot.catalog.addressing import ThingInPath
 from wotbot.core.api_dependencies import SessionDep
 from wotbot.search.service import SearchQueryService
 
@@ -27,13 +27,12 @@ async def search_things(
 @router.get("/things/{thing_id:path}/index-status")
 @router.get("/index-status/{thing_id:path}")
 async def get_thing_index_status(
-    thing_id: str,
+    thing_id: ThingInPath,
     request: Request,
     session: SessionDep,
     _user: User = Depends(require_scopes(["search:read"])),
 ) -> dict[str, Any]:
-    decoded_id = unquote(thing_id)
     return await SearchQueryService(
         session,
         request.app.state.search_service,
-    ).get_index_status(decoded_id)
+    ).get_index_status(thing_id)

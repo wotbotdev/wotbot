@@ -14,6 +14,7 @@ from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
 from wotbot.panels.evidence import decode_screenshot
 from wotbot.panels.models import PanelValidationReport
+from wotbot.tenants.context import all_tenants_scope
 from wotbot.threads.models import Thread, ThreadKind
 
 RETENTION_DAYS = 30
@@ -47,9 +48,13 @@ async def save_report(
         with (session_factory or get_session_factory())() as session:
             # Panel-edit runs can use a temporary thread with no metadata row.
             thread = session.get(Thread, thread_id) if thread_id else None
-            session.execute(
-                delete(PanelValidationReport).where(PanelValidationReport.expires_at <= utc_now())
-            )
+            # Every tenant's, or those of tenants that save nothing would stay.
+            with all_tenants_scope():
+                session.execute(
+                    delete(PanelValidationReport).where(
+                        PanelValidationReport.expires_at <= utc_now()
+                    )
+                )
             session.add(
                 PanelValidationReport(
                     id=identifier,

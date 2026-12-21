@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from typing import Any
 
 from taskiq import ScheduledTask
 from taskiq.abc.schedule_source import ScheduleSource
@@ -46,11 +47,11 @@ def scheduled_task_for_job(job: Job) -> ScheduledTask:
     ``time`` and are cleaned up automatically by the source's ``post_send`` once they
     fire.
     """
-    common = {
+    common: dict[str, Any] = {
         "task_name": RUN_JOB_TASK_NAME,
         "labels": {"job_id": job.id},
         "args": [],
-        "kwargs": {"job_id": job.id, "trigger": {"source": "time"}},
+        "kwargs": {"job_id": job.id, "trigger": job.queue_trigger("time")},
         "schedule_id": schedule_id_for_job(job.id),
     }
     if not isinstance(job.trigger, TimeTrigger):
@@ -98,14 +99,36 @@ class JobScheduleManager:
     async def sync(self) -> None:
         """Reconcile Redis schedules with the enabled time jobs in the database."""
         jobs = await self._repo.list_enabled_time_jobs()
-        desired = {schedule_id_for_job(job.id): job for job in jobs}
-        existing = {task.schedule_id for task in await self._source.get_schedules()}
+        now = datetime.now(UTC)
+        desired = {
+            schedule_id_for_job(job.id): job
+            for job in jobs
+            if isinstance(job.trigger, TimeTrigger)
+            and not (
+                isinstance(job.trigger.schedule, OnceSchedule)
+                and _utc(job.trigger.schedule.run_at) <= now
+            )
+        }
+        existing = {task.schedule_id: task for task in await self._source.get_schedules()}
 
         for schedule_id, job in desired.items():
-            if schedule_id not in existing:
-                await self._source.add_schedule(scheduled_task_for_job(job))
+            previous = existing.get(schedule_id)
+            if previous is not None:
+                if (
+                    previous.kwargs.get("trigger", {}).get("queue_revision", 0)
+                    == job.queue_revision
+                ):
+                    continue
+                await self._source.delete_schedule(schedule_id)
+            elif isinstance(job.trigger, TimeTrigger) and isinstance(
+                job.trigger.schedule, OnceSchedule
+            ):
+                # Redis only lists one-shots in the current minute. Replace by
+                # ID to avoid appending a duplicate for a future minute.
+                await self._source.delete_schedule(schedule_id)
+            await self._source.add_schedule(scheduled_task_for_job(job))
 
-        for schedule_id in existing - desired.keys():
+        for schedule_id in existing.keys() - desired.keys():
             await self._source.delete_schedule(schedule_id)
 
         logger.info("Synced %d time job schedule(s) to Redis.", len(desired))

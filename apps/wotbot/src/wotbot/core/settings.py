@@ -257,6 +257,30 @@ class Settings(BaseSettings):
     registry_database_url: str = "postgresql://wotbot:wotbot@localhost:5432/wotbot"
     registry_public_url: str = "http://localhost:8000"
 
+    wotbot_auth_mode: Literal["oidc", "development"] = "oidc"
+    wotbot_tenant_routing_file: str = ""
+    panel_host_template: str = ""
+    wotbot_oidc_providers_file: str = ""
+    wotbot_platform_oidc_provider: str = "legacy"
+    # Compatibility configuration for the original deployment-wide provider.
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_scopes: str = "openid email profile"
+    # Where wotbot reaches the provider when the public issuer URL does not
+    # resolve inside the deployment (for example in Docker). Back-channel
+    # requests to URLs under OIDC_ISSUER go here instead; tokens must still
+    # name OIDC_ISSUER.
+    oidc_internal_issuer_url: str = ""
+    oidc_additional_origins: str = ""
+    # Count the provider's email claim as verified without email_verified
+    # (Microsoft Entra ID never sends it). Only for providers whose directory
+    # controls its users' addresses.
+    oidc_trust_email: bool = False
+    # Comma-separated emails that sign in as platform admins.
+    platform_admin_emails: str = ""
+    session_ttl_hours: int = Field(default=12, ge=1, le=720)
+
     # Inbound agents reach the existing assistant stack over A2A and MCP.
     a2a_enabled: bool = False
     mcp_enabled: bool = False
@@ -428,6 +452,27 @@ class Settings(BaseSettings):
                 "WoT runtime integration requires shared auth token(s). "
                 f"Missing required setting(s): {missing_values}."
             )
+        if self.init_admin_token and self.internal_api_key == self.init_admin_token:
+            raise RuntimeError("INIT_ADMIN_TOKEN and INTERNAL_API_KEY must be different")
+        if self.sign_in_enabled and not self.internal_api_key:
+            # Requests without a session pass the internal key check; with no
+            # key they would act for the operator.
+            raise RuntimeError(
+                "Sign-in requires INTERNAL_API_KEY, the secret the UI "
+                "server uses for its own requests."
+            )
+
+        if self.sign_in_enabled:
+            from wotbot.users.providers import registry
+            from wotbot.tenants.routing import routes
+
+            routes(self)
+            registry(self)
+
+    @property
+    def sign_in_enabled(self) -> bool:
+        """Whether people sign in (OIDC); otherwise the UI acts for everyone."""
+        return self.wotbot_auth_mode == "oidc"
 
     @property
     def llm(self) -> LlmSettings:

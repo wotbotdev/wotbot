@@ -29,8 +29,12 @@ class ApiKeyManagementService:
         name: str,
         scopes: list[str],
         expires_at: datetime | None = None,
+        tenant_id: str | None = None,
     ) -> tuple[ApiKeyRecord, str]:
         _reject_invalid_scopes(scopes)
+        if "platform:manage" in scopes:
+            raise HTTPException(403, "Use the platform key endpoint")
+        target_tenant = self._resolve_tenant(user, tenant_id)
 
         if user.scopes is not None:
             allowed_scopes = set(user.scopes)
@@ -51,14 +55,24 @@ class ApiKeyManagementService:
                 name=name,
                 scopes=scopes,
                 expires_at=expires_at,
+                tenant_id=target_tenant,
+                owner_user_id=user.account_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    def list_for_user(self, user_id: str) -> list[ApiKeyRecord]:
-        return list_api_keys(self._session, user_id)
+    def _resolve_tenant(self, user: User, requested: str | None) -> str:
+        if (
+            not user.tenant_id
+            or "platform:manage" in (user.scopes or [])
+            or requested not in (None, user.tenant_id)
+        ):
+            raise HTTPException(403, "A tenant key must belong to the caller's tenant")
+        return user.tenant_id
 
-    def revoke_for_user(self, key_id: str, user_id: str) -> None:
-        revoked = revoke_api_key(self._session, key_id, user_id)
-        if not revoked:
+    def list(self) -> list[ApiKeyRecord]:
+        return list_api_keys(self._session)
+
+    def revoke(self, key_id: str) -> None:
+        if not revoke_api_key(self._session, key_id):
             raise HTTPException(status_code=404, detail="API key not found")

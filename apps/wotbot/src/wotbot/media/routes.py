@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+
+from wotbot.auth.models import User
+from wotbot.threads.access import ensure_thread_access
 
 from wotbot.media.livekit import (
     LiveKitAgentDispatchError,
@@ -85,18 +88,24 @@ async def _dispatch_livekit_agent_response(settings: Any, request: Request) -> d
 def create_media_router(
     *,
     get_settings: Callable[[], Any | None],
-    verify_internal_api_key: Callable[[Request], None],
+    authorize: Callable[[Request], Awaitable[User | None]],
 ) -> APIRouter:
     router = APIRouter(prefix="/media", tags=["media"])
 
+    async def _authorize(request: Request) -> None:
+        caller = await authorize(request)
+        thread_id = _body_string(await _read_optional_json(request), "threadId", "thread_id")
+        # Dispatch must follow the same tenant boundary as text chat.
+        await ensure_thread_access(caller, thread_id)
+
     @router.post("/livekit/token")
     async def create_livekit_token(request: Request):
-        verify_internal_api_key(request)
+        await _authorize(request)
         return await _create_livekit_token_response(get_settings(), request)
 
     @router.post("/livekit/dispatch")
     async def dispatch_livekit_agent_to_room(request: Request):
-        verify_internal_api_key(request)
+        await _authorize(request)
         return await _dispatch_livekit_agent_response(get_settings(), request)
 
     return router

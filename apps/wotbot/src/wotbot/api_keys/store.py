@@ -1,14 +1,17 @@
 import hashlib
 import secrets
 import uuid
+from dataclasses import replace
 from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wotbot.api_keys.models import ApiKey, ApiKeyRecord, ApiKeyRow
-from wotbot.core.scopes import API_KEY_SCOPES, VALID_SCOPES
+from wotbot.core.scopes import VALID_SCOPES
 from wotbot.core.time import utc_now
+from wotbot.tenants.context import DEFAULT_TENANT_ID, current_tenant_id
+from wotbot.users.models import UserAccount
 
 
 def _validate_scopes(scopes: list[str]) -> None:
@@ -38,6 +41,8 @@ def _row_from_model(row: ApiKey) -> ApiKeyRow:
         expires_at=row.expires_at,
         last_used_at=row.last_used_at,
         is_active=row.is_active,
+        tenant_id=row.tenant_id,
+        owner_user_id=row.owner_user_id,
     )
 
 
@@ -53,6 +58,7 @@ def _to_record(row: ApiKeyRow) -> ApiKeyRecord:
         expires_at=row.expires_at,
         last_used_at=row.last_used_at,
         is_active=row.is_active,
+        tenant_id=row.tenant_id,
     )
 
 
@@ -62,8 +68,16 @@ def create_api_key(
     name: str,
     scopes: list[str],
     expires_at: datetime | None = None,
+    tenant_id: str | None = DEFAULT_TENANT_ID,
+    commit: bool = True,
+    owner_user_id: str | None = None,
 ) -> tuple[ApiKeyRecord, str]:
     _validate_scopes(scopes)
+    if "platform:manage" in scopes:
+        if scopes != ["platform:manage"] or tenant_id is not None:
+            raise ValueError("Platform keys must have no tenant or execution scopes")
+    elif tenant_id is None:
+        raise ValueError("A tenant key requires a tenant")
 
     raw_key = generate_api_key()
     now = utc_now()
@@ -74,29 +88,41 @@ def create_api_key(
         name=name,
         scopes=list(scopes),
         user_id=user_id,
+        tenant_id=tenant_id,
+        owner_user_id=owner_user_id,
         created_at=now,
         updated_at=now,
         expires_at=expires_at,
     )
     session.add(row)
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return _to_record(_row_from_model(row)), raw_key
 
 
-def list_api_keys(session: Session, user_id: str) -> list[ApiKeyRecord]:
-    rows = session.scalars(
-        select(ApiKey)
-        .where(ApiKey.user_id == user_id, ApiKey.is_active.is_(True))
+def list_api_keys(session: Session) -> list[ApiKeyRecord]:
+    """The active tenant's active keys, whoever created them.
+
+    Keys outlive the access of their creators (integration keys from before
+    tenants existed belong to no account), so a tenant's admins see them all.
+    """
+    rows = session.execute(
+        select(ApiKey, UserAccount.email)
+        .outerjoin(UserAccount, UserAccount.id == ApiKey.owner_user_id)
+        .where(ApiKey.tenant_id == current_tenant_id(), ApiKey.is_active.is_(True))
         .order_by(ApiKey.created_at.desc())
     ).all()
-    return [_to_record(_row_from_model(row)) for row in rows]
+    return [replace(_to_record(_row_from_model(row)), owner_email=email) for row, email in rows]
 
 
-def revoke_api_key(session: Session, key_id: str, user_id: str) -> bool:
+def revoke_api_key(session: Session, key_id: str) -> bool:
+    """Revoke a key of the active tenant (see ``list_api_keys``)."""
     row = session.scalar(
         select(ApiKey).where(
             ApiKey.id == key_id,
-            ApiKey.user_id == user_id,
+            ApiKey.tenant_id == current_tenant_id(),
             ApiKey.is_active.is_(True),
         )
     )
@@ -130,12 +156,12 @@ def ensure_init_admin_key(
     raw_token: str,
     user_id: str,
 ) -> bool:
-    """Create or refresh the all-scopes API key for *raw_token*.
+    """Create or refresh the platform management key for *raw_token*.
 
     Returns True if a new row was inserted, False if it was already present.
     """
     key_hash = hash_api_key(raw_token)
-    scopes = list(API_KEY_SCOPES)
+    scopes = ["platform:manage"]
     now = utc_now()
     row = session.scalar(select(ApiKey).where(ApiKey.key_hash == key_hash))
     if row is None:
@@ -145,6 +171,7 @@ def ensure_init_admin_key(
                 key_prefix=raw_token[:12],
                 key_hash=key_hash,
                 name="Init Admin Token",
+                tenant_id=None,
                 scopes=scopes,
                 user_id=user_id,
                 created_at=now,
@@ -154,6 +181,8 @@ def ensure_init_admin_key(
         session.commit()
         return True
 
+    row.tenant_id = None
+    row.owner_user_id = None
     row.name = "Init Admin Token"
     row.scopes = scopes
     row.user_id = user_id

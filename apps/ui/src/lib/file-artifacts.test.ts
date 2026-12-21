@@ -87,7 +87,12 @@ test('artifact proxy streams original bytes and preserves attachment headers', a
   t.mock.method(upstream, 'arrayBuffer', () => {
     throw new Error('must stream');
   });
-  const fetch = t.mock.method(globalThis, 'fetch', async () => upstream);
+  // The proxy asks WoTBot whether sign-in is on, then for the artifact.
+  const fetch = t.mock.method(globalThis, 'fetch', async (input: unknown) =>
+    String(input).endsWith('/api/auth/config')
+      ? Response.json({ login: 'none' })
+      : upstream,
+  );
   const response = await GET(
     new Request('http://ui.test/api/artifacts/file-first.csv'),
     { params: Promise.resolve({ id: file.id }) },
@@ -100,7 +105,59 @@ test('artifact proxy streams original bytes and preserves attachment headers', a
   assert.equal(response.headers.get('x-artifact-expires-at'), file.expires_at);
   assert.match(response.headers.get('cache-control') ?? '', /no-store/);
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
-  assert.equal(fetch.mock.callCount(), 1);
+  const artifactCalls = fetch.mock.calls.map((call) =>
+    String(call.arguments[0]),
+  );
+  // Through WoTBot, never the code executor.
+  assert.deepEqual(
+    artifactCalls.filter((url) => !url.endsWith('/api/auth/config')),
+    ['http://wotbot:8123/api/artifacts/' + encodeURIComponent(file.id)],
+  );
+});
+
+test('panel hosts load documents as the UI server, other hosts as the browser', async (t) => {
+  // Past the sign-in mode an earlier test left cached.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
+  const requests: { url: string; authorization: string | null }[] = [];
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/config')) {
+        return Response.json({ login: 'oidc' });
+      }
+      requests.push({
+        url,
+        authorization: new Headers(init?.headers).get('authorization'),
+      });
+      return new Response('<html></html>', {
+        headers: { 'content-type': 'text/html' },
+      });
+    },
+  );
+  const load = (host: string) =>
+    GET(
+      new Request('http://ui.test/api/artifacts/chart.json', {
+        headers: { host },
+      }),
+      { params: Promise.resolve({ id: 'chart.json' }) },
+    );
+
+  // A panel host never carries the session cookie.
+  const response = await load('chart-json-1.panels.app.test:3000');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-security-policy') ?? '', /./);
+  await load('app.test');
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [
+      'http://wotbot:8123/api/internal/artifacts/chart.json',
+      'http://wotbot:8123/api/artifacts/chart.json',
+    ],
+  );
+  // The server's own key must never stand in for a browser elsewhere.
+  assert.equal(requests[1].authorization, null);
 });
 
 test('artifact proxy rejects traversal before fetching and explains expired files', async (t) => {

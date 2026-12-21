@@ -98,10 +98,12 @@ def test_jobs_api_persists_time_job_and_syncs_redis_schedule(
     settings = Settings(
         redis_url=jobs_integration_environment.redis_url,
         internal_api_key="",
+        oidc_issuer="",
+        oidc_client_id="",
     )
     app = _build_jobs_app(settings)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers={"X-WoTBot-Tenant": "default"}) as client:
         create_response = client.post(
             "/jobs",
             json={
@@ -445,6 +447,8 @@ def test_structured_record_reply_replay_writes_one_reply_event_and_record(
     settings = Settings(
         redis_url=jobs_integration_environment.redis_url,
         internal_api_key="",
+        oidc_issuer="",
+        oidc_client_id="",
     )
     service = JobService(settings)
     repo = JobStore()

@@ -1,13 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import axios from "axios";
+
+import { listVirtualCatalogThingIds } from "./clients/wotbot.js";
+import { config } from "./config.js";
 import { handleEvent } from "./events.js";
 import {
   __clearActiveThingsForTest,
   __setActiveThingForTest,
+  activeCount,
   bindingsShapeEqual,
   errorDetail,
+  reconcileDefinition,
+  stopAll,
 } from "./manager.js";
+import { shutdownWot } from "./servient.js";
 import { canaryEventBindings } from "./triggers.js";
 import type { VirtualThingBinding, VirtualThingDefinition } from "./types.js";
 
@@ -114,24 +122,170 @@ test("bindingsShapeEqual ignores ordering but tracks affordances and triggers", 
   assert.equal(bindingsShapeEqual(a, affordanceAdded), false);
 });
 
-test("handleEvent emits requested virtual Thing events on active things", async () => {
-  const emitted: unknown[][] = [];
-  __setActiveThingForTest("virtual:things:manual", {
-    emitEvent: (...args: unknown[]) => emitted.push(args),
-  });
+// The same virtual Thing ID in two tenants, as WoTBot names it to this service.
+const ALPHA = "urn:wotbot:thing:alpha:virtual:things:manual";
+const BETA = "urn:wotbot:thing:beta:virtual:things:manual";
 
-  try {
-    await handleEvent({
+test("handleEvent emits events on the virtual Thing of the right tenant", async () => {
+  const emitted: unknown[][] = [];
+  for (const id of [ALPHA, BETA]) {
+    __setActiveThingForTest(id, {
+      emitEvent: (...args: unknown[]) => emitted.push([id, ...args]),
+    });
+  }
+  const emit = (event: Record<string, unknown>) =>
+    handleEvent({
       event_json: JSON.stringify({
         eventType: "virtualThingEventEmissionRequested",
         id: "virtual:things:manual",
         eventName: "signal",
         payload: { ok: true },
+        ...event,
       }),
     });
+
+  try {
+    await emit({ tenantId: "beta", internalId: BETA });
+    // Without the tenant it could be either of them.
+    await emit({});
   } finally {
     __clearActiveThingsForTest();
   }
 
-  assert.deepEqual(emitted, [["signal", { ok: true }]]);
+  assert.deepEqual(emitted, [[BETA, "signal", { ok: true }]]);
+});
+
+test("a deleted definition stops the virtual Thing of its tenant only", async (t) => {
+  const deleted: string[] = [];
+  t.mock.method(axios, "delete", async (url: string) => {
+    deleted.push(decodeURIComponent(url.split("/").at(-1) || ""));
+  });
+  const destroyed: string[] = [];
+  for (const id of [ALPHA, BETA]) {
+    __setActiveThingForTest(id, { destroy: () => destroyed.push(id) });
+  }
+  const change = (event: Record<string, unknown>) =>
+    handleEvent({
+      event_json: JSON.stringify({
+        eventType: "virtualThingDefinitionChanged",
+        action: "delete",
+        id: "virtual:things:manual",
+        ...event,
+      }),
+    });
+
+  try {
+    await change({ internalId: ALPHA });
+    await change({});
+    assert.equal(activeCount(), 1);
+  } finally {
+    __clearActiveThingsForTest();
+  }
+
+  assert.deepEqual(destroyed, [ALPHA]);
+  assert.deepEqual(deleted, [ALPHA]);
+});
+
+test("leftover catalog entries are found in every tenant", async (t) => {
+  const items = [
+    ALPHA,
+    BETA,
+    "urn:wotbot:thing:alpha:urn:dev:lamp",
+    // A device that only looks like a virtual Thing further on.
+    "urn:wotbot:thing:alpha:urn:dev:virtual:things:lamp",
+  ].map((id) => ({ id }));
+  t.mock.method(axios, "get", async () => ({
+    data: { items, total: items.length },
+  }));
+
+  assert.deepEqual(await listVirtualCatalogThingIds(), [ALPHA, BETA]);
+});
+
+test("a source event names its Thing by the ID that the definition has", async () => {
+  const source = "urn:wotbot:thing:alpha:urn:dev:lamp";
+  const inputs: unknown[] = [];
+  await canaryEventBindings(
+    {
+      id: ALPHA,
+      title: "Manual",
+      description: "",
+      td: {},
+      version: 1,
+      status: "active",
+      bindings: [
+        {
+          affordance_type: "event",
+          affordance_name: "signal",
+          kind: "emitted",
+          trigger: {
+            kind: "source_event",
+            thing_id: source,
+            event_name: "switched",
+          },
+        },
+      ],
+    },
+    async (_thingId, _eventName, input) => {
+      inputs.push((input as Record<string, unknown>).source_thing_id);
+      return null;
+    },
+  );
+  // WoTBot turns it back into the Thing's own ID before a handler sees it.
+  assert.deepEqual(inputs, [source]);
+});
+
+test("a virtual Thing keeps its own address whatever starts first", async (t) => {
+  // Both tenants chose the same title, from which node-wot makes addresses.
+  Object.assign(config, {
+    wotHost: "127.0.0.1",
+    wotPort: 0,
+    publicBaseUrl: "http://virtual-servient",
+  });
+  const definition = (id: string): VirtualThingDefinition => ({
+    id,
+    title: "Panel",
+    description: "",
+    td: { properties: { value: { type: "string", readOnly: true } } },
+    version: 1,
+    status: "active",
+    bindings: [
+      {
+        affordance_type: "property",
+        affordance_name: "value",
+        kind: "computed",
+      },
+    ],
+  });
+  const catalog = new Map<string, any>();
+  t.mock.method(axios, "put", async (_url: string, document: any) => {
+    catalog.set(document.id, document);
+    return { data: {} };
+  });
+  t.mock.method(axios, "delete", async () => ({ data: {} }));
+  const addresses = async (...ids: string[]) => {
+    for (const id of ids) {
+      await reconcileDefinition(definition(id));
+    }
+    const found = Object.fromEntries(
+      [ALPHA, BETA].map((id) => [
+        id,
+        catalog.get(id).properties.value.forms.map((form: any) => form.href),
+      ]),
+    );
+    await stopAll();
+    return found;
+  };
+
+  try {
+    const before = await addresses(BETA, ALPHA);
+    const after = await addresses(ALPHA, BETA);
+
+    assert.deepEqual(after, before);
+    assert.equal(catalog.get(ALPHA).title, "Panel");
+    const shared = new Set(before[ALPHA]);
+    assert.ok(before[ALPHA].length && before[BETA].length);
+    assert.ok(!before[BETA].some((href: string) => shared.has(href)));
+  } finally {
+    await shutdownWot();
+  }
 });

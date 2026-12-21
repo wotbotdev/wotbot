@@ -26,35 +26,44 @@ test('deleteRemoteResource treats 404 as already deleted', async () => {
   assert.equal(result, null);
 });
 
-test('cleanupChatResources reports backend cleanup failures', async () => {
+test('cleanupChatResources deletes the thread through WoTBot only', async () => {
   const calls: Array<{ headers: HeadersInit | undefined; url: string }> = [];
 
   const failures = await cleanupChatResources({
     chatId: 'chat-123',
     wotbotUrl: 'http://wotbot.test',
-    executorUrl: 'http://executor.test',
     internalApiKey: 'internal-secret',
     fetchImpl: async (url, init) => {
-      calls.push({
-        url: String(url),
-        headers: init?.headers,
-      });
-
-      if (String(url).includes('/sessions/')) {
-        return new Response(null, { status: 204 });
-      }
-
+      calls.push({ url: String(url), headers: init?.headers });
       return new Response(null, { status: 500 });
     },
   });
 
   assert.deepEqual(failures, ['WoTBot thread cleanup failed (500)']);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls[0]?.headers, {
-    Authorization: 'Bearer internal-secret',
+  // WoTBot ends the code session; the UI never calls the executor.
+  assert.deepEqual(calls, [
+    {
+      url: 'http://wotbot.test/threads/chat-123',
+      headers: { Authorization: 'Bearer internal-secret' },
+    },
+  ]);
+});
+
+test("cleanupChatResources deletes with the user's own session", async () => {
+  const calls: Array<HeadersInit | undefined> = [];
+  const failures = await cleanupChatResources({
+    chatId: 'chat-123',
+    wotbotUrl: 'http://wotbot.test',
+    internalApiKey: 'internal-secret',
+    wotbotHeaders: { Authorization: 'Bearer wbs_user' },
+    fetchImpl: async (_url, init) => {
+      calls.push(init?.headers);
+      return new Response(null, { status: 204 });
+    },
   });
-  assert.equal(calls[0]?.url, 'http://executor.test/sessions/chat-123');
-  assert.equal(calls[1]?.url, 'http://wotbot.test/threads/chat-123');
+
+  assert.deepEqual(failures, []);
+  assert.deepEqual(calls, [{ Authorization: 'Bearer wbs_user' }]);
 });
 
 test('selectChatsForBatchDeletion selects all chats', () => {

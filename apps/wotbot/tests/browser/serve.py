@@ -77,11 +77,27 @@ PANEL = {
 MARKUP = "<h2>A2A panel link opened successfully</h2>"
 
 
+@app.get("/api/auth/config")
+def config():
+    return {"login": "none"}
+
+
+@app.get("/api/me")
+def me():
+    return {
+        "context": "tenant",
+        "user_id": "fixture",
+        "tenant_id": "default",
+        "scopes": ["things:read", "things:write"],
+    }
+
+
 @app.get("/api/panels")
 def panels():
     return {"items": [PANEL]}
 
 
+@app.get("/api/internal/panels/{panel_id}/render")
 @app.get("/api/panels/{panel_id}/render")
 def render(panel_id: str):
     return HTMLResponse(wrap_panel_document(MARKUP, PANEL["title"]))

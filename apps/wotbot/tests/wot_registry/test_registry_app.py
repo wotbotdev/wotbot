@@ -63,25 +63,27 @@ def flush_outbox(client: TestClient, publisher: RecordingPublisher) -> int:
 
 
 def test_api_me_returns_authenticated_identity(authenticated_headers):
+    from wotbot.core.scopes import ROLE_SCOPES
+    from wotbot.core.config import get_settings
+
     with TestClient(app) as client:
         response = client.get("/api/me", headers=authenticated_headers)
+        platform = {"Authorization": f"Bearer {get_settings().init_admin_token}"}
+        me = client.get("/api/me", headers=platform).json()
+        assert me["context"] == "platform"
+        assert me["tenant_id"] is None and me["tenant_title"] is None
+        assert me["scopes"] == ["platform:manage"]
+        assert not me["features"]
+        assert client.get("/api/things", headers=platform).status_code == 403
 
     assert response.status_code == 200
-    assert response.json() == {
-        "user_id": "init-admin",
-        "email": None,
-        "preferred_username": None,
-        "groups": [],
-        "scopes": [
-            "things:read",
-            "things:write",
-            "things:delete",
-            "search:read",
-            "credentials:read",
-            "credentials:write",
-            "keys:manage",
-        ],
-    }
+    user = response.json()
+    assert user["context"] == "tenant" and user["tenant_id"] == "default"
+    assert user["tenant_title"]
+    assert user["user_id"] == "tenant-admin"
+    assert user["scopes"] == list(ROLE_SCOPES["admin"])
+    assert user["features"] and all(user["features"].values())
+    assert user["auth_type"] == "api_key"
 
 
 def test_api_me_requires_authentication():
@@ -160,6 +162,7 @@ def test_api_things_crud_and_events(authenticated_headers):
         assert publisher.events[-1] == {
             "eventType": "remove",
             "id": thing["id"],
+            "tenantId": "default",
         }
 
 
@@ -170,6 +173,14 @@ def test_discovered_origin_is_structured_idempotent_and_collision_safe(authentic
     with TestClient(app) as client:
         with client.app.state.session_factory() as session:
             service = ThingCatalogWriteService(session)
+            from wotbot.discovery.source_models import DiscoverySource
+
+            session.add(
+                DiscoverySource(
+                    id="local", provider="toolhive", external_id="local", title="Local", config={}
+                )
+            )
+            session.flush()
             first, first_created = service.create_discovered(
                 discovered,
                 provider="toolhive",

@@ -7,7 +7,9 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from wotbot.auth.actor import current_actor
 from wotbot.core.time import utc_now
+from wotbot.panels.access import may_see_panel, owned_by, owner_of_new_panel, sees_every_panel
 from wotbot.panels.data import data_contents, load_data, prune_data, validate_data_refs
 from wotbot.panels.models import Panel, PanelVersion
 
@@ -58,11 +60,17 @@ def _serialize_version(
 
 
 class PanelService:
+    """Panels of the current actor (see panels/access.py); others' answer 404."""
+
     def __init__(self, session: Session):
         self._session = session
 
     def list_panels(self) -> dict[str, Any]:
-        panels = self._session.scalars(select(Panel).order_by(Panel.created_at.desc())).all()
+        statement = select(Panel).order_by(Panel.created_at.desc())
+        actor = current_actor()
+        if not sees_every_panel(actor):
+            statement = statement.where(owned_by(actor))
+        panels = self._session.scalars(statement).all()
         return {"items": [_serialize(panel) for panel in panels]}
 
     def create_panel(
@@ -84,6 +92,7 @@ class PanelService:
             data=self._retain_data(data),
             source_thread_id=source_thread_id,
         )
+        panel.owner_user_id, panel.owner_api_key_id = owner_of_new_panel(current_actor())
         self._session.add(panel)
         self._session.flush()
         self._append_version(panel, source="initial")
@@ -97,6 +106,9 @@ class PanelService:
     def get_render_payload(self, panel_id: str) -> tuple[str, str, dict[str, str]]:
         """Read markup and its attachment references from the same panel revision."""
         panel = self._get_or_404(panel_id)
+        from wotbot.tenants.policy import load_policy
+
+        load_policy(panel.tenant_id).require("panels")
         try:
             return panel.html, panel.title, data_contents(self._session, panel.data)
         except ValueError as exc:
@@ -204,7 +216,7 @@ class PanelService:
 
     def _get_or_404(self, panel_id: str) -> Panel:
         panel = self._session.get(Panel, panel_id)
-        if panel is None:
+        if panel is None or not may_see_panel(panel, current_actor()):
             raise HTTPException(status_code=404, detail="Panel not found")
         return panel
 

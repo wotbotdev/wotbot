@@ -1,5 +1,4 @@
 const defaultWotbotUrl = 'http://wotbot:8123';
-const defaultCodeExecutorUrl = 'http://code-executor:8888';
 
 function cleanBaseUrl(value: string): string {
   return value.replace(/\/+$/, '');
@@ -19,10 +18,6 @@ export function getJobRunnerUrl(): string {
 
 export function getWotApiUrl(): string {
   return cleanBaseUrl(process.env.WOT_API_URL || `${getWotbotUrl()}/api`);
-}
-
-export function getCodeExecutorUrl(): string {
-  return cleanBaseUrl(process.env.CODE_EXECUTOR_URL || defaultCodeExecutorUrl);
 }
 
 export function backendUnavailableResponse(

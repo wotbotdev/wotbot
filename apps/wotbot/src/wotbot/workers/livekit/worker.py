@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 from typing import Any
 
 try:
@@ -15,6 +16,8 @@ except ImportError:  # pragma: no cover - optional dependency guard.
     AsyncPostgresSaver = None  # type: ignore[assignment]
 
 from wotbot.agent.camera_context import clear_frozen_camera_frame
+from wotbot.auth.actor import OPERATOR, Actor, actor_for, actor_scope
+from wotbot.auth.providers import get_account_principal
 from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.database import init_db, psycopg_conninfo
 from wotbot.core.settings import Settings
@@ -26,6 +29,9 @@ from wotbot.threads import touch_thread
 from wotbot.workers.livekit.capture import livekit_camera_capture
 from wotbot.workers.livekit.graph import VoiceSafeGraphStream, compile_graph
 from wotbot.workers.livekit.speech import make_stt, make_tts
+from wotbot.tenants.context import DEFAULT_TENANT_ID, tenant_scope
+from wotbot.threads.models import ThreadKind
+from wotbot.threads.store import get_thread_access
 
 logger = logging.getLogger(__name__)
 
@@ -253,13 +259,52 @@ async def _run_livekit_session(ctx: Any, settings: Settings) -> None:
             await asyncio.to_thread(touch_thread, thread_id)
 
 
+def _thread_binding(thread_id: str, *, sign_in_enabled: bool = False) -> tuple[str, Actor | None]:
+    """The tenant of a voice session's thread, and whom the agent acts for.
+
+    That is the thread's owner, with their current role; None if the owner has
+    been deactivated or deleted. Threads without an owner can only be reached
+    with the UI server's internal key (no-login mode), so they act for the operator.
+    A dispatch can arrive after a deletion. A missing chat must never get
+    operator access in the default tenant.
+    """
+    access = get_thread_access(thread_id)
+    if access is None or access.kind != ThreadKind.CHAT.value:
+        return DEFAULT_TENANT_ID, None
+    if access.owner_user_id is None:
+        return access.tenant_id, None if sign_in_enabled else OPERATOR
+    owner = get_account_principal(access.owner_user_id)
+    return access.tenant_id, actor_for(
+        owner
+    ) if owner is not None and owner.tenant_id == access.tenant_id else None
+
+
 async def wotbot(ctx: Any) -> None:
     """Top-level LiveKit session handler.
 
     LiveKit's dev watcher uses multiprocessing spawn, so registered session
     callbacks must be importable module-level functions.
+
+    The session runs in the tenant of its chat thread, so the agent only sees
+    that tenant's Things, and acts with the rights of the thread's owner.
+    (Signed-in users can only start voice sessions on their own existing threads.)
     """
-    await _run_livekit_session(ctx, Settings())
+    settings = Settings()
+    thread_id = _thread_id_from_context(ctx, settings)
+    tenant_id, actor = await asyncio.to_thread(
+        partial(_thread_binding, thread_id, sign_in_enabled=settings.sign_in_enabled)
+    )
+    if actor is None:
+        logger.warning(
+            "Voice session refused: thread %s is gone or its owner is inactive", thread_id
+        )
+        return
+    with tenant_scope(tenant_id), actor_scope(actor):
+        from wotbot.tenants.policy import activate
+        from wotbot.tenants.profiles import tenant_settings
+
+        await activate()
+        await _run_livekit_session(ctx, tenant_settings(settings))
 
 
 def create_server(settings: Settings | None = None):

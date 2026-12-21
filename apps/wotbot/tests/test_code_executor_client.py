@@ -1,17 +1,40 @@
 """Execution retries must not replay programs after an ambiguous response."""
 
 import asyncio
+import json
 from unittest.mock import patch
 
 import httpx
 import pytest
 
+from wotbot.auth import actor as actor_module
+from wotbot.auth.actor import Actor, actor_scope
 from wotbot.clients.code_executor import (
     CodeExecutionUncertainError,
     CodeExecutorClient,
     format_code_execution_result,
 )
 from wotbot.core.settings import Settings
+from wotbot.tenants.context import all_tenants_scope, tenant_scope
+
+
+class _RunTokens:
+    """Records the tokens a client issues and revokes, without a database."""
+
+    def __init__(self) -> None:
+        self.issued: list[tuple[Actor, str]] = []
+        self.revoked: list[str] = []
+
+    def issue(self, actor: Actor, tenant_id: str, *, ttl) -> str:
+        self.issued.append((actor, tenant_id))
+        return f"wbr_test{len(self.issued)}"
+
+    def revoke(self, token: str) -> None:
+        self.revoked.append(token)
+
+
+def _client(run_tokens: _RunTokens | None = None) -> CodeExecutorClient:
+    return CodeExecutorClient(settings(), run_tokens=run_tokens or _RunTokens())
 
 
 def settings():
@@ -59,7 +82,7 @@ def test_uncertain_execution_is_never_replayed(failure):
         pytest.raises(CodeExecutionUncertainError, match="may already have applied"),
     ):
         asyncio.run(
-            CodeExecutorClient(settings()).execute(
+            _client().execute(
                 session_id="test",
                 code="wot.invoke_action('urn:test:device', 'toggle')",
             )
@@ -85,7 +108,7 @@ def test_failures_before_sending_can_retry(failure):
         "wotbot.clients.code_executor.httpx.AsyncClient",
         side_effect=lambda **kw: real_client(transport=httpx.MockTransport(execute), **kw),
     ):
-        result = asyncio.run(CodeExecutorClient(settings()).execute(session_id="test", code="pass"))
+        result = asyncio.run(_client().execute(session_id="test", code="pass"))
     assert result["ok"] is True
     assert attempts == 2
     assert len(applied) == 1
@@ -106,7 +129,7 @@ def test_http_rejection_is_not_retried():
         ),
         pytest.raises(httpx.HTTPStatusError),
     ):
-        asyncio.run(CodeExecutorClient(settings()).execute(session_id="test", code="pass"))
+        asyncio.run(_client().execute(session_id="test", code="pass"))
     assert len(attempts) == 1
 
 
@@ -126,7 +149,7 @@ def test_invalid_response_is_uncertain_and_not_retried(body):
         ),
         pytest.raises(CodeExecutionUncertainError),
     ):
-        asyncio.run(CodeExecutorClient(settings()).execute(session_id="test", code="pass"))
+        asyncio.run(_client().execute(session_id="test", code="pass"))
     assert len(attempts) == 1
 
 
@@ -155,7 +178,7 @@ def test_artifact_read_enforces_actual_size_and_closes_stream(limit):
         "wotbot.clients.code_executor.httpx.AsyncClient",
         side_effect=lambda **kw: real_client(transport=httpx.MockTransport(download), **kw),
     ):
-        read = CodeExecutorClient(settings()).read_artifact("chart name.png", max_bytes=limit)
+        read = _client().read_artifact("chart name.png", max_bytes=limit)
         if limit < 6:
             with pytest.raises(ValueError, match="size limit"):
                 asyncio.run(read)
@@ -188,9 +211,7 @@ def test_cancelled_artifact_read_closes_upstream():
                 **kw,
             ),
         ):
-            task = asyncio.create_task(
-                CodeExecutorClient(settings()).read_artifact("image.png", max_bytes=100)
-            )
+            task = asyncio.create_task(_client().read_artifact("image.png", max_bytes=100))
             await asyncio.wait_for(started.wait(), timeout=1)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -215,3 +236,160 @@ def test_only_successful_nonempty_inventory_reaches_tool_result():
         {"ok": False, "available_data": inventory},
     ):
         assert "available_data" not in format_code_execution_result(data)
+
+
+def _run(client: CodeExecutorClient, respond) -> list[dict]:
+    sent = []
+
+    def execute(request):
+        sent.append(json.loads(request.content))
+        return respond(request)
+
+    real_client = httpx.AsyncClient
+    with patch(
+        "wotbot.clients.code_executor.httpx.AsyncClient",
+        side_effect=lambda **kw: real_client(transport=httpx.MockTransport(execute), **kw),
+    ):
+        try:
+            asyncio.run(client.execute(session_id="chat-1", code="wot.read_property('a', 'b')"))
+        except Exception:
+            pass
+    return sent
+
+
+def test_code_reaches_devices_with_a_token_for_the_current_actor_only_while_it_runs():
+    member = Actor(scopes=frozenset({"agent:invoke", "things:read"}), user_id="u-1")
+    tokens = _RunTokens()
+    with tenant_scope("alpha"), actor_scope(member):
+        sent = _run(_client(tokens), lambda request: httpx.Response(200, json={"ok": True}))
+    assert tokens.issued == [(member, "alpha")]
+    assert [body["wot_token"] for body in sent] == ["wbr_test1"]
+    assert tokens.revoked == ["wbr_test1"]
+
+    # Also when the execution fails.
+    tokens = _RunTokens()
+    with tenant_scope("alpha"), actor_scope(member):
+        _run(_client(tokens), lambda request: httpx.Response(500, json={"detail": "boom"}))
+    assert tokens.revoked == ["wbr_test1"]
+
+
+def test_device_access_lasts_through_every_attempt_of_one_execution():
+    client = CodeExecutorClient(
+        Settings(
+            _env_file=None,
+            code_executor_retry_attempts=3,
+            code_executor_retry_backoff_seconds=1.0,
+        )
+    )
+    # Three attempts of up to 60 s, 1 s and 2 s of backoff, and a margin.
+    assert client._run_token_ttl(60).total_seconds() == 3 * 60 + 1 + 2 + 30
+
+
+def test_code_gets_no_device_access_without_an_actor_or_a_single_tenant(monkeypatch):
+    tokens = _RunTokens()
+    with all_tenants_scope():
+        sent = _run(_client(tokens), lambda request: httpx.Response(200, json={"ok": True}))
+    assert sent[0]["wot_token"] is None
+
+    monkeypatch.setattr(actor_module, "_unbound", None)
+    sent = _run(_client(tokens), lambda request: httpx.Response(200, json={"ok": True}))
+    assert sent[0]["wot_token"] is None
+    assert tokens.issued == []
+
+
+def test_artifacts_are_made_for_and_read_by_the_current_tenant():
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path == "/web-artifacts":
+            return httpx.Response(200, json={"filename": "page.html"})
+        return httpx.Response(200, json={"ok": True, "expires_at": "2026-01-01T00:00:00Z"})
+
+    async def use(client):
+        await client.execute(session_id="chat-1", code="1")
+        await client.store_web_artifact(html="<p>")
+        await client.artifact_metadata("a.csv")
+        await client.read_artifact("a.csv", max_bytes=1000)
+        async with client.stream_artifact_view("a.csv"):
+            pass
+
+    real_client = httpx.AsyncClient
+    with (
+        patch(
+            "wotbot.clients.code_executor.httpx.AsyncClient",
+            side_effect=lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw),
+        ),
+        tenant_scope("alpha"),
+    ):
+        asyncio.run(use(_client()))
+
+    made, read = requests[:2], requests[2:]
+    assert [json.loads(request.content)["owner"] for request in made] == ["alpha", "alpha"]
+    assert [request.headers["x-artifact-owner"] for request in read] == ["alpha"] * 3
+
+
+def test_reading_an_artifact_outside_a_tenant_names_an_owner_that_has_none():
+    from wotbot.tenants.context import bind_platform
+
+    def read_headers():
+        bind_platform()
+        return _client()._read_headers()
+
+    import contextvars
+
+    headers = contextvars.copy_context().run(read_headers)
+    # Never left out: without it the executor would serve anyone's.
+    assert headers["X-Artifact-Owner"] == ""
+
+
+@pytest.mark.parametrize("route", ["agent", "a2a"])
+@pytest.mark.parametrize("grant", [False, True])
+def test_agent_download_binds_the_authenticated_tenant(route, grant, monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from wotbot.agent_api.http import install_downloads
+    from wotbot.auth.models import User
+    from wotbot.tenants.context import current_tenant_id
+
+    app = FastAPI()
+    install_downloads(app, settings())
+    user = User(user_id="user", tenant_id="alpha", api_key_id="key", scopes=["agent:invoke"])
+    monkeypatch.setattr("wotbot.agent_api.http.get_api_key_user", lambda *a, **kw: user)
+    monkeypatch.setattr(
+        "wotbot.agent_api.downloads.ArtifactDownloadLinks.authorize", AsyncMock(return_value=user)
+    )
+    record = SimpleNamespace(
+        name="file",
+        media_type="text/plain",
+        panel_version_id=None,
+        expires_at=None,
+        artifact_metadata={},
+        legacy_content=None,
+        executor_artifact_id="file",
+    )
+    monkeypatch.setattr(
+        "wotbot.agent_api.artifacts.ArtifactStore.get", AsyncMock(return_value=record)
+    )
+
+    @asynccontextmanager
+    async def stream(client, identifier):
+        assert client._read_headers()["X-Artifact-Owner"] == "alpha"
+
+        async def data():
+            yield current_tenant_id().encode()
+
+        yield SimpleNamespace(status_code=200, headers={}, aiter_bytes=data)
+
+    monkeypatch.setattr(CodeExecutorClient, "stream_artifact", stream)
+    url = f"/{route}/artifacts/file"
+    if grant:
+        response = TestClient(app).get(url + "?downloadToken=grant")
+    else:
+        response = TestClient(app).get(url, headers={"Authorization": "Bearer key"})
+    assert response.text == "alpha"

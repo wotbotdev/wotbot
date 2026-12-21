@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import multiprocessing as mp
 import os
@@ -14,8 +15,13 @@ from uuid import uuid4
 from code_executor.constants import SESSION_WATCHDOG_GRACE_SECONDS
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import Settings
-from code_executor.processes import pid_is_alive, terminate_pid
-from code_executor.worker import worker_loop
+from code_executor.processes import pid_is_alive, start_worker, terminate_pid
+from code_executor.session_users import (
+    SessionUser,
+    SessionUsers,
+    can_isolate,
+    process_uid,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +30,8 @@ logger = logging.getLogger(__name__)
 class _SessionEntry:
     worker_pid: int
     parent_conn: mp.connection.Connection
+    # The Unix user its code runs as, if sessions are isolated.
+    user: SessionUser | None = None
     last_used: float = field(default_factory=time.time)
     execution_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -35,6 +43,21 @@ class SessionPool:
         self._lock = asyncio.Lock()
         self._artifacts_dir = settings.artifacts_dir
         self._file_store = FileArtifacts(settings)
+        self._users: SessionUsers | None = None
+        if settings.isolate_sessions:
+            if not can_isolate():
+                raise RuntimeError(
+                    "ISOLATE_SESSIONS needs the executor to run as root with the "
+                    "capabilities listed in deploy/compose.yaml"
+                )
+            self._users = SessionUsers()
+            self._users.verify()
+            self._file_store.make_private()
+        else:
+            logger.warning(
+                "ISOLATE_SESSIONS is off: executed code can reach the files of "
+                "every session. Do not use this with more than one tenant."
+            )
 
     def _get_or_create_session(self, session_id: str) -> _SessionEntry:
         if session_id in self._sessions:
@@ -47,16 +70,26 @@ class SessionPool:
 
         logger.info("Creating isolated process session for %s", session_id)
 
-        parent_conn, child_conn = mp.Pipe()
-        process = mp.Process(
-            target=worker_loop,
-            args=(
-                child_conn,
-                self._artifacts_dir,
-                self._settings.wot_runtime_url,
-                self._settings.wot_runtime_api_token,
-                self._settings.execution_timeout_seconds,
-                self._settings.model_dump(
+        user = self._users.acquire() if self._users else None
+        try:
+            parent_conn, worker_pid = self._start_worker(user)
+        except BaseException:
+            self._release_user(user)
+            raise
+
+        entry = _SessionEntry(worker_pid=worker_pid, parent_conn=parent_conn, user=user)
+        self._sessions[session_id] = entry
+        return entry
+
+    def _start_worker(
+        self, user: SessionUser | None
+    ) -> tuple[mp.connection.Connection, int]:
+        return start_worker(
+            {
+                "artifacts_dir": self._artifacts_dir,
+                "wotbot_url": self._settings.wotbot_url,
+                "execution_timeout_seconds": self._settings.execution_timeout_seconds,
+                "file_settings": self._settings.model_dump(
                     include={
                         "artifacts_ttl_seconds",
                         "file_artifacts_ttl_seconds",
@@ -65,15 +98,13 @@ class SessionPool:
                         "artifact_max_execution_bytes",
                     }
                 ),
-            ),
-            daemon=True,
+            },
+            user,
         )
-        process.start()
-        child_conn.close()
 
-        entry = _SessionEntry(worker_pid=process.pid or -1, parent_conn=parent_conn)
-        self._sessions[session_id] = entry
-        return entry
+    def _release_user(self, user: SessionUser | None) -> None:
+        if self._users is not None and user is not None:
+            self._users.release(user)
 
     def _worker_is_available(self, session_id: str, entry: _SessionEntry) -> bool:
         if pid_is_alive(entry.worker_pid):
@@ -85,10 +116,21 @@ class SessionPool:
         except Exception:
             pass
         del self._sessions[session_id]
+        self._release_user(entry.user)
         return False
 
-    async def execute(self, session_id: str, code: str) -> dict[str, Any]:
-        """Execute code in the isolated session process, return artifacts and stdout."""
+    async def execute(
+        self,
+        session_id: str,
+        code: str,
+        *,
+        wot_token: str | None = None,
+        owner: str | None = None,
+    ) -> dict[str, Any]:
+        """Execute code in the isolated session process, return artifacts and stdout.
+
+        What it publishes belongs to ``owner``.
+        """
         while True:
             async with self._lock:
                 entry = self._get_or_create_session(session_id)
@@ -100,13 +142,20 @@ class SessionPool:
                         continue
                     if not self._worker_is_available(session_id, entry):
                         continue
-                return await self._execute_entry(entry, code)
+                return await self._execute_entry(entry, code, wot_token, owner)
 
-    async def _execute_entry(self, entry: _SessionEntry, code: str) -> dict[str, Any]:
+    async def _execute_entry(
+        self,
+        entry: _SessionEntry,
+        code: str,
+        wot_token: str | None = None,
+        owner: str | None = None,
+    ) -> dict[str, Any]:
         entry.last_used = time.time()
         execution_id = uuid4().hex
+        self._file_store.prepare_stage(execution_id, entry.user)
         communication = asyncio.create_task(
-            self._communicate(entry, code, execution_id)
+            self._communicate(entry, code, execution_id, wot_token)
         )
         try:
             cancellation = None
@@ -125,14 +174,21 @@ class SessionPool:
                         raise cancellation
                     raise
             next_worker_pid = result.pop("worker_pid", None)
-            if next_worker_pid:
+            if next_worker_pid and self._is_worker_of(entry, next_worker_pid):
                 entry.worker_pid = next_worker_pid
             if cancellation is not None:
                 raise cancellation
+            published = {"files": [], "images": [], "plotly": []}
             if result.get("ok") is True:
-                result["files"] = self._file_store.publish(
-                    execution_id, result.get("files", [])
+                store = self._file_store
+                for kind in ("images", "plotly"):
+                    published[kind] = store.publish_previews(
+                        execution_id, result.get(kind) or [], owner=owner
+                    )
+                published["files"] = store.publish(
+                    execution_id, result.get("files") or [], owner=owner
                 )
+            result.update(published)
         finally:
             self._file_store.discard(execution_id)
             entry.last_used = time.time()
@@ -148,24 +204,40 @@ class SessionPool:
             )
         return result
 
+    @staticmethod
+    def _is_worker_of(entry: _SessionEntry, pid: Any) -> bool:
+        """Whether a worker may name ``pid`` as its successor.
+
+        The server later stops that process, so code must not be able to point
+        it at the server or at another session.
+        """
+        if not isinstance(pid, int):
+            return False
+        return entry.user is None or process_uid(pid) == entry.user.uid
+
     async def _communicate(
         self,
         entry: _SessionEntry,
         code: str,
         execution_id: str,
+        wot_token: str | None = None,
     ) -> dict[str, Any]:
         timeout = self._settings.execution_timeout_seconds
         watchdog_timeout = timeout + SESSION_WATCHDOG_GRACE_SECONDS
         loop = asyncio.get_event_loop()
 
         def _send_and_receive() -> dict[str, Any]:
-            entry.parent_conn.send((code, execution_id))
+            entry.parent_conn.send((code, execution_id, wot_token))
             if not entry.parent_conn.poll(watchdog_timeout):
                 raise TimeoutError(
                     "Code execution session became unresponsive while waiting "
                     "for a result"
                 )
-            return entry.parent_conn.recv()
+            # Executed code can write to this pipe, so never unpickle from it.
+            result = json.loads(entry.parent_conn.recv_bytes())
+            if not isinstance(result, dict):
+                raise ValueError("The worker's answer is not an object")
+            return result
 
         try:
             return await loop.run_in_executor(None, _send_and_receive)
@@ -175,7 +247,7 @@ class SessionPool:
                 "Code execution session became unresponsive after "
                 f"{watchdog_timeout} seconds."
             ) from None
-        except (BrokenPipeError, EOFError, OSError):
+        except (EOFError, OSError, ValueError, RecursionError):
             await self.shutdown_by_entry(entry)
             raise RuntimeError(
                 "Code execution session crashed. Please try again."
@@ -184,9 +256,10 @@ class SessionPool:
     async def shutdown(self, session_id: str) -> None:
         async with self._lock:
             entry = self._sessions.pop(session_id, None)
-            if entry:
-                logger.info("Removed session %s", session_id)
-                self._shutdown_entry(entry)
+        if entry:
+            logger.info("Removed session %s", session_id)
+            # Waiting for the worker must not block the collector that reaps it.
+            await asyncio.to_thread(self._shutdown_entry, entry)
 
     async def shutdown_by_entry(self, entry: _SessionEntry) -> None:
         async with self._lock:
@@ -194,8 +267,10 @@ class SessionPool:
                 if session_entry is entry:
                     del self._sessions[session_id]
                     logger.info("Removed session %s", session_id)
-                    self._shutdown_entry(entry)
                     break
+            else:
+                return
+        await asyncio.to_thread(self._shutdown_entry, entry)
 
     def _shutdown_entry(self, entry: _SessionEntry) -> None:
         try:
@@ -208,11 +283,13 @@ class SessionPool:
                 if not pid_is_alive(entry.worker_pid):
                     break
                 time.sleep(0.05)
-            terminate_pid(entry.worker_pid)
+            if entry.user is None:
+                terminate_pid(entry.worker_pid)
             try:
                 entry.parent_conn.close()
             except Exception:
                 pass
+            self._release_user(entry.user)
 
     async def cleanup_idle(self) -> None:
         now = time.time()
@@ -223,9 +300,12 @@ class SessionPool:
                 if not entry.execution_lock.locked()
                 and now - entry.last_used > self._settings.idle_timeout_seconds
             ]
-        for sid in to_remove:
-            logger.info("Reaping idle session %s", sid)
-            await self.shutdown(sid)
+            # Detach the checked entries together. Once the first shutdown yields,
+            # a new request can start another session with any of these IDs.
+            retired = [self._sessions.pop(sid) for sid in to_remove]
+        await asyncio.gather(
+            *(asyncio.to_thread(self._shutdown_entry, entry) for entry in retired)
+        )
 
     def cleanup_old_artifacts(self) -> None:
         self._file_store.cleanup()

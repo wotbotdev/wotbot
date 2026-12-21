@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, ClassVar, TypedDict
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import MemorySaver
@@ -52,6 +53,7 @@ from wotbot.discovery.search import prepare_search_intent
 from wotbot.discovery.service import DiscoveryService, _source_id
 from wotbot.discovery.source_models import SourceRecord
 from wotbot.discovery.store import CandidateStore, DownloadStore
+from wotbot.tenants.policy import Policy
 
 
 class FakePipeline:
@@ -831,6 +833,7 @@ class ServiceTestCase(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("suggested_sources", result)
                     generate.assert_not_awaited()
 
+    @pytest.mark.usefixtures("offline_tenant_policy")
     async def test_download_resolves_source_from_trusted_origin(self) -> None:
         service = DiscoveryService(Settings())
         thing = thing_record()
@@ -864,6 +867,20 @@ class ServiceTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["download_url"], "/api/discovery/downloads/opaque-handle")
         self.assertNotIn("data.example", json.dumps(result))
 
+    async def test_provider_actions_need_a_tenant_that_may_operate_things(self) -> None:
+        service = DiscoveryService(Settings())
+        policy = Policy("default", frozenset({"thing_operations"}))
+        with (
+            patch.object(service, "_find_thing", return_value=thing_record()),
+            patch("wotbot.tenants.policy.load_policy", return_value=policy),
+            self.assertRaises(HTTPException) as refused,
+        ):
+            await service.invoke_thing_action(
+                thing_id="urn:any", action="download_csv_deadbeef", input_data=None
+            )
+        self.assertEqual(refused.exception.status_code, 403)
+
+    @pytest.mark.usefixtures("offline_tenant_policy")
     async def test_edc_api_action_uses_protected_operation_metadata(self) -> None:
         service = DiscoveryService(Settings())
         thing_id = "urn:wotbot:external:edc-v3:orders"

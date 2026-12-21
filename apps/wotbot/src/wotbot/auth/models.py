@@ -11,3 +11,10 @@ class User:
     auth_type: str = "user"
     service_id: str | None = None
     api_key_id: str | None = None
+    # The tenant an API key or user is bound to; None for services and anonymous use.
+    tenant_id: str | None = None
+    # The user account behind a login session, or behind an API key a user
+    # created. Such keys never exceed the account's current role.
+    account_id: str | None = None
+    role: str | None = None
+    thing_manager: bool = False

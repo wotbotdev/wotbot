@@ -1,5 +1,9 @@
 'use client';
 
+import { toast } from 'sonner';
+import { useSession } from '@/components/session-provider';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { JobConversationPanel } from '@/components/jobs/job-conversation-panel';
 import { JobDetailsHeader } from '@/components/jobs/details/job-details-header';
 import { JobDetailsOverviewTab } from '@/components/jobs/details/job-details-overview-tab';
@@ -30,6 +34,7 @@ export function JobDetailsPage({
   onDeleted,
   openHref,
 }: JobDetailsPageProps) {
+  const { login, can } = useSession();
   const {
     job,
     runs,
@@ -60,6 +65,9 @@ export function JobDetailsPage({
     handleCancel,
     handleDelete,
   } = useJobDetails(jobId, { onDeleted });
+  const ownerless = job?.requires_reassignment;
+  const mayTakeOver =
+    can('jobs:manage') && Boolean(ownerless || job?.owner_api_key_id);
 
   return (
     <div className="space-y-5">
@@ -79,6 +87,61 @@ export function JobDetailsPage({
         onDelete={handleDelete}
       />
 
+      {job && mayTakeOver && (
+        <Alert>
+          <AlertTitle>
+            {ownerless ? 'Administrator required' : 'Owned by an API key'}
+          </AlertTitle>
+          <AlertDescription>
+            {ownerless
+              ? 'This job lost its tenant owner during the upgrade. Review its actions before resuming it. Assigning an owner leaves it paused.'
+              : 'This job can only do what its key may do. To run it with the rights of an administrator instead, pause it and review its actions first. It stays paused until you resume it.'}
+            <form
+              className="mt-2 flex flex-wrap gap-2"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                const email = new FormData(event.currentTarget).get('email');
+                const res = await fetch(
+                  '/api/jobs/' + encodeURIComponent(job.id) + '/reassign',
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(
+                      email ? { administrator_email: email } : {},
+                    ),
+                  },
+                ).catch(() => null);
+                if (!res?.ok) {
+                  toast.error(
+                    'Could not reassign the job. Check that the administrator is active in this tenant.',
+                  );
+                  return;
+                }
+                toast.success('Job ownership updated.');
+                await load();
+              }}
+            >
+              {login === 'none' && (
+                <Input
+                  type="email"
+                  name="email"
+                  placeholder="Tenant administrator email"
+                  aria-label="Tenant administrator email"
+                  required
+                />
+              )}
+              <Button
+                size="sm"
+                disabled={
+                  !ownerless && (job.enabled || Boolean(job.active_run_id))
+                }
+              >
+                {login === 'none' ? 'Assign administrator' : 'Take ownership'}
+              </Button>
+            </form>
+          </AlertDescription>
+        </Alert>
+      )}
       {isLoading && !job ? (
         <div className="space-y-4">
           <section className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
