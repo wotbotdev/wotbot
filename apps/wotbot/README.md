@@ -388,6 +388,12 @@ The database policy takes effect immediately. If updating schedules or event sub
 
 ### Configuring inference profiles
 
+**Upgrading an existing override?** Remove `livekit-agent: *inference` from
+`deploy/compose.inference.yaml` before running Compose. The base file no longer
+defines that service, so the old entry fails validation. Follow the
+[LiveKit upgrade steps](../../README.md#upgrading-from-a-stack-with-livekit)
+to remove the old containers.
+
 Copy [the YAML example](../../deploy/inference-profiles.example.yaml) and supply OpenAI-compatible endpoints and model IDs. Use separate environment variable names for chat and embedding credentials. Keep secret values outside the YAML, the tenant database and the shared Compose environment file.
 
 For Docker Compose, save the following as `deploy/compose.inference.yaml`. Run `docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.inference.yaml up -d` from the repository root to mount the same configuration for each inference service. Put credentials in a private environment file outside the repository. Set `PROFILE_FILE` and `PROFILE_SECRETS` to absolute host paths before starting Compose.

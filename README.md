@@ -70,6 +70,8 @@ Connector, where access to a dataset is negotiated against an
 
 ## Getting Started
 
+If your stack includes LiveKit, follow the [LiveKit upgrade steps](#upgrading-from-a-stack-with-livekit) before starting Compose.
+
 1. Copy [`.env.example`](./.env.example) to `.env`.
 2. Set the five values listed under [Required settings](#required-settings).
 3. From the repository root, start the development stack with Docker Compose and Buildx.
@@ -135,7 +137,20 @@ For customer SSO or an optional Dex installation with dedicated PostgreSQL stora
 
 The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).
 
+### Upgrading from a stack with LiveKit
+
+1. Remove `livekit` and `livekit-agent` from local Compose overrides, including
+   the `livekit-agent: *inference` line in [`deploy/compose.inference.yaml`](./apps/wotbot/README.md#configuring-inference-profiles) if present.
+2. Keep the same Compose project name and include all your usual Compose files.
+   On the first upgrade, add `--remove-orphans` to your usual `up -d` command
+   (for example, `docker compose up -d --build --remove-orphans` for development).
+   This removes the old `livekit` and `livekit-agent` containers, freeing ports
+   7880–7882. It also removes any other containers in the project whose services
+   are missing from the selected Compose files.
+
 ### Deployment build
+
+If you previously ran LiveKit, apply the [LiveKit upgrade steps](#upgrading-from-a-stack-with-livekit) to the command below.
 
 Check out the version you want to run and configure `.env` as above. On the
 Docker host, run the following from the repository root.

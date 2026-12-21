@@ -1,8 +1,14 @@
 // Run from an npm service after npm ci. Next's standalone output omits many
 // package files, so collect their terms before bundling or pruning the tree.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 const docs =
   process.argv[2] ||
@@ -137,6 +143,7 @@ const data = {
   texts: [...texts.keys()],
 };
 const output = ui ? 'public/licenses.json' : join(docs, 'licenses.json');
+mkdirSync(dirname(output), { recursive: true });
 writeFileSync(output, JSON.stringify(data, null, 2) + '\n');
 console.log(
   'Collected notices for',
