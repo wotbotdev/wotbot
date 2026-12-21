@@ -35,7 +35,7 @@ class TaskStore:
 
     @translate
     def get(self, owner, task_id):
-        return to_wire(self.neutral.get(owner, task_id, "assistant"))
+        return to_wire(self.neutral.get(owner, task_id))
 
     @translate
     def save(self, owner, task, pending=None):

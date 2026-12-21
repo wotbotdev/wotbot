@@ -7,8 +7,6 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -122,20 +120,6 @@ def test_expired_unpinned_snapshot_is_rejected_and_pruned():
     snapshot({"values": [4, 5]})
     with get_session_factory()() as session:
         assert session.get(PanelData, refs["areas"]) is None
-
-
-def test_migration_refuses_to_discard_retained_panel_data():
-    from importlib.resources import files
-
-    refs, content = snapshot({"values": [1, 2, 3]})
-    with get_session_factory()() as session:
-        panel = PanelService(session).create_panel(
-            title="Keep", html="<div>Keep</div>", capabilities=[], source_thread_id=None, data=refs
-        )
-    with pytest.raises(RuntimeError, match="attachments remain"):
-        command.downgrade(Config(str(files("wotbot") / "alembic.ini")), "0008_agent_execution")
-    with get_session_factory()() as session:
-        assert PanelService(session).get_render_payload(panel["id"])[2]["areas"] == content
 
 
 def test_panel_routes_pin_and_render_attached_data_without_returning_payload_in_source():

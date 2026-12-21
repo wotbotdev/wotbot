@@ -1124,7 +1124,7 @@ def _management_sources(session: Session, records: list[SourceRecord]) -> list[d
 # The model copies source ids between tool calls. A full 64-hex digest was
 # regularly truncated or garbled in transit; 16 hex digits (64 bits) stay unique
 # across one deployment's registry and are short enough to copy reliably.
-# Sources registered with the older long ids keep them: lookups use the stored id.
+# Lookups use the stored id, so the length may change without breaking sources.
 _SOURCE_ID_HEX_DIGITS = 16
 
 

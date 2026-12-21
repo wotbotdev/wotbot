@@ -381,16 +381,16 @@ class AgentRuntime:
                 await watcher
 
     async def subscribe(
-        self, owner: str, task_id: str, *, terminal_error=False, history_length=None, family=None
+        self, owner: str, task_id: str, *, terminal_error=False, history_length=None
     ):
         queue = asyncio.Queue(maxsize=256)
         try:
             # Atomically take the durable snapshot and join future broadcasts.
-            # The family check reads the same row under the same lock: an await
+            # The ownership check reads the row under the same lock: an await
             # ahead of it would let a fast runner reach a terminal state before
             # this listener joined, leaving the stream with no updates at all.
             async with self.event_locks.thread_lock(task_id):
-                task = await asyncio.to_thread(self.store.get, owner, task_id, family)
+                task = await asyncio.to_thread(self.store.get, owner, task_id)
                 if terminal_error and TaskState.Name(task.status.state) not in RESERVED:
                     raise UnsupportedOperationError("Use GetTask to retrieve a terminal task")
                 self.listeners[task_id].add(queue)
@@ -427,9 +427,9 @@ class AgentRuntime:
             if not self.listeners[task_id]:
                 self.listeners.pop(task_id, None)
 
-    async def cancel(self, owner: str, task_id: str, *, family=None) -> Task:
+    async def cancel(self, owner: str, task_id: str) -> Task:
         async with self.admission_lock:
-            task = await asyncio.to_thread(self.store.get, owner, task_id, family)
+            task = await asyncio.to_thread(self.store.get, owner, task_id)
             if TaskState.Name(task.status.state) not in RESERVED:
                 raise TaskNotCancelableError()
             runner = self.runners.get(task_id)
@@ -443,7 +443,7 @@ class AgentRuntime:
             await self.registry.cancel_and_wait(thread_id)
             async with self.registry.thread_lock(thread_id):
                 await _finalize_interrupted_run(self.graph, thread_id)
-            task = await asyncio.to_thread(self.store.get, owner, task_id, family)
+            task = await asyncio.to_thread(self.store.get, owner, task_id)
             if stopped_runner and TaskState.Name(task.status.state) not in RESERVED:
                 # The runner's own cancellation path already recorded why it
                 # stopped; a second terminal transition would only overwrite it.
@@ -456,13 +456,13 @@ class AgentRuntime:
             )
             return task
 
-    async def wait(self, owner, task_id, seconds=0, *, family=None):
+    async def wait(self, owner, task_id, seconds=0):
         if seconds:
             try:
                 async with asyncio.timeout(seconds):
-                    async with aclosing(self.subscribe(owner, task_id, family=family)) as events:
+                    async with aclosing(self.subscribe(owner, task_id)) as events:
                         async for _ in events:
                             pass
             except TimeoutError:
                 pass
-        return await asyncio.to_thread(self.store.get, owner, task_id, family)
+        return await asyncio.to_thread(self.store.get, owner, task_id)

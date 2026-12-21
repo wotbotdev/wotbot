@@ -78,8 +78,8 @@ def get_report(session: Session, report_id: str) -> PanelValidationReport:
     if row is None or row.expires_at <= utc_now():
         raise HTTPException(status_code=404, detail="Validation report unavailable or expired")
     thread = session.get(Thread, row.thread_id) if row.thread_id else None
-    # Match the chat routes: external conversations cannot be read through the
-    # UI proxy using its shared credential, even when their IDs are known.
-    if thread and thread.kind in {ThreadKind.A2A.value, ThreadKind.MCP_RAW.value}:
+    # External conversations cannot be read through the UI proxy using its
+    # shared credential, even when their IDs are known.
+    if thread and thread.kind == ThreadKind.A2A.value:
         raise HTTPException(status_code=404, detail="Validation report unavailable")
     return row

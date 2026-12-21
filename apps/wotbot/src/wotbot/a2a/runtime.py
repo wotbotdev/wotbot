@@ -63,15 +63,13 @@ class A2ARuntime:
 
     async def cancel(self, owner, task_id):
         try:
-            return to_wire(await self.service.cancel(owner, task_id, family="assistant"))
+            return to_wire(await self.service.cancel(owner, task_id))
         except AgentError as error:
             raise wire_error(error) from error
 
     async def subscribe(self, owner, task_id, **kwargs):
         try:
-            async with aclosing(
-                self.service.subscribe(owner, task_id, family="assistant", **kwargs)
-            ) as events:
+            async with aclosing(self.service.subscribe(owner, task_id, **kwargs)) as events:
                 async for event in events:
                     yield to_wire(event)
         except AgentError as error:

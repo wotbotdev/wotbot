@@ -217,13 +217,3 @@ class TenantCatalogTestCase(unittest.TestCase):
 
     def test_models_and_migrations_have_no_schema_drift(self) -> None:
         command.check(_alembic_config())
-
-    def test_downgrade_refuses_to_merge_tenants(self) -> None:
-        self._add_thing("alpha", "urn:test:alpha-lamp")
-        with self.assertRaises(RuntimeError):
-            command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
-
-        with get_connection_pool().connection() as connection:
-            reset_tenants(connection)
-        command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
-        command.upgrade(_alembic_config(), "head")

@@ -1270,15 +1270,15 @@ class SourceIdentifierTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(set(result["known_sources"][0]), {"source_id", "title"})
 
-    async def test_sources_with_legacy_long_ids_still_resolve(self) -> None:
-        legacy_id = "urn:wotbot:source:udata:" + "ab" * 32
+    async def test_sources_resolve_by_their_stored_id(self) -> None:
+        stored_id = "urn:wotbot:source:udata:" + "ab" * 32
         service = DiscoveryService(Settings())
         with patch.object(
-            service, "_find_source", return_value=source_record(source_id=legacy_id)
+            service, "_find_source", return_value=source_record(source_id=stored_id)
         ) as find:
             with patch.object(service, "_source_runtime", side_effect=RuntimeError("resolved")):
                 with self.assertRaisesRegex(RuntimeError, "resolved"):
                     await service.discover(
-                        source_id=legacy_id, query="", limit=10, thread_id="thread-a"
+                        source_id=stored_id, query="", limit=10, thread_id="thread-a"
                     )
-        find.assert_called_once_with(legacy_id)
+        find.assert_called_once_with(stored_id)

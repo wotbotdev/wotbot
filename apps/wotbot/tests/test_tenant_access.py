@@ -217,14 +217,14 @@ class TenantAccessTestCase(unittest.TestCase):
     def test_suspension_cancels_the_running_turns_of_that_tenant_only(self):
         from unittest.mock import Mock
 
-        from wotbot.threads.store import create_thread
+        from tests.tenant_helpers import make_thread
 
         admin = self._bearer(self._key("default", ["platform:manage"]))
         client = self._client()
         client.app.state.run_registry = Mock()
         for name in ("alpha", "beta"):
             with tenant_scope(name):
-                create_thread(thread_id=f"{name}-chat")
+                make_thread(f"{name}-chat")
 
         def patch(body):
             response = client.patch("/api/tenants/alpha", headers=admin, json=body)
@@ -241,15 +241,15 @@ class TenantAccessTestCase(unittest.TestCase):
     def test_policy_sync_retries_and_only_acknowledges_the_revision_it_applied(self):
         from unittest.mock import Mock
 
+        from tests.tenant_helpers import make_thread
         from wotbot.tenants.reconciliation import retry_pending
         from wotbot.tenants.store import update_tenant
-        from wotbot.threads.store import create_thread
 
         client = self._client()
         admin = self._bearer(self._key("default", ["platform:manage"]))
         path = "/api/tenants/alpha"
         with tenant_scope("alpha"):
-            create_thread(thread_id="alpha-chat")
+            make_thread("alpha-chat")
         cancel = Mock(side_effect=RuntimeError("runtime unavailable"))
         client.app.state.run_registry = SimpleNamespace(cancel=cancel)
         response = client.patch(path, headers=admin, json={"status": "suspended"})
@@ -283,7 +283,12 @@ class TenantAccessTestCase(unittest.TestCase):
             with tenant_scope("alpha"), self.sessions() as session:
                 session.execute(text("SET LOCAL lock_timeout = '250ms'"))
                 session.add(
-                    Thread(id="racing-chat", created_at="2026-01-01", updated_at="2026-01-01")
+                    Thread(
+                        id="racing-chat",
+                        title="Racing",
+                        created_at="2026-01-01",
+                        updated_at="2026-01-01",
+                    )
                 )
                 session.commit()
 

@@ -14,7 +14,6 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import undefer
 
 from wotbot.agent_api.models import AgentArtifactRecord
 from wotbot.core.database import get_session_factory
@@ -85,21 +84,15 @@ class ArtifactStore:
             )
             session.commit()
 
-    async def get(
-        self, artifact_id: str, *, owner: str, include_content=False
-    ) -> AgentArtifactRecord | None:
-        return await asyncio.to_thread(self._get, artifact_id, owner, include_content)
+    async def get(self, artifact_id: str, *, owner: str) -> AgentArtifactRecord | None:
+        return await asyncio.to_thread(self._get, artifact_id, owner)
 
-    def _get(
-        self, artifact_id: str, owner: str, include_content: bool
-    ) -> AgentArtifactRecord | None:
+    def _get(self, artifact_id: str, owner: str) -> AgentArtifactRecord | None:
         with self._sessions()() as session:
             query = select(AgentArtifactRecord).where(
                 AgentArtifactRecord.id == artifact_id,
                 AgentArtifactRecord.owner == owner,
             )
-            if include_content:
-                query = query.options(undefer(AgentArtifactRecord.legacy_content))
             row = session.scalar(query)
             if row is not None:
                 session.expunge(row)

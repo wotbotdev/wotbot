@@ -221,12 +221,12 @@ async def test_failed_run_repairs_dangling_human_turn():
 
 
 @pytest.mark.anyio
-async def test_completed_run_syncs_thread_title():
+async def test_completed_run_syncs_its_thread():
     graph = _build_graph()
-    synced: list[tuple[str, str | None]] = []
+    synced: list[str] = []
 
-    def sync(thread_id: str, *, suggested_title: str | None = None):
-        synced.append((thread_id, suggested_title))
+    def sync(thread_id: str):
+        synced.append(thread_id)
 
     frames = [
         frame
@@ -242,7 +242,7 @@ async def test_completed_run_syncs_thread_title():
     ]
 
     assert frames
-    assert synced == [("t-title", "Name this thread")]
+    assert synced == ["t-title"]
 
 
 @pytest.mark.anyio

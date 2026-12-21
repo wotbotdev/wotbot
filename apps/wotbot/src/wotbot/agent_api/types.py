@@ -97,7 +97,6 @@ class TaskQuery(Model):
     page_token: str = ""
     status: str | None = None
     status_timestamp_after: datetime | None = None
-    family: str = "assistant"
 
 
 class Invocation(Model):

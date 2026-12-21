@@ -7,14 +7,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
+from tests.tenant_helpers import make_thread
 from wotbot.auth import User, get_current_user
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
 from wotbot.panels.models import PanelValidationReport
 from wotbot.panels.reports import save_report
 from wotbot.panels.router import router
-from wotbot.threads.models import Thread, ThreadKind
-from wotbot.threads.store import ThreadStore
+from wotbot.threads.models import Thread
 
 pytestmark = pytest.mark.integration
 PNG = base64.b64decode(
@@ -60,9 +60,8 @@ def client(scopes=None):
 
 
 def test_saved_failure_and_success_history_survive_new_sessions_and_serve_png():
-    thread = ThreadStore().create(thread_id="report-chat")
-    first = save(thread["id"])
-    last = save(thread["id"], "passed", [first["report_id"]])
+    first = save(None)
+    last = save(None, "passed", [first["report_id"]])
     with client() as http:
         report = http.get(f"/api/panel-validation/{last['report_id']}")
         assert report.status_code == 200
@@ -82,11 +81,16 @@ def test_saved_failure_and_success_history_survive_new_sessions_and_serve_png():
             ).status_code
             == 422
         )
+
+
+def test_reports_go_with_their_conversation():
+    thread_id = make_thread()
+    report = save(thread_id)
     with get_session_factory()() as session:
-        session.execute(delete(Thread).where(Thread.id == thread["id"]))
+        session.execute(delete(Thread).where(Thread.id == thread_id))
         session.commit()
-    with client() as http:
-        assert http.get(f"/api/panel-validation/{first['report_id']}").status_code == 404
+    with get_session_factory()() as session:
+        assert session.get(PanelValidationReport, report["report_id"]) is None
 
 
 def test_expired_evidence_is_inaccessible_and_pruned_on_next_save():
@@ -117,10 +121,8 @@ def test_report_requires_read_scope_and_missing_screenshots_are_explicit():
         )
 
 
-@pytest.mark.parametrize("kind", [ThreadKind.A2A, ThreadKind.MCP_RAW])
-def test_external_conversation_evidence_cannot_leak_through_ui_routes(kind):
-    thread = ThreadStore().create(kind=kind)
-    report = save(thread["id"])
+def test_external_conversation_evidence_cannot_leak_through_ui_routes():
+    report = save(make_thread())
     with client() as http:
         assert http.get(f"/api/panel-validation/{report['report_id']}").status_code == 404
         assert (

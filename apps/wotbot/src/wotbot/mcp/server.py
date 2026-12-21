@@ -195,10 +195,8 @@ def assistant_tools():
 
 
 class MCPToolRuntime(MCPServerRuntime):
-    # The one remaining profile. It names the endpoint and is bound into cursors,
-    # so cursors issued before the other profiles were retired stay valid.
+    # Names the endpoint and is bound into cursors.
     profile = "assistant"
-    family = "assistant"
 
     def __init__(self, *, get_runtime, **kwargs):
         self.get_runtime = get_runtime
@@ -332,7 +330,6 @@ class MCPToolRuntime(MCPServerRuntime):
                     TaskQuery(
                         context_id=arguments.get("contextId", ""),
                         page_token=arguments.get("cursor", ""),
-                        family=self.family,
                     ),
                 )
                 snapshots, _ = await self._snapshots(owner, tasks)
@@ -344,12 +341,10 @@ class MCPToolRuntime(MCPServerRuntime):
                     }
                 )
             if name == "task.cancel":
-                task = await asyncio.shield(
-                    runtime.cancel(owner, arguments["taskId"], family=self.family)
-                )
+                task = await asyncio.shield(runtime.cancel(owner, arguments["taskId"]))
             elif name == "task.get":
                 task = await runtime.wait(
-                    owner, arguments["taskId"], arguments.get("waitSeconds", 0), family=self.family
+                    owner, arguments["taskId"], arguments.get("waitSeconds", 0)
                 )
             else:
                 if name == "task.resume":
@@ -374,7 +369,7 @@ class MCPToolRuntime(MCPServerRuntime):
                 request = {"message": message, "origin": "mcp:" + self.profile}
                 admission = await asyncio.shield(runtime.admit(owner, request))
                 task = await runtime.wait(
-                    owner, admission.task.id, arguments.get("waitSeconds", 25), family=self.family
+                    owner, admission.task.id, arguments.get("waitSeconds", 25)
                 )
             snapshots, records = await self._snapshots(owner, [task])
             snapshot = snapshots[0]

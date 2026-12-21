@@ -14,8 +14,7 @@ one of two levels:
 A group being shared with says nothing about who manages the Thing. Its members
 get what the share grants, its admins as well, unless the Thing belongs to it.
 
-Postgres enforces who sees what (migrations ``0012_multi_tenancy`` to
-``0018_group_admins``): the
+Postgres enforces who sees what (migration ``0001_initial``): the
 policies on ``things``, the search index and credentials admit only Things
 shared with the person in ``wotbot.user_id``, with a group of theirs or with the
 tenant, unless ``wotbot.thing_access`` is ``all``. With ``groups``, they admit those

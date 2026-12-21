@@ -20,6 +20,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
+from sqlalchemy import select
 from sqlalchemy.exc import SAWarning
 
 from wotbot.a2a.runtime import A2ARuntime
@@ -32,7 +33,7 @@ from wotbot.core.agent_runs import RunRegistry
 from wotbot.core.database import get_session_factory
 from wotbot.core.settings import Settings
 from wotbot.core.time import utc_now
-from wotbot.threads.store import ThreadStore
+from wotbot.threads.models import Thread
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -215,9 +216,9 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
                 task = events[-1].task
                 assert task.status.state == TaskState.TASK_STATE_COMPLETED
                 assert task.history[-1].parts[0].text == f"{skill['id']} completed"
-            assert ThreadStore().list() == []
-            hidden = ThreadStore().list(include_hidden=True)
-            assert len(hidden) == 3 and all(t["kind"] == "a2a" and not t["visible"] for t in hidden)
+            with get_session_factory()() as session:
+                threads = {thread.id: thread.kind for thread in session.scalars(select(Thread))}
+            assert list(threads.values()) == ["a2a"] * 3
             result = await http.get(f"/a2a/v1/tasks/{task.id}")
             assert result.status_code == 200
             assert (
@@ -255,7 +256,7 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
             with pytest.raises(InvalidParamsError):
                 await runtime.admit(owner, request(context=str(uuid4())))
             # The context IDs handed out are exactly the hidden thread IDs.
-            assert task.context_id in {t["id"] for t in hidden}
+            assert task.context_id in threads
 
 
 async def test_dedup_concurrency_disconnect_reconnect_and_followup(environment):

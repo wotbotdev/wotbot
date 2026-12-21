@@ -45,10 +45,6 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
 
-    def test_ag_ui_routes_are_removed(self) -> None:
-        self.assertEqual(self.client.get("/ag-ui/health").status_code, 404)
-        self.assertEqual(self.client.post("/ag-ui", json={}).status_code, 404)
-
     def test_lifespan_exposes_compiled_graph(self) -> None:
         class FakeGraph:
             def __init__(self) -> None:
@@ -125,44 +121,6 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         )
         for logger_name in ("wotbot", "uvicorn", "uvicorn.error", "uvicorn.access"):
             loggers[logger_name].setLevel.assert_called_once_with("DEBUG")
-
-    def test_legacy_media_endpoints_are_removed(self) -> None:
-        self._set_settings(Settings(internal_api_key="test-internal-key"))
-
-        rtc_response = self.client.get(
-            "/media/rtc-configuration",
-            headers={"Authorization": "Bearer test-internal-key"},
-        )
-        offer_response = self.client.post(
-            "/media/webrtc/offer",
-            json={},
-            headers={"Authorization": "Bearer test-internal-key"},
-        )
-
-        self.assertEqual(rtc_response.status_code, 404)
-        self.assertEqual(offer_response.status_code, 404)
-        for path in ("/media/livekit/token", "/media/livekit/dispatch"):
-            with self.subTest(path=path):
-                response = self.client.post(
-                    path,
-                    json={"threadId": "thread-a"},
-                    headers={"Authorization": "Bearer test-internal-key"},
-                )
-                self.assertEqual(response.status_code, 404)
-
-    def test_chat_thread_routes_are_removed(self) -> None:
-        self._set_settings(Settings(internal_api_key="test-internal-key"))
-        headers = {"Authorization": "Bearer test-internal-key"}
-
-        for method, path in (
-            ("GET", "/threads"),
-            ("POST", "/threads"),
-            ("POST", "/threads/thread-a/runs/stream"),
-            ("DELETE", "/threads/thread-a"),
-        ):
-            with self.subTest(method=method, path=path):
-                response = self.client.request(method, path, headers=headers, json={})
-                self.assertIn(response.status_code, {404, 405})
 
     def test_artifacts_reach_the_ui_through_wotbot(self) -> None:
         class Upstream:
