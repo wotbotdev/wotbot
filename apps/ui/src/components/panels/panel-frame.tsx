@@ -17,12 +17,15 @@ export const PanelFrame = memo(function PanelFrame({
   title,
   className,
   interactive = true,
+  runtimeBase,
 }: {
   src: string;
   capabilities: WotCapability[];
   title: string;
   className?: string;
   interactive?: boolean;
+  /** Where the bridge sends device calls; a view link passes its own route. */
+  runtimeBase?: string;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -37,7 +40,10 @@ export const PanelFrame = memo(function PanelFrame({
     !src.startsWith(`${window.location.origin}/`);
   const canRunScripts = interactive && isCrossOrigin;
 
-  useWotBridge(iframeRef, capabilities, { enabled: canRunScripts });
+  useWotBridge(iframeRef, capabilities, {
+    enabled: canRunScripts,
+    runtimeBase,
+  });
 
   return (
     <iframe

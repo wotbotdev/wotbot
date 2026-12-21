@@ -260,9 +260,11 @@ function targetOrigin(
 export function useWotBridge(
   iframeRef: RefObject<BridgeTarget>,
   capabilities: WotCapability[],
-  options: { enabled?: boolean; origin?: string } = {},
+  options: { enabled?: boolean; origin?: string; runtimeBase?: string } = {},
 ) {
   const enabled = options.enabled ?? true;
+  // A view link reaches the runtime through its own token-bearing route.
+  const runtimeBase = options.runtimeBase ?? RUNTIME_BASE;
   // A popup's origin is not readable cross-origin, so its opener supplies it.
   const expectedOrigin = options.origin;
   const capsRef = useRef(capabilities);
@@ -302,7 +304,7 @@ export function useWotBridge(
       }
       const ids = Array.from(activeSubscriptions).join(',');
       eventSource = new EventSource(
-        `${RUNTIME_BASE}/events?subscriptions=${encodeURIComponent(ids)}`,
+        `${runtimeBase}/events?subscriptions=${encodeURIComponent(ids)}`,
       );
       eventSource.onmessage = (event) => {
         let payload: Record<string, unknown> | null = null;
@@ -331,7 +333,7 @@ export function useWotBridge(
       body: Record<string, unknown>,
     ): Promise<{ ok: boolean; result?: unknown; error?: string }> {
       try {
-        const res = await fetch(`${RUNTIME_BASE}/${path}`, {
+        const res = await fetch(`${runtimeBase}/${path}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
@@ -458,7 +460,7 @@ export function useWotBridge(
       }
       // Best-effort teardown so the runtime doesn't keep dead subscriptions.
       for (const subscriptionId of activeSubscriptions) {
-        void fetch(`${RUNTIME_BASE}/remove-subscription`, {
+        void fetch(`${runtimeBase}/remove-subscription`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ subscription_id: subscriptionId }),
@@ -467,5 +469,5 @@ export function useWotBridge(
       }
       activeSubscriptions.clear();
     };
-  }, [iframeRef, enabled, expectedOrigin]);
+  }, [iframeRef, enabled, expectedOrigin, runtimeBase]);
 }
