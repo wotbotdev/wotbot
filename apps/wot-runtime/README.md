@@ -79,3 +79,4 @@ Compose also sets `HOST`, `PORT`, and runtime tokens from the root environment. 
 - Keep registry persistence in `wotbot`; this service should stay focused on runtime operations.
 - Keep credentials behind internal service calls and avoid exposing raw credential data in logs.
 - Prefer adding node-wot bindings through the runtime setup rather than scattering protocol setup across handlers.
+- Never add a binding that reaches this machine, such as node-wot's file binding: whoever may write a Thing chooses its forms, and a form with a `file:` URL would read this process's files, including its tokens. The runtime and the virtual servient have no client for `file` ([`src/runtime/servient.ts`](./src/runtime/servient.ts)).
