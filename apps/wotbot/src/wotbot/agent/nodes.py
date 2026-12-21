@@ -564,9 +564,6 @@ def make_router_node(llm: ChatOpenAI, max_tokens: int):
 
     async def router(state: WotbotState, config: Optional[RunnableConfig] = None):
         await refresh_policy()
-        forced = (config or {}).get("configurable", {}).get("forced_intent")
-        if forced is not None:
-            return {"intent": IntentId(forced).value}
         tail = _make_router_messages(state["messages"], max_tokens)
         router_config = dict(config or {})
         tags = list(router_config.get("tags") or [])

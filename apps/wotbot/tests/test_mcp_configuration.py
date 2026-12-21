@@ -24,7 +24,7 @@ def test_independent_surface_flags(a2a, mcp):
     paths = json.loads(result.stdout.strip().splitlines()[-1])
     assert ("/.well-known/agent-card.json" in paths) == a2a
     assert ("/a2a/v1/message:send" in paths) == a2a
-    for profile in ("assistant", "intents", "raw"):
-        assert ("/mcp/" + profile in paths) == mcp
+    assert ("/mcp/assistant" in paths) == mcp
+    assert not {"/mcp/intents", "/mcp/raw"} & set(paths)
     assert ("/agent/artifacts/{artifact_id}" in paths) == (a2a or mcp)
     assert ("/a2a/artifacts/{artifact_id}" in paths) == (a2a or mcp)

@@ -79,8 +79,9 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0018_group_admins"]
-    assert script.get_revision("head").down_revision == "0017_session_checks"
+    assert script.get_heads() == ["0019_retire_raw_mcp"]
+    assert script.get_revision("head").down_revision == "0018_group_admins"
+    assert script.get_revision("0018_group_admins").down_revision == "0017_session_checks"
     assert script.get_revision("0015_groups").down_revision == "0014_run_token_visibility"
     assert script.get_revision("0014_run_token_visibility").down_revision == (
         "0013_things_per_tenant"
@@ -98,26 +99,21 @@ def _agent_owner() -> str:
         return key.id
 
 
-def _agent_request(family):
-    request = {"message": {"messageId": "shared-id", "parts": [{"text": "Hello"}]}}
-    if family == "raw":
-        request["operation"] = {"kind": "raw", "name": "get_current_time", "arguments": {}}
-    return request
+def _agent_request():
+    return {"message": {"messageId": "shared-id", "parts": [{"text": "Hello"}]}}
 
 
 def test_branch_head_can_be_restamped_without_changing_retained_agent_data() -> None:
     config = _alembic_config()
     store = TaskStore()
     owner = _agent_owner()
-    tasks = {
-        family: store.admit(owner, _agent_request(family)).task for family in ("assistant", "raw")
-    }
+    task = store.admit(owner, _agent_request()).task
     artifact_id = str(uuid4())
     with get_session_factory()() as session:
         session.add(
             AgentArtifactRecord(
                 id=artifact_id,
-                task_id=tasks["assistant"].id,
+                task_id=task.id,
                 owner=owner,
                 name="Retained export",
                 media_type="image/png",
@@ -138,27 +134,38 @@ def test_branch_head_can_be_restamped_without_changing_retained_agent_data() -> 
     init_db()
     init_db()
     command.check(config)
-    for family, task in tasks.items():
-        assert store.get(owner, task.id, family) == task
-        replay = store.admit(owner, _agent_request(family))
-        assert not replay.execute and replay.task == task
+    assert store.get(owner, task.id) == task
+    replay = store.admit(owner, _agent_request())
+    assert not replay.execute and replay.task == task
     with get_session_factory()() as session:
         assert session.get(AgentArtifactRecord, artifact_id).legacy_content == b"retained bytes"
 
 
-@pytest.mark.parametrize("family", ["assistant", "raw"])
-def test_agent_downgrade_preserves_retained_tasks(family) -> None:
+def test_agent_downgrade_preserves_retained_tasks() -> None:
     store = TaskStore()
     owner = _agent_owner()
-    admitted = store.admit(owner, _agent_request(family))
+    admitted = store.admit(owner, _agent_request())
     # Completed results and their retry identities still require this schema.
     admitted.task.status.state = TaskState.TASK_STATE_COMPLETED
     store.save(owner, admitted.task)
     with pytest.raises(RuntimeError, match="agent execution records remain"):
         command.downgrade(_alembic_config(), "0007_add_thing_origin")
-    assert store.get(owner, admitted.task.id, family) == admitted.task
-    assert not store.admit(owner, _agent_request(family)).execute
+    assert store.get(owner, admitted.task.id) == admitted.task
+    assert not store.admit(owner, _agent_request()).execute
     command.check(_alembic_config())
+
+
+def test_retiring_raw_mcp_drops_and_restores_subscription_leases() -> None:
+    config = _alembic_config()
+    command.downgrade(config, "0018_group_admins")
+    try:
+        assert "agent_subscriptions" in inspect(get_sqlalchemy_engine()).get_table_names()
+        # The runtime role may use the restored table again.
+        with get_session_factory()() as session:
+            assert session.execute(text("SELECT count(*) FROM agent_subscriptions")).scalar() == 0
+    finally:
+        command.upgrade(config, "head")
+    assert "agent_subscriptions" not in inspect(get_sqlalchemy_engine()).get_table_names()
 
 
 def test_discovery_source_migration_downgrades_and_upgrades(

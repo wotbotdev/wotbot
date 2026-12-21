@@ -173,16 +173,10 @@ async def lifespan(app: FastAPI):
                 async with AsyncExitStack() as stack:
                     if settings.a2a_enabled or settings.mcp_enabled:
                         from wotbot.a2a.runtime import A2ARuntime
-                        from wotbot.agent_api.raw import build_raw_graph
                         from wotbot.agent_api.runtime import AgentRuntime
-                        from wotbot.agent_api.subscriptions import RawSubscriptions
 
-                        subscriptions = RawSubscriptions(settings)
-                        raw_graph = build_raw_graph(checkpointer, subscriptions=subscriptions)
                         runtime = AgentRuntime(
                             graph=graph,
-                            raw_graph=raw_graph,
-                            subscriptions=subscriptions,
                             registry=run_registry,
                             settings=settings,
                         )
@@ -277,13 +271,11 @@ if surface_settings.a2a_enabled or surface_settings.mcp_enabled:
     if surface_settings.mcp_enabled:
         from wotbot.mcp.server import MCPToolRuntime
 
-        for profile in ("assistant", "intents", "raw"):
-            mcp_runtimes.append(
-                MCPToolRuntime(
-                    profile=profile,
-                    settings=surface_settings,
-                    get_runtime=lambda: getattr(app.state, "agent_runtime", None),
-                )
+        mcp_runtimes.append(
+            MCPToolRuntime(
+                settings=surface_settings,
+                get_runtime=lambda: getattr(app.state, "agent_runtime", None),
             )
+        )
     for mcp_runtime in mcp_runtimes:
         mcp_runtime.install(app)

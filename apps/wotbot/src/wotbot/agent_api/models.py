@@ -18,11 +18,13 @@ RESERVED_STATES_SQL = (
 
 
 class AgentTaskRecord(Base):
-    """One assistant or raw task. Physical table names preserve existing deployments.
+    """One assistant task, from A2A or MCP. Physical table names preserve existing deployments.
 
     ``context_id`` is the conversation's thread ID: A2A contexts are ordinary
-    hidden threads (``kind='a2a'`` or ``kind='mcp_raw'``), the way jobs attach to threads through
-    ``Thread.job_id``. There is no separate context table.
+    hidden threads (``kind='a2a'``), the way jobs attach to threads through
+    ``Thread.job_id``. There is no separate context table. ``family`` and
+    ``operation`` remain from the retired raw MCP profile: every new task is
+    ``assistant`` with an empty operation.
     """
 
     __tablename__ = "a2a_tasks"
@@ -61,8 +63,8 @@ class AgentTaskRecord(Base):
 class AgentMessageRecord(Base):
     """Retry identity within one family, including messages that resume tasks.
 
-    Assistant conversations and raw tool contexts are separate surfaces, so the
-    same ``messageId`` may be in flight on each without colliding.
+    Only the ``assistant`` family remains; the column keeps retry identities of
+    existing tasks stable.
     """
 
     __tablename__ = "a2a_messages"
@@ -108,16 +110,3 @@ class AgentArtifactRecord(Base):
     artifact_metadata: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
-
-
-class AgentSubscriptionRecord(Base):
-    __tablename__ = "agent_subscriptions"
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    owner: Mapped[str] = mapped_column(Text, nullable=False, index=True)
-    context_id: Mapped[str] = mapped_column(
-        String, ForeignKey("threads.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    runtime_id: Mapped[str] = mapped_column(Text, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, index=True
-    )

@@ -62,9 +62,10 @@ authentication, and how to retrieve results.
 
 Both interfaces run in this API service. Shared execution and persistence live
 in [`agent_api`](./src/wotbot/agent_api); [`a2a`](./src/wotbot/a2a) and
-[`mcp`](./src/wotbot/mcp) adapt their respective protocols. Assistant calls use
-the existing LangGraph assistant; raw MCP calls execute tools directly. Generated
-panels use the existing panel service and are returned as links to the UI.
+[`mcp`](./src/wotbot/mcp) adapt their respective protocols. Both hand requests
+to the LangGraph assistant, whose router picks the branch and tools; external
+agents never call WoTBot's tools directly. Generated panels use the existing
+panel service and are returned as links to the UI.
 
 ## Data attachments for generated panels
 
@@ -444,7 +445,7 @@ The agent acts with the rights of whoever it works for: the signed-in user in a 
 | Add, change or delete Things of one's groups | `group-things:manage` |
 | Search external sources and onboard from them | `sources:manage` (onboarding also `things:write`) |
 
-The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whichever way it arrives (chat, a job, raw MCP). Raw MCP lists only the tools the key may call. A run that has nobody to act for may use no tools at all.
+The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whichever way it arrives (chat, a job, A2A or MCP). A run that has nobody to act for may use no tools at all.
 
 `things:operate` is what writing properties and invoking actions takes, over HTTP (`/api/wot/runtime`) as well as through the agent; members and admins have it. A key with only `things:read` can read and observe but not act. Keys that had `things:write` received `things:operate` when it was introduced.
 

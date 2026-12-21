@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -20,10 +19,9 @@ from wotbot.agent_api.interrupts import validate_reply
 from wotbot.agent_api.models import (
     AgentArtifactRecord,
     AgentMessageRecord,
-    AgentSubscriptionRecord,
     AgentTaskRecord,
 )
-from wotbot.agent_api.types import Message, Operation, Part, Task, TaskQuery, TaskState
+from wotbot.agent_api.types import Message, Part, Task, TaskQuery, TaskState
 from wotbot.core.cursors import decode_cursor, encode_cursor
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
@@ -33,6 +31,9 @@ ACTIVE = {"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}
 PAUSED = {"TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED"}
 RESERVED = ACTIVE | PAUSED
 AGENT_THREAD_TITLE = "Agent conversation"
+# The only task family. Rows of the retired raw MCP profile carry "raw" and
+# stay unreachable until retention removes them.
+FAMILY = "assistant"
 
 
 def task_json(task: Task) -> dict:
@@ -46,8 +47,7 @@ def task_from_json(payload: dict) -> Task:
 def task_identity(owner: str, message_id: str, family: str = "assistant") -> str:
     """Keep assistant IDs stable and isolate other families by UUID namespace.
 
-    Message records resolve retained retries before this is called, including
-    raw tasks issued under an earlier ID scheme.
+    Message records resolve retained retries before this is called.
     """
     namespace = NAMESPACE_URL
     if family != "assistant":
@@ -57,8 +57,6 @@ def task_identity(owner: str, message_id: str, family: str = "assistant") -> str
 
 def request_fingerprint(request: dict, *, legacy: bool = False) -> str:
     content = {"message": request["message"], "metadata": request.get("metadata", {})}
-    if request.get("operation"):
-        content["operation"] = request["operation"]
     if legacy:
         # Original 0008 records also hashed this configuration field. Do not
         # invalidate their retry identities during the storage migration.
@@ -81,7 +79,6 @@ class Admission:
     thread_id: str
     execute: bool
     resume: dict[str, Any] | None = None
-    operation: Operation = dataclass_field(default_factory=Operation)
 
 
 class TaskStore:
@@ -117,8 +114,7 @@ class TaskStore:
                 connection.close()
 
     def admit(self, owner: str, request: dict) -> Admission:
-        operation = Operation.model_validate(request.get("operation") or {})
-        family = operation.family
+        family = FAMILY
         message = request["message"]
         message_id = message["messageId"]
         fingerprint = request_fingerprint(request)
@@ -146,12 +142,7 @@ class TaskStore:
                             "messageId was already used with different content"
                         )
                     self._check_family(row, family)
-                    return Admission(
-                        task_from_json(row.payload),
-                        row.context_id,
-                        False,
-                        operation=Operation.model_validate(row.operation or {}),
-                    )
+                    return Admission(task_from_json(row.payload), row.context_id, False)
                 session.delete(row)  # Cascades its expired retry identities.
                 session.flush()
                 # The cascade deleted this record in the database, but the loaded
@@ -161,7 +152,6 @@ class TaskStore:
             if message.get("taskId"):
                 row = self._owned(session, owner, message["taskId"])
                 self._check_family(row, family)
-                operation = Operation.model_validate(row.operation or {})
                 task = task_from_json(row.payload)
                 if message.get("contextId") and message["contextId"] != task.context_id:
                     raise InvalidParamsError("taskId and contextId do not match")
@@ -192,7 +182,6 @@ class TaskStore:
                     context_id=thread_id,
                     owner=owner,
                     family=family,
-                    operation=operation.json(),
                     origin=request.get("origin", "a2a"),
                 )
                 session.add(row)
@@ -223,13 +212,13 @@ class TaskStore:
                     task_id=row.id,
                 )
             )
-            return Admission(task, row.context_id, True, resume, operation)
+            return Admission(task, row.context_id, True, resume)
 
     def _context(
-        self, session, owner: str, context_id: str | None, now: datetime, family: str = "assistant"
+        self, session, owner: str, context_id: str | None, now: datetime, family: str = FAMILY
     ) -> tuple[str, str]:
         """Resolve or open the hidden thread that backs this A2A context."""
-        kind = ThreadKind.MCP_RAW.value if family == "raw" else ThreadKind.A2A.value
+        kind = ThreadKind.A2A.value
         from wotbot.api_keys.models import ApiKey
         from wotbot.tenants.models import Tenant
 
@@ -271,12 +260,6 @@ class TaskStore:
     def _check_family(row, family):
         if row.family != family:
             raise TaskNotFoundError()
-
-    def operation(self, owner, task_id, *, family=None):
-        with self.session_factory() as session:
-            return Operation.model_validate(
-                self._owned(session, owner, task_id, family).operation or {}
-            )
 
     def _owned(self, session, owner: str, task_id: str, family=None) -> AgentTaskRecord:
         row = session.scalar(
@@ -439,12 +422,13 @@ class TaskStore:
                     AgentArtifactRecord.task_id.not_in(select(AgentTaskRecord.id)),
                 )
             )
+            # MCP_RAW threads come from the retired raw profile; nothing opens
+            # them any more, and they leave here with their checkpoints.
             return list(
                 session.scalars(
                     select(Thread.id).where(
                         Thread.kind.in_([ThreadKind.A2A.value, ThreadKind.MCP_RAW.value]),
                         Thread.id.not_in(select(AgentTaskRecord.context_id)),
-                        Thread.id.not_in(select(AgentSubscriptionRecord.context_id)),
                     )
                 )
             )
@@ -459,7 +443,6 @@ class TaskStore:
                     Thread.kind.in_([ThreadKind.A2A.value, ThreadKind.MCP_RAW.value]),
                     Thread.id.in_(thread_ids),
                     Thread.id.not_in(select(AgentTaskRecord.context_id)),
-                    Thread.id.not_in(select(AgentSubscriptionRecord.context_id)),
                 )
             )
             return int(result.rowcount or 0)

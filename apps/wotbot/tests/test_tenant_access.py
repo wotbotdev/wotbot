@@ -363,10 +363,7 @@ class TenantAccessTestCase(unittest.TestCase):
         owner = get_api_key_user_from_token(key, session_factory=self.sessions).api_key_id
         store = TaskStore(session_factory=self.sessions)
         with self.sessions() as session:
-            ids = [
-                store._context(session, owner, None, utc_now(), family)[0]
-                for family in ("assistant", "raw")
-            ]
+            ids = [store._context(session, owner, None, utc_now())[0] for _ in range(2)]
             for tid in ids:
                 self.assertEqual(session.get(Thread, tid).tenant_id, "alpha")
             session.get(ApiKey, owner).is_active = False

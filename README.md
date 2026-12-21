@@ -148,6 +148,15 @@ The root Compose files are compatibility wrappers around the canonical stack in 
    7880–7882. It also removes any other containers in the project whose services
    are missing from the selected Compose files.
 
+### Upgrading from a stack with `/mcp/intents` or `/mcp/raw`
+
+Both MCP endpoints are gone; point clients at `/mcp/assistant` and its
+`ask_wotbot` tool. The database migration drops the raw profile's Thing
+subscription leases. Subscriptions still open in the WoT runtime end when it
+restarts, which the usual `up -d` after a rebuild does. Tasks created through the
+removed endpoints can no longer be retrieved and are deleted when task retention
+expires.
+
 ### Deployment build
 
 If you previously ran LiveKit, apply the [LiveKit upgrade steps](#upgrading-from-a-stack-with-livekit) to the command below.
@@ -205,19 +214,19 @@ and [sharing Things](apps/wotbot/README.md#sharing-things)).
 | Connection | URL on the backend | Use it for |
 | --- | --- | --- |
 | A2A 1.0 HTTP+JSON | `/.well-known/agent-card.json` | Discover WoTBot and connect with an A2A client |
-| MCP Streamable HTTP | `/mcp/assistant` | Ask WoTBot to handle a request; start here for most clients |
-| MCP Streamable HTTP | `/mcp/intents` | Choose a specific assistant intent |
-| MCP Streamable HTTP | `/mcp/raw` | Let your own agent choose and call tools directly |
+| MCP Streamable HTTP | `/mcp/assistant` | Ask WoTBot to handle a request with `ask_wotbot` |
 
 A2A requests use the `A2A-Version: 1.0` header. MCP clients discover tools and
-their arguments through `tools/list`; all three profiles include task and
-artifact tools.
+their arguments through `tools/list`: `ask_wotbot` hands a request to the
+assistant, which picks the capabilities it needs; the task and artifact tools
+follow the work it started. WoTBot's own tools are not offered to MCP clients
+one by one.
 
 Keep the same `messageId` (A2A) or `requestId` (MCP) when retrying identical work
 so actions are not repeated. Reuse the returned `contextId` to continue a
-conversation. Each API key owns its tasks and conversations; raw contexts are
-separate from assistant conversations, and external conversations stay out of
-the chat UI. A disconnect leaves work running; use task cancellation to stop it.
+conversation, also one started over A2A. Each API key owns its tasks and
+conversations, and external conversations stay out of the chat UI. A disconnect
+leaves work running; use task cancellation to stop it.
 
 Files include temporary download links; retrieve the task or artifact again to
 refresh an expired link. Generated panels are saved in Panels and returned with

@@ -1,4 +1,4 @@
-"""Ordinary MCP tools for assistant, intent, and direct tool execution."""
+"""MCP tools for delegating requests to the WoTBot assistant and following their tasks."""
 
 import asyncio
 import base64
@@ -20,18 +20,16 @@ from mcp.types import (
     Tool,
 )
 
-from wotbot.agent.intents import INTENTS
 from wotbot.agent.tool_access import TOOL_SCOPES, tool_allowed
-from wotbot.agent_api.catalog import argument_schema, public_tools, validate_arguments
 from wotbot.agent_api.downloads import ArtifactDownloadLinks
 from wotbot.agent_api.errors import AgentError
-from wotbot.agent_api.types import Operation, TaskQuery
+from wotbot.agent_api.types import TaskQuery
 from wotbot.auth.actor import actor_for
 from wotbot.tenants.policy import current_policy, activate
 from wotbot.tenants.binding import bind_principal_tenant
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.cursors import decode_cursor, encode_cursor
-from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS, raw_tool_description
+from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS
 from wotbot.mcp.runtime import MCPServerRuntime, request_user, tool_error
 
 PAGE_SIZE = 50
@@ -71,7 +69,7 @@ COMMON = {
         **CONTEXT_ID,
         "description": (
             "Omit to start a new conversation, or reuse a returned contextId for follow-up "
-            "work in the same conversation. Raw contexts are separate from assistant/intents. "
+            "work in the same conversation. "
             "A running or paused task must finish or be cancelled before new work in its context."
         ),
     },
@@ -88,84 +86,47 @@ def schema(properties, required=()):
     }
 
 
-def invocation_schema(arguments=None):
+def invocation_schema():
     fields = dict(COMMON)
-    if arguments is None:
-        fields.update(
-            message={
-                "type": "string",
-                "minLength": 1,
-                "description": "Natural-language request for WoTBot. Provide message, data, or both.",
-            },
-            data={
-                "description": "JSON input or context for the request, supplied to the assistant."
-            },
-        )
-        result = schema(fields, ["requestId"])
-        result["anyOf"] = [{"required": ["message"]}, {"required": ["data"]}]
-    else:
-        arguments = dict(arguments)
-        definitions = arguments.pop("$defs", {})
-        # The original schema repeats the internal tool description, which can
-        # advertise fields hidden from MCP. Capability guidance lives on Tool.
-        arguments["description"] = "Inputs for this tool. Use {} when no inputs are required."
-        fields["arguments"] = arguments
-        result = schema(fields, ["requestId", "arguments"])
-        if definitions:
-            result["$defs"] = definitions
+    fields.update(
+        message={
+            "type": "string",
+            "minLength": 1,
+            "description": "Natural-language request for WoTBot. Provide message, data, or both.",
+        },
+        data={"description": "JSON input or context for the request, supplied to the assistant."},
+    )
+    result = schema(fields, ["requestId"])
+    result["anyOf"] = [{"required": ["message"]}, {"required": ["data"]}]
     return result
 
 
-def profile_tools(profile):
-    if profile == "assistant":
-        tools = [
-            Tool(
-                name="ask_wotbot",
-                description=(
-                    "Delegate a request involving connected devices, APIs or datasets to WoTBot. "
-                    "It selects the capabilities needed to discover, operate, analyze or automate "
-                    "Things, and can create virtual Things and interactive panels. "
-                    + ASSISTANT_RESULT
-                ),
-                input_schema=invocation_schema(),
-            )
-        ]
-    elif profile == "intents":
-        tools = [
-            Tool(
-                name="intent." + intent.id,
-                description=intent.description
-                + " Starts with this capability; WoTBot may use others needed to finish the request. "
-                + ASSISTANT_RESULT,
-                input_schema=invocation_schema(),
-            )
-            for intent in INTENTS.values()
-        ]
-    elif profile == "raw":
-        tools = [
-            Tool(
-                name=name,
-                description=raw_tool_description(name, tool),
-                input_schema=invocation_schema(argument_schema(name)),
-            )
-            for name, tool in public_tools().items()
-        ]
-    else:
-        raise ValueError("Unknown MCP profile")
+def assistant_tools():
+    tools = [
+        Tool(
+            name="ask_wotbot",
+            description=(
+                "Delegate a request involving connected devices, APIs or datasets to WoTBot. "
+                "It selects the capabilities needed to discover, operate, analyze or automate "
+                "Things, and can create virtual Things and interactive panels. " + ASSISTANT_RESULT
+            ),
+            input_schema=invocation_schema(),
+        )
+    ]
     utilities = [
         (
             "task.get",
             (
                 "Retrieve a task snapshot, optionally waiting for completion or a pause. "
-                "Inspect status, messages, result, artifacts and pending. This does not start new work."
+                "Inspect status, messages, artifacts and pending. This does not start new work."
             ),
             schema({"taskId": TASK_ID, "waitSeconds": {**WAIT, "default": 0}}, ["taskId"]),
         ),
         (
             "task.list",
             (
-                "List this API key's tasks, optionally by context. Assistant/intents include A2A "
-                "tasks; raw lists only raw tasks. Returns tasks, total and nextCursor."
+                "List this API key's tasks, optionally by context, including A2A tasks. "
+                "Returns tasks, total and nextCursor."
             ),
             schema({"contextId": CONTEXT_ID, "cursor": CURSOR}),
         ),
@@ -207,8 +168,7 @@ def profile_tools(profile):
             "task.cancel",
             (
                 "Cancel a running or paused task and return its updated snapshot after cleanup. "
-                "Completed actions are not undone. To stop an established raw subscription, "
-                "use wot_remove_subscription on the raw profile."
+                "Completed actions are not undone."
             ),
             schema({"taskId": TASK_ID}, ["taskId"]),
         ),
@@ -224,52 +184,12 @@ def profile_tools(profile):
         (
             "artifact.list",
             (
-                "List this API key's artifact descriptors across profiles, optionally filtered by "
+                "List this API key's artifact descriptors, optionally filtered by "
                 "task or context. Returns artifacts and nextCursor; expired entries are marked."
             ),
             schema({"taskId": TASK_ID, "contextId": CONTEXT_ID, "cursor": CURSOR}),
         ),
     ]
-    if profile == "raw":
-        utilities.append(
-            (
-                "subscription.poll",
-                (
-                    "Read at most one event from an owned raw subscription and renew its one-hour "
-                    "idle lease. Use the creation result's cursor for the first poll, then nextCursor "
-                    "from each poll. Returns event (null on timeout) and nextCursor. A lost or expired "
-                    "subscription must be created again."
-                ),
-                schema(
-                    {
-                        "contextId": {
-                            **ID,
-                            "description": "The contextId returned by the task that created the subscription.",
-                        },
-                        "subscriptionId": {
-                            **ID,
-                            "description": "The subscriptionId returned in that task's result.subscription.",
-                        },
-                        "cursor": {
-                            "type": "string",
-                            "description": (
-                                "Use result.cursor from subscription creation for the first poll, "
-                                "then the preceding poll's nextCursor, including after a timeout. "
-                                "Omitting it starts at the current stream tail and skips earlier events."
-                            ),
-                        },
-                        "timeoutMs": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 30000,
-                            "default": 25000,
-                            "description": "Maximum milliseconds to wait for the next event.",
-                        },
-                    },
-                    ["contextId", "subscriptionId"],
-                ),
-            )
-        )
     tools += [
         Tool(name=name, description=description, input_schema=definition)
         for name, description, definition in utilities
@@ -278,13 +198,17 @@ def profile_tools(profile):
 
 
 class MCPToolRuntime(MCPServerRuntime):
-    def __init__(self, *, profile, get_runtime, **kwargs):
-        self.profile = profile
+    # The one remaining profile. It names the endpoint and is bound into cursors,
+    # so cursors issued before the other profiles were retired stay valid.
+    profile = "assistant"
+    family = "assistant"
+
+    def __init__(self, *, get_runtime, **kwargs):
         self.get_runtime = get_runtime
-        self.tools = profile_tools(profile)
+        self.tools = assistant_tools()
         super().__init__(
-            path="/mcp/" + profile,
-            title="WoTBot " + profile.capitalize(),
+            path="/mcp/" + self.profile,
+            title="WoTBot Assistant",
             instructions=SERVER_INSTRUCTIONS,
             **kwargs,
         )
@@ -296,10 +220,6 @@ class MCPToolRuntime(MCPServerRuntime):
         if runtime is None:
             raise ValueError("Assistant is not ready")
         return runtime
-
-    @property
-    def family(self):
-        return "raw" if self.profile == "raw" else "assistant"
 
     def _cursor(self, token, owner, purpose):
         if not token:
@@ -322,9 +242,8 @@ class MCPToolRuntime(MCPServerRuntime):
         return encode_cursor([owner, self.profile, purpose, row.created_at.isoformat(), row.id])
 
     async def _list_tools(self, ctx, params):
-        # The catalog is static per profile but already near one page on `raw`,
-        # so it is paged by offset; the cursor is bound to the owner and profile
-        # it was issued for.
+        # The catalog is static and paged by offset; the cursor is bound to the
+        # owner and profile it was issued for.
         user = request_user()
         bind_principal_tenant(user)
         await activate()
@@ -409,15 +328,6 @@ class MCPToolRuntime(MCPServerRuntime):
                     }
                 )
             runtime = self.runtime
-            if name == "subscription.poll":
-                result = await runtime.subscriptions.poll(
-                    owner,
-                    arguments["contextId"],
-                    arguments["subscriptionId"],
-                    cursor=arguments.get("cursor"),
-                    timeout_ms=arguments.get("timeoutMs", 25000),
-                )
-                return await self._result(result)
             if name == "task.list":
                 tasks, total, cursor = await asyncio.to_thread(
                     runtime.store.list,
@@ -452,9 +362,6 @@ class MCPToolRuntime(MCPServerRuntime):
                         "taskId": arguments["taskId"],
                         "parts": [{"data": reply} for reply in arguments["replies"]],
                     }
-                    operation = await asyncio.to_thread(
-                        runtime.store.operation, owner, arguments["taskId"], family=self.family
-                    )
                 else:
                     message = {
                         "messageId": arguments["requestId"],
@@ -463,27 +370,11 @@ class MCPToolRuntime(MCPServerRuntime):
                     }
                     if arguments.get("contextId"):
                         message["contextId"] = arguments["contextId"]
-                    if self.profile == "raw":
-                        validate_arguments(name, arguments["arguments"])
-                        operation = Operation(
-                            kind="raw", name=name, arguments=arguments["arguments"]
-                        )
-                        message["parts"] = [
-                            {"data": {"tool": name, "arguments": arguments["arguments"]}}
-                        ]
-                    else:
-                        operation = (
-                            Operation(kind="intent", name=name.removeprefix("intent."))
-                            if self.profile == "intents"
-                            else Operation()
-                        )
-                        if "message" in arguments:
-                            message["parts"].append({"text": arguments["message"]})
-                        if "data" in arguments:
-                            message["parts"].append({"data": arguments["data"]})
+                    if "message" in arguments:
+                        message["parts"].append({"text": arguments["message"]})
+                    if "data" in arguments:
+                        message["parts"].append({"data": arguments["data"]})
                 request = {"message": message, "origin": "mcp:" + self.profile}
-                if operation.kind != "assistant":
-                    request["operation"] = operation.json()
                 admission = await asyncio.shield(runtime.admit(owner, request))
                 task = await runtime.wait(
                     owner, admission.task.id, arguments.get("waitSeconds", 25), family=self.family
@@ -529,16 +420,12 @@ class MCPToolRuntime(MCPServerRuntime):
             for part in task.status.message.parts:
                 if isinstance(part.data, dict) and part.data.get("kind") == "wotbot.input_requests":
                     pending = part.data["requests"]
-        result = task.metadata.get("wotbotResult")
-        if isinstance(result, dict) and "artifacts" in result:
-            result = {**result, "artifacts": artifacts}
         return {
             "taskId": task.id,
             "contextId": task.context_id,
             "status": task.status.state.value.removeprefix("TASK_STATE_").lower(),
             "messages": [m.json() for m in task.history],
             "statusMessage": message,
-            "result": result,
             "artifacts": artifacts,
             "pending": pending,
             "error": message
