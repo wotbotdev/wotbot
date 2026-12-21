@@ -55,8 +55,12 @@ def task_identity(owner: str, message_id: str, family: str = "assistant") -> str
     return str(uuid5(namespace, f"wotbot:a2a:{owner}:{message_id}"))
 
 
-def request_fingerprint(request: dict, *, legacy: bool = False) -> str:
+def request_fingerprint(
+    request: dict, *, legacy: bool = False, legacy_operation: dict | None = None
+) -> str:
     content = {"message": request["message"], "metadata": request.get("metadata", {})}
+    if legacy_operation:
+        content["operation"] = legacy_operation
     if legacy:
         # Original 0008 records also hashed this configuration field. Do not
         # invalidate their retry identities during the storage migration.
@@ -134,10 +138,17 @@ class TaskStore:
             if prior is not None:
                 row = session.get(AgentTaskRecord, prior.task_id)
                 if row.expires_at > now or row.state in ACTIVE:
-                    if prior.request_hash not in {
+                    fingerprints = {
                         fingerprint,
                         request_fingerprint(request, legacy=True),
-                    }:
+                    }
+                    # MCP used the task's stored intent operation even for
+                    # task.resume calls through the assistant endpoint.
+                    if message.get("taskId") == row.id and row.operation.get("kind") == "intent":
+                        fingerprints.add(
+                            request_fingerprint(request, legacy_operation=row.operation)
+                        )
+                    if prior.request_hash not in fingerprints:
                         raise InvalidParamsError(
                             "messageId was already used with different content"
                         )

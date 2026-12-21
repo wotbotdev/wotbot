@@ -20,17 +20,18 @@ from mcp.types import (
     Tool,
 )
 
+from wotbot.agent.intents import AGENT_DESCRIPTION
 from wotbot.agent.tool_access import TOOL_SCOPES, tool_allowed
 from wotbot.agent_api.downloads import ArtifactDownloadLinks
 from wotbot.agent_api.errors import AgentError
 from wotbot.agent_api.types import TaskQuery
 from wotbot.auth.actor import actor_for
-from wotbot.tenants.policy import current_policy, activate
-from wotbot.tenants.binding import bind_principal_tenant
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.cursors import decode_cursor, encode_cursor
 from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS
 from wotbot.mcp.runtime import MCPServerRuntime, request_user, tool_error
+from wotbot.tenants.binding import bind_principal_tenant
+from wotbot.tenants.policy import activate, current_policy
 
 PAGE_SIZE = 50
 ID = {"type": "string", "minLength": 1, "maxLength": 200}
@@ -105,11 +106,7 @@ def assistant_tools():
     tools = [
         Tool(
             name="ask_wotbot",
-            description=(
-                "Delegate a request involving connected devices, APIs or datasets to WoTBot. "
-                "It selects the capabilities needed to discover, operate, analyze or automate "
-                "Things, and can create virtual Things and interactive panels. " + ASSISTANT_RESULT
-            ),
+            description=f"{AGENT_DESCRIPTION} {ASSISTANT_RESULT}",
             input_schema=invocation_schema(),
         )
     ]

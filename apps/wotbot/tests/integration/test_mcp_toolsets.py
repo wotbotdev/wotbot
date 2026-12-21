@@ -1,6 +1,7 @@
 """The MCP assistant profile over the real shared database, graph lifecycle and SDK."""
 
 import asyncio
+import hashlib
 import json
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -14,6 +15,7 @@ from langchain_core.messages import AIMessage
 from langgraph.types import interrupt
 from mcp.types import CallToolRequestParams
 
+from wotbot.agent_api.models import AgentMessageRecord, AgentTaskRecord
 from wotbot.auth.models import User
 from wotbot.core.database import get_session_factory
 from wotbot.core.settings import Settings
@@ -228,6 +230,56 @@ async def test_dedup_disconnect_cancel_and_resume(environment, monkeypatch):
         )
         assert resumed.structured_content["status"] == "completed", resumed
         assert effects == [42, 42]
+
+
+async def test_assistant_replays_pre_upgrade_intent_resume(environment, monkeypatch):
+    owner = environment[0]
+    executions = []
+
+    async def node(state):
+        executions.append(True)
+        return {"messages": [AIMessage(content="Done")]}
+
+    async with running(graph_for(node)) as runtime:
+        assistant = install_assistant(runtime, monkeypatch, owner)
+        task = await call(assistant, "ask_wotbot", requestId="original", message="Read")
+        task_id = task.structured_content["taskId"]
+        response = {"requestId": "pending", "response": {"status": "credential_saved"}}
+        operation = {"kind": "intent", "name": "control", "arguments": {}}
+        # Reproduce the old resume identity independently of the current serializer.
+        content = {
+            "message": {
+                "messageId": "resume",
+                "taskId": task_id,
+                "role": "ROLE_USER",
+                "parts": [{"data": response}],
+            },
+            "metadata": {},
+            "operation": operation,
+        }
+        with get_session_factory()() as session:
+            row = session.get(AgentTaskRecord, task_id)
+            row.origin = "mcp:intents"
+            row.operation = operation
+            session.add(
+                AgentMessageRecord(
+                    owner=owner,
+                    message_id="resume",
+                    task_id=task_id,
+                    request_hash=hashlib.sha256(
+                        json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
+                    ).hexdigest(),
+                )
+            )
+            session.commit()
+
+        args = {"taskId": task_id, "requestId": "resume", "replies": [response]}
+        retry = await call(assistant, "task.resume", **args)
+        assert not retry.is_error, retry
+        assert retry.structured_content["taskId"] == task_id
+        response["response"]["status"] = "cancelled"
+        assert (await call(assistant, "task.resume", **args)).is_error
+        assert executions == [True]
 
 
 @pytest.fixture(autouse=True)

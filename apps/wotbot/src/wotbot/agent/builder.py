@@ -70,10 +70,6 @@ def _add_action_branch(
             response_instructions=response_instructions,
         ),
     )
-    graph.add_node(
-        tools_node,
-        ToolNode(tools, handle_tool_errors=_tool_error_message),
-    )
     graph.add_conditional_edges(
         llm_node,
         tools_condition,
@@ -85,11 +81,17 @@ def _add_action_branch(
     after_tool_targets = {llm_node: llm_node, END: END}
     if handoff_node is not None:
         after_tool_targets[handoff_node] = handoff_node
-    graph.add_conditional_edges(
-        tools_node,
-        _after_tool_node(llm_node, handoff_node=handoff_node),
-        after_tool_targets,
-    )
+    # LangGraph identifies a pending interrupt by its original node. Only
+    # persisted checkpoints can enter these aliases, never a new tool call.
+    aliases = ("control_tools", "discovery_tools") if tools_node == "things_tools" else ()
+    tool_runner = ToolNode(tools, handle_tool_errors=_tool_error_message)
+    for name in (tools_node, *aliases):
+        graph.add_node(name, tool_runner)
+        graph.add_conditional_edges(
+            name,
+            _after_tool_node(llm_node, handoff_node=handoff_node),
+            after_tool_targets,
+        )
 
 
 def build_graph(

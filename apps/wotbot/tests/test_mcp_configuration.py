@@ -8,6 +8,19 @@ import sys
 import pytest
 
 
+def test_agent_discovery_describes_external_scheduling():
+    from wotbot.a2a.server import build_agent_card
+    from wotbot.core.settings import Settings
+    from wotbot.mcp.server import assistant_tools
+
+    card = build_agent_card(Settings())
+    for description in (card.description, assistant_tools()["ask_wotbot"].description):
+        assert "external scheduler" in description
+        assert "virtual Things" in description
+        assert "create automations" not in description
+        assert "automate Things" not in description
+
+
 @pytest.mark.parametrize("a2a,mcp", [(False, False), (True, False), (False, True), (True, True)])
 def test_independent_surface_flags(a2a, mcp):
     result = subprocess.run(

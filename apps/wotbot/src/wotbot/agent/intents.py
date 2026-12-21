@@ -1,6 +1,12 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+AGENT_DESCRIPTION = (
+    "WoTBot can discover and onboard devices, APIs and datasets, operate registered Things, "
+    "analyze data, and create virtual Things and interactive panels. For scheduled or "
+    "event-triggered work, use an external scheduler or workflow tool to call WoTBot."
+)
+
 OUTPUT_MODES = [
     "text/plain",
     "application/json",

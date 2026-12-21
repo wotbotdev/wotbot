@@ -11,10 +11,13 @@ import unittest
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
-from langgraph.types import Command
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import ToolNode
+from langgraph.types import Command, interrupt
 
 from wotbot.agent.builder import build_graph
-from wotbot.agent.nodes import IntentClassification, make_dispatch_node
+from wotbot.agent.nodes import IntentClassification, WotbotState, make_dispatch_node
 from wotbot.agent.tools.route_to import make_route_to_tool
 
 pytestmark = pytest.mark.usefixtures("no_tenant_guidance")
@@ -249,6 +252,47 @@ class _NamedThingBoundLLM:
 class _NamedThingLLM(_ScriptedLLM):
     def bind_tools(self, tools, **_kwargs):
         return _NamedThingBoundLLM(self, [t.name for t in tools])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "old_node,tool_name",
+    [("control_tools", "wot_read_property"), ("discovery_tools", "register_external_source")],
+)
+async def test_resume_pre_merge_tool_interrupt(old_node, tool_name):
+    executed = []
+
+    @tool(tool_name)
+    def pending_tool() -> str:
+        """Wait for the user's response before proceeding."""
+        executed.append(interrupt("Continue?"))
+        return "done"
+
+    saver = InMemorySaver()
+    config = {"configurable": {"thread_id": "paused"}}
+    old = StateGraph(WotbotState)
+    old.add_node(old_node, ToolNode([pending_tool]))
+    old.add_edge(START, old_node)
+    old.add_edge(old_node, END)
+    call = AIMessage(content="", tool_calls=[{"name": tool_name, "args": {}, "id": "call"}])
+    paused = await old.compile(checkpointer=saver).ainvoke({"messages": [call]}, config)
+    pending = paused["__interrupt__"][0]
+
+    llm = _NamedThingLLM()
+    graph = build_graph(
+        llm=llm,
+        registry_tools=[pending_tool] if old_node == "control_tools" else [],
+        local_tools=[*_local_tools(), _discover_external, pending_tool],
+        max_tokens=1000,
+        checkpointer=saver,
+    )
+    state = await graph.aget_state(config)
+    assert state.next == (old_node,)
+    assert state.interrupts == (pending,)
+    result = await graph.ainvoke(Command(resume={pending.id: "yes"}), config)
+    assert executed == ["yes"]
+    assert llm.visited == ["things"]
+    assert result["messages"][-2].content == "done"
 
 
 class OnboardingHandoffTestCase(unittest.IsolatedAsyncioTestCase):

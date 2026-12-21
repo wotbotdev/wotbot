@@ -4,10 +4,9 @@ Scheduling moves to external tools that call WoTBot over MCP, A2A or the Thing
 API. With it go:
 
 * the ``jobs``, ``job_runs`` and ``job_run_events`` tables;
-* record Things (``virtual_record_things``, ``virtual_records`` and the virtual
-  Things with ``record`` bindings), which only jobs wrote. Their deletion is
-  announced like any other, so the virtual servient and the search index drop
-  them as well;
+* record Things (``virtual_record_things``, ``virtual_records`` and definitions
+  with only ``record`` bindings) and their concrete catalog entries. Mixed
+  definitions must be migrated explicitly before upgrading;
 * job threads and ``threads.job_id``;
 * the ``automation`` tenant feature and the ``jobs:manage`` key scope, as far as
   they are stored.
@@ -47,6 +46,31 @@ _TABLES = (
 
 
 def upgrade() -> None:
+    # Keep the preflight and deletion consistent even if an old writer is
+    # still adding affordances during the upgrade.
+    op.execute("LOCK TABLE virtual_things, virtual_thing_bindings IN SHARE ROW EXCLUSIVE MODE")
+    op.execute(
+        """
+        DO $$
+        DECLARE mixed json;
+        BEGIN
+            SELECT json_agg(affected) INTO mixed FROM (
+                SELECT tenant_id, thing_id FROM virtual_thing_bindings
+                GROUP BY tenant_id, thing_id
+                HAVING bool_or(kind = 'record') AND bool_or(kind <> 'record')
+                ORDER BY tenant_id, thing_id
+            ) AS affected;
+            IF mixed IS NOT NULL THEN
+                RAISE EXCEPTION USING
+                    MESSAGE = 'Migrate mixed virtual Things before removing jobs: ' || mixed::text,
+                    HINT = 'On the old version, preserve non-record affordances and shared '
+                           'state and remove record bindings before retrying.';
+            END IF;
+        END
+        $$
+        """
+    )
+
     # The same event as VirtualThingStore.delete_thing, so the servient stops
     # exposing them and the indexer drops their chunks.
     op.execute(
@@ -72,8 +96,24 @@ def upgrade() -> None:
         ORDER BY thing.tenant_id, thing.id
         """
     )
-    # Their bindings go with them (ON DELETE CASCADE).
-    op.execute(f"DELETE FROM virtual_things AS thing WHERE {_RECORD_THINGS}")
+    # Remove the matching catalog TDs in this transaction even if the servient
+    # misses the definition event. Emit the usual catalog remove event for each.
+    op.execute(
+        f"""
+        WITH retired AS (
+            DELETE FROM virtual_things AS thing WHERE {_RECORD_THINGS}
+            RETURNING tenant_id, id
+        ), removed AS (
+            DELETE FROM things AS catalog USING retired
+            WHERE catalog.tenant_id = retired.tenant_id AND catalog.id = retired.id
+            RETURNING catalog.tenant_id, catalog.id
+        )
+        INSERT INTO thing_event_outbox (event_type, thing_id, event_hash, payload_json)
+        SELECT 'remove', id, '',
+            jsonb_build_object('eventType', 'remove', 'id', id, 'tenantId', tenant_id)
+        FROM removed
+        """
+    )
 
     for table in reversed(_TABLES):
         op.drop_table(table)

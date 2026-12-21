@@ -148,12 +148,14 @@ The root Compose files are compatibility wrappers around the canonical stack in 
 
 ### Upgrading from a stack with `/mcp/intents` or `/mcp/raw`
 
-Both MCP endpoints are gone; point clients at `/mcp/assistant` and its
-`ask_wotbot` tool. The database migration drops the raw profile's Thing
-subscription leases. Subscriptions still open in the WoT runtime end when it
-restarts, which the usual `up -d` after a rebuild does. Tasks created through the
-removed endpoints can no longer be retrieved and are deleted when task retention
-expires.
+Point clients at `/mcp/assistant` and its `ask_wotbot` tool. The same API key
+can still retrieve and resume retained intent tasks through this endpoint.
+Raw tasks are inaccessible and expire under the task retention policy.
+
+The migration drops raw MCP subscription leases. After upgrading, run
+`docker compose restart wot-runtime` with your usual Compose files and project
+name to close any subscriptions still held in memory. A rebuild followed by
+`up -d` can leave an unchanged runtime running.
 
 ### Upgrading from a stack with jobs
 
@@ -166,16 +168,23 @@ value on every read or emit an event when a condition is met.
    runs and events, their hidden threads, and the record Things of
    structured-record jobs. Its downgrade restores only empty tables. To keep job
    definitions as a reference, export them with `GET /api/jobs` on the old
-   version first.
+   version first. If a virtual Thing mixes record bindings with other bindings,
+   the migration stops and lists the tenant and Thing IDs. On the old version,
+   use `PUT /api/virtual-things/definitions/{thing_id}` to remove the record
+   affordances and their bindings, keeping the other handlers, events and
+   shared state. Retry the upgrade after updating all listed definitions.
 2. Remove `job-worker` and `job-scheduler` from local Compose overrides,
    including their `*inference` lines in `deploy/compose.inference.yaml` if
    present. On the first upgrade add `--remove-orphans` to your usual `up -d`
    command, as for [LiveKit](#upgrading-from-a-stack-with-livekit), to remove
    their containers.
-3. The migration also removes the `automation` tenant feature and the
+3. After the old job containers are gone, run `docker compose restart wot-runtime`
+   to close event-job subscriptions held in memory. One restart after both
+   upgrades also closes any old raw MCP subscriptions.
+4. The migration also removes the `automation` tenant feature and the
    `jobs:manage` key scope. Keys keep their other scopes. `JOB_*` and `JOBS_*`
    settings in `.env` are ignored and can be deleted.
-4. Optionally clean up what the database cannot reach. In Valkey the jobs used
+5. Optionally clean up what the database cannot reach. In Valkey the jobs used
    the streams `wotbot_jobs` and `jobs_run_events`, keys starting with
    `wotbot_jobs_schedule` and the consumer group `job_runner` on
    `wot_runtime_events`:
@@ -192,7 +201,10 @@ value on every read or emit an event when a condition is met.
 
 ### Deployment build
 
-If you previously ran LiveKit or jobs, apply the [LiveKit](#upgrading-from-a-stack-with-livekit) and [jobs](#upgrading-from-a-stack-with-jobs) upgrade steps to the command below.
+If you previously ran LiveKit, the retired MCP profiles or jobs, follow the
+[LiveKit](#upgrading-from-a-stack-with-livekit),
+[MCP](#upgrading-from-a-stack-with-mcpintents-or-mcpraw) and
+[jobs](#upgrading-from-a-stack-with-jobs) upgrade steps that apply to your stack.
 
 Check out the version you want to run and configure `.env` as above. On the
 Docker host, run the following from the repository root.

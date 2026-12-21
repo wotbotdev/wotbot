@@ -9,7 +9,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from wotbot.agent_api.models import AgentArtifactRecord
 from wotbot.agent_api.store import TaskStore
@@ -465,6 +465,7 @@ def test_offline_tenant_upgrade_binds_default_and_bootstrap_hash(monkeypatch):
     config.output_buffer = output
     command.upgrade(config, "0011_panel_narrow_screenshot:head", sql=True)
     sql = output.getvalue()
+    assert "Migrate mixed virtual Things before removing jobs" in sql
     assert "UPDATE api_keys SET tenant_id = 'default'" in sql
     assert f"key_hash IS DISTINCT FROM '{hash_api_key(token)}'" in sql
     assert token not in sql
@@ -735,6 +736,7 @@ def test_platform_upgrade_preserves_history_and_pauses_jobs_of_platform_keys(cap
 @pytest.mark.parametrize("client_id, expected", [("legacy-ui", "legacy"), ("", None)])
 def test_upgrade_assigns_default_tenant_provider(monkeypatch, capsys, client_id, expected):
     import json
+
     from wotbot.core.config import get_settings
     from wotbot.tenants.preflight import main as inventory
 
@@ -805,7 +807,7 @@ def _register(connection, tenant: str, thing_id: str) -> None:
 
 def _rows(connection) -> dict[str, list]:
     return {
-        table: sorted((str(row) for row in connection.execute(f"SELECT * FROM {table}").fetchall()))
+        table: sorted(str(row) for row in connection.execute(f"SELECT * FROM {table}").fetchall())
         for table in _TABLES
     }
 
@@ -831,6 +833,52 @@ def two_tenants():
             yield connection
         finally:
             clear()
+
+
+def test_job_removal_requires_explicit_migration_of_mixed_definitions(two_tenants) -> None:
+    config = _alembic_config()
+    command.downgrade(config, "0019_retire_raw_mcp")
+    conn = two_tenants
+    try:
+        _register(conn, "default", "virtual:records:mixed")
+        conn.execute("""UPDATE virtual_things SET shared_state = '{"count": 42}'""")
+        conn.execute("""UPDATE virtual_thing_bindings
+            SET kind = 'computed', handler_code = 'return 42'""")
+        conn.execute("""INSERT INTO virtual_thing_bindings
+            (id, thing_id, affordance_type, affordance_name, kind)
+            VALUES ('records', 'virtual:records:mixed', 'property', 'latest', 'record')""")
+        before = _rows(conn)
+        with pytest.raises(
+            DBAPIError, match="Migrate mixed virtual Things.*default.*virtual:records:mixed"
+        ):
+            command.upgrade(config, "head")
+        assert _rows(conn) == before
+        assert conn.execute("SELECT count(*) FROM thing_event_outbox").fetchone() == (0,)
+    finally:
+        conn.execute("DELETE FROM virtual_thing_bindings WHERE id = 'records'")
+        command.upgrade(config, "head")
+    assert conn.execute("SELECT shared_state FROM virtual_things").fetchone() == ({"count": 42},)
+
+
+def test_job_removal_deletes_only_the_retired_tenants_catalog_entry(two_tenants) -> None:
+    config = _alembic_config()
+    command.downgrade(config, "0019_retire_raw_mcp")
+    conn = two_tenants
+    thing_id = "virtual:records:report"
+    try:
+        _register(conn, "beta", thing_id)
+        retained = _rows(conn)
+        _register(conn, "default", thing_id)
+        conn.execute(
+            "UPDATE virtual_thing_bindings SET kind = 'record' WHERE tenant_id = 'default'"
+        )
+    finally:
+        command.upgrade(config, "head")
+    # No servient or outbox consumer is running during this upgrade.
+    assert _rows(conn) == retained
+    assert conn.execute(
+        "SELECT payload_json FROM thing_event_outbox WHERE event_type = 'remove'"
+    ).fetchall() == [({"eventType": "remove", "tenantId": "default", "id": thing_id},)]
 
 
 def test_things_per_tenant_keeps_existing_data_both_ways(two_tenants) -> None:
