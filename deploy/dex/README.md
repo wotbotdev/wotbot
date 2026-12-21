@@ -6,7 +6,7 @@ Use the [local demo](../../README.md#sign-in) only in a disposable environment. 
 
 ## Configure providers
 
-Build the application images from this branch. Before upgrading an existing deployment, follow [the migration instructions](../../apps/wotbot/README.md#upgrading-tenant-sign-in). Use distinct internal and bootstrap credentials. Set these values in the deployment environment, replacing the example origins, directory and administrator.
+Build the application images from this branch. Coming from WoTBot 0.3 or earlier, see [Upgrading to 0.4.0](../../README.md#upgrading-to-040). Use distinct internal and bootstrap credentials. Set these values in the deployment environment, replacing the example origins, directory and administrator.
 
 ```dotenv
 WOTBOT_AUTH_MODE=oidc

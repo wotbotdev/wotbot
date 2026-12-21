@@ -68,7 +68,7 @@ Connector, where access to a dataset is negotiated against an
 
 ## Getting Started
 
-If your stack includes LiveKit or jobs, follow the [LiveKit](#upgrading-from-a-stack-with-livekit) and [jobs](#upgrading-from-a-stack-with-jobs) upgrade steps before starting Compose.
+Running WoTBot 0.3 or earlier? 0.4.0 needs a fresh install: see [Upgrading to 0.4.0](#upgrading-to-040).
 
 1. Copy [`.env.example`](./.env.example) to `.env`.
 2. Set the five values listed under [Required settings](#required-settings).
@@ -104,8 +104,6 @@ The local example sets `WOTBOT_AUTH_MODE=development`. In this mode everyone who
 
 Use [OpenID Connect](./apps/wotbot/README.md#sign-in) outside local development. This is the default when `WOTBOT_AUTH_MODE` is unset. Each tenant has an assigned provider. Open `/login` to enter a tenant ID, or use `/t/{tenant_id}/login` directly. At `/platform/login`, platform administrators manage tenant settings and tenant administrators. They have no workspace membership. Tenant users open their own workspace automatically. A tenant administrator manages members and integration keys under **Settings**.
 
-**Upgrading an existing deployment?** Run the [platform migration inventory](./apps/wotbot/README.md#upgrading-platform-accounts-and-keys) before starting the new backend. The bootstrap key and keys with `platform:manage` become platform-only. Replace any of those used for MCP or A2A with tenant keys.
-
 For local development, the `login` profile starts [Dex](https://dexidp.io) with
 test users `admin@example.org`, `ada@example.org` and `mia@example.org`, all
 with the password `password` ([`deploy/dex/config.yaml`](./deploy/dex/config.yaml)).
@@ -135,89 +133,56 @@ For customer SSO or an optional Dex installation with dedicated PostgreSQL stora
 
 The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).
 
-### Upgrading from a stack with LiveKit
+### Upgrading to 0.4.0
 
-1. Remove `livekit` and `livekit-agent` from local Compose overrides, including
-   the `livekit-agent: *inference` line in [`deploy/compose.inference.yaml`](./apps/wotbot/README.md#configuring-inference-profiles) if present.
-2. Keep the same Compose project name and include all your usual Compose files.
-   On the first upgrade, add `--remove-orphans` to your usual `up -d` command
-   (for example, `docker compose up -d --build --remove-orphans` for development).
-   This removes the old `livekit` and `livekit-agent` containers, freeing ports
-   7880–7882. It also removes any other containers in the project whose services
-   are missing from the selected Compose files.
+WoTBot 0.4.0 is headless: it plugs into the chat clients and workflow tools you
+already use. It cannot upgrade a database of 0.3 or earlier and refuses to start
+on one, saying so. Install it fresh:
 
-### Upgrading from a stack with `/mcp/intents` or `/mcp/raw`
+1. On the old version, save what you want to keep. Each call is per tenant and
+   needs an API key with the matching read scope:
+   - Things: `GET /api/things?origin_kind=manual&per_page=200`, page by page.
+     Discovered Things come back when their sources are registered again.
+   - Virtual Things: `GET /api/virtual-things/definitions`.
+   - Sources: `GET /api/discovery/sources`. Credentials are not returned; have
+     them at hand.
+   - Jobs, if you used them: `GET /api/jobs`, as a reference for the n8n or
+     scheduler workflows that replace them.
 
-Point clients at `/mcp/assistant` and its `ask_wotbot` tool. The same API key
-can still retrieve and resume retained intent tasks through this endpoint.
-Raw tasks are inaccessible and expire under the task retention policy.
+   Tenants, users, groups, API keys, panels and conversations are not carried
+   over.
+2. Stop the stack and delete its volumes, for example
+   `docker compose down --volumes --remove-orphans` with your usual Compose
+   files and project name. This removes the database, the RDF store, Valkey and
+   the executor's files, as well as the containers of services 0.4.0 no longer
+   has (`livekit`, `livekit-agent`, `job-worker`, `job-scheduler`).
+3. Remove those services from local Compose overrides, including their
+   `*inference` lines in `deploy/compose.inference.yaml`. In `.env`, `JOB_*`,
+   `JOBS_*` and `SSE_HEARTBEAT_SECONDS` are ignored and can be deleted.
+4. Start 0.4.0 and set it up as in [Getting Started](#getting-started). Register
+   the Things again with `POST /api/things`, virtual Things with
+   `PUT /api/virtual-things/definitions/{thing_id}` and sources with
+   `POST /api/discovery/sources`.
 
-The migration drops raw MCP subscription leases. After upgrading, run
-`docker compose restart wot-runtime` with your usual Compose files and project
-name to close any subscriptions still held in memory. A rebuild followed by
-`up -d` can leave an unchanged runtime running.
+What changed for clients:
 
-### Upgrading from a stack with jobs
-
-WoTBot no longer schedules work, reacts to events by itself or stores structured
-records. A scheduler or workflow tool such as n8n does this instead, calling
-WoTBot over MCP or A2A, or the Thing API directly. A virtual Thing can compute a
-value on every read or emit an event when a condition is met.
-
-1. Back up the database. Migration `0020_remove_jobs` deletes all jobs, their
-   runs and events, their hidden threads, and the record Things of
-   structured-record jobs. Its downgrade restores only empty tables. To keep job
-   definitions as a reference, export them with `GET /api/jobs` on the old
-   version first. If a virtual Thing mixes record bindings with other bindings,
-   the migration stops and lists the tenant and Thing IDs. On the old version,
-   use `PUT /api/virtual-things/definitions/{thing_id}` to remove the record
-   affordances and their bindings, keeping the other handlers, events and
-   shared state. Retry the upgrade after updating all listed definitions.
-2. Remove `job-worker` and `job-scheduler` from local Compose overrides,
-   including their `*inference` lines in `deploy/compose.inference.yaml` if
-   present. On the first upgrade add `--remove-orphans` to your usual `up -d`
-   command, as for [LiveKit](#upgrading-from-a-stack-with-livekit), to remove
-   their containers.
-3. After the old job containers are gone, run `docker compose restart wot-runtime`
-   to close event-job subscriptions held in memory. One restart after both
-   upgrades also closes any old raw MCP subscriptions.
-4. The migration also removes the `automation` tenant feature and the
-   `jobs:manage` key scope. Keys keep their other scopes. `JOB_*` and `JOBS_*`
-   settings in `.env` are ignored and can be deleted.
-5. Optionally clean up what the database cannot reach. In Valkey the jobs used
-   the streams `wotbot_jobs` and `jobs_run_events`, keys starting with
-   `wotbot_jobs_schedule` and the consumer group `job_runner` on
-   `wot_runtime_events`:
-
-   ```bash
-   docker compose exec valkey valkey-cli DEL wotbot_jobs jobs_run_events
-   docker compose exec valkey valkey-cli XGROUP DESTROY wot_runtime_events job_runner
-   docker compose exec valkey valkey-cli --scan --pattern 'wotbot_jobs_schedule*'
-   ```
-
-   Delete the keys the last command lists. LangGraph checkpoints of threads
-   whose ID starts with `job:` or `job-analysis:` stay in the database. WoTBot
-   no longer serves them.
-
-### Upgrading from a stack with the chat UI
-
-The UI no longer has a chat. Use an MCP or A2A client such as F13, LibreChat or
-Open WebUI with `/mcp/assistant` (see [A2A and MCP](#a2a-and-mcp)). The UI opens
-at Things.
-
-- The backend's `/threads` routes are gone. Saved chats stay in the `threads`
-  table with `kind = 'chat'`, together with their LangGraph checkpoints, but
-  nothing serves them any more. Back up the database if you want to keep them.
-- The UI no longer reads `REASONING_EFFORT_*`; the backend still does. A
-  per-turn level can no longer be chosen, so only `REASONING_EFFORT_DEFAULT`
-  takes effect. `SSE_HEARTBEAT_SECONDS` is ignored and can be deleted.
+- Chat happens in an MCP or A2A client such as F13, LibreChat or Open WebUI,
+  through `/mcp/assistant` and its `ask_wotbot` tool (see
+  [A2A and MCP](#a2a-and-mcp)). The UI keeps Things, panels, sources and
+  administration and opens at Things.
+- `/mcp/intents`, `/mcp/raw` and the backend's `/threads` routes are gone.
+- WoTBot no longer schedules work, reacts to events by itself or stores
+  structured records. A scheduler or workflow tool such as n8n does this
+  instead, calling WoTBot over MCP or A2A, or the [Thing API](#thing-api)
+  directly. A virtual Thing can compute a value on every read or emit an event
+  when a condition is met.
+- The `automation` tenant feature and the `jobs:manage` key scope are gone.
+- A per-turn reasoning level can no longer be chosen; `REASONING_EFFORT_DEFAULT`
+  applies.
 
 ### Deployment build
 
-If you previously ran LiveKit, the retired MCP profiles or jobs, follow the
-[LiveKit](#upgrading-from-a-stack-with-livekit),
-[MCP](#upgrading-from-a-stack-with-mcpintents-or-mcpraw) and
-[jobs](#upgrading-from-a-stack-with-jobs) upgrade steps that apply to your stack.
+Coming from 0.3 or earlier, start with [Upgrading to 0.4.0](#upgrading-to-040).
 
 Check out the version you want to run and configure `.env` as above. On the
 Docker host, run the following from the repository root.
@@ -420,11 +385,11 @@ The stack uses one shared version in [`VERSION`](./VERSION). Update every servic
 manifest from that source of truth with:
 
 ```bash
-scripts/set-version.sh 0.3.0
+scripts/set-version.sh 0.4.0
 scripts/check-version.sh
 ```
 
-Release tags should be `v<version>` (for example `v0.3.0`). CI checks tag
+Release tags should be `v<version>` (for example `v0.4.0`). CI checks tag
 and manifest versions, the virtual-servient contract, both Compose modes
 and the notices inside all five builds. CI has read-only repository access
 and does not publish container images.

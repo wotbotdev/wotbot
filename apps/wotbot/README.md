@@ -49,7 +49,7 @@ Prompts live in [`src/wotbot/agent/prompts`](./src/wotbot/agent/prompts). Tool g
 
 ## Scheduling and automation
 
-WoTBot runs nothing on its own schedule and does not act on events by itself. A scheduler or workflow tool (n8n, cron, a CI job) calls WoTBot over MCP or A2A with an API key, or uses the Thing routes under `/api/wot/runtime` directly. A virtual Thing can compute a value on each read or emit an event when a condition is met. Stacks that ran jobs before follow the [upgrade steps](../../README.md#upgrading-from-a-stack-with-jobs).
+WoTBot runs nothing on its own schedule and does not act on events by itself. A scheduler or workflow tool (n8n, cron, a CI job) calls WoTBot over MCP or A2A with an API key, or uses the Thing routes under `/api/wot/runtime` directly. A virtual Thing can compute a value on each read or emit an event when a condition is met. Stacks that ran jobs before follow the [upgrade steps](../../README.md#upgrading-to-040).
 
 ## A2A and MCP
 
@@ -88,9 +88,7 @@ Omitting `data` during an AI edit preserves the current references automatically
 an explicit mapping replaces them. Snapshots share the existing operator/panel
 access scopes. Temporary snapshots
 expire with their source export and are pruned on subsequent imports; deleting
-a panel removes snapshots no other panel or version uses. Existing panels and
-Thing bridges remain compatible. Startup applies migration `0009_panel_data`;
-downgrading refuses to discard data attached to saved panels.
+a panel removes snapshots no other panel or version uses.
 
 ## Panel browser validation
 
@@ -167,11 +165,10 @@ calls without conversation history return no automatic retry permission.
 Missing or expired export IDs are repairable attachment failures; executor
 connection failures and server outages stop retries as unavailable.
 
-Migration `0010_panel_validation_reports` adds evidence storage;
-`0011_panel_narrow_screenshot` adds the second PNG. Reports expire
+Reports expire
 after 30 days, become inaccessible on expiry and are pruned when any tenant saves
 a later report.
-Deleting their source chat also deletes them. A report is limited to 128 KiB and
+Deleting their source conversation also deletes them. A report is limited to 128 KiB and
 each PNG to 4 MiB. Saving evidence must succeed before delivery. Read endpoints
 `/api/panel-validation/{id}` and `/api/panel-validation/{id}/screenshot` use the
 existing panel read scope and private, uncached responses. The screenshot endpoint
@@ -218,7 +215,7 @@ See [browser tests](tests/browser/README.md) for regression commands.
 
 The application schema is owned by Alembic migrations in [`src/wotbot/migrations`](./src/wotbot/migrations). They ship inside the `wotbot` package so `alembic upgrade head` resolves them in every install mode. App startup calls `alembic upgrade head`, so API, worker, and indexer processes share the same schema path.
 
-Migration versions intentionally skip `0002`; the dropped revision was superseded before release, and the remaining chain starts at `0001` then continues with `0003`.
+The schema of 0.4.0 starts with `0001_initial`: the statements in [`0001_initial.sql`](./src/wotbot/migrations/versions/0001_initial.sql), Postgres's own dump of the schema, plus the database role and the default tenant. Later changes are new revisions on top of it. A database of WoTBot 0.3 or earlier carries revisions this chain does not know; startup refuses it instead of guessing (see [Upgrading to 0.4.0](../../README.md#upgrading-to-040)).
 
 Run migrations manually from `apps/wotbot` when needed (the config lives in the package, so pass it with `-c`):
 
@@ -228,7 +225,7 @@ python -m alembic -c src/wotbot/alembic.ini current
 python -m alembic -c src/wotbot/alembic.ini check
 ```
 
-LangGraph checkpoints use `AGENT_STATE_DATABASE_URL` when set, otherwise `REGISTRY_DATABASE_URL`. Keep `SEARCH_VECTOR_DIMENSIONS` stable for an existing database because the pgvector column is migrated with that dimension.
+LangGraph checkpoints use `AGENT_STATE_DATABASE_URL` when set, otherwise `REGISTRY_DATABASE_URL`. Keep `SEARCH_VECTOR_DIMENSIONS` stable for an existing database: the pgvector column is created with that size.
 
 ## Development
 
@@ -285,62 +282,26 @@ Common groups:
 
 ## Tenants
 
-Several organizations can share one deployment, each in its own tenant. Tenancy is always on: a single-organization deployment simply has one tenant, `default`, which the migrations create and which cannot be deleted.
+Several organizations can share one deployment, each in its own tenant. Tenancy is always on: a single-organization deployment simply has one tenant, `default`, which the first migration creates and which cannot be deleted.
 
-- Each workspace API key belongs to exactly one tenant. Requests made with it, including A2A and MCP agent runs, only see that tenant's Things, discovery sources, search results, chat threads and SPARQL results.
+- Each workspace API key belongs to exactly one tenant. Requests made with it, including A2A and MCP agent runs, only see that tenant's Things, discovery sources, search results, conversations and SPARQL results.
 - Thing IDs are unique within a tenant. Two tenants can register the same device under the same ID, each with its own document and credentials, and neither notices the other.
 - Internal services (WoT runtime, virtual servient) read every tenant's Things. A Thing's own ID does not say whose it is, so WoTBot gives them an internal one with the tenant in it, `urn:wotbot:thing:<tenant>:<Thing ID>` ([`tenants/thing_ids.py`](./src/wotbot/tenants/thing_ids.py)). They cannot use the plain ID. WoTBot converts in both directions: users, agents, panels, handlers and API clients only meet the Thing's own ID, with one exception: it also names the Thing's graph in the knowledge graph, so `GRAPH ?g` returns it.
 - A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
 - A tenant's `branding` holds white-label settings for the UI: `app_name`, `logo_url` (https only) and `primary_color` (`#rrggbb`). They are stored and validated but not rendered yet. Updating `branding` replaces the whole object; `{}` clears it.
 - Per-Thing credentials belong to the tenant of their Thing and can only be stored for a Thing the caller's tenant can see. Keys and users with `keys:manage` (admins) list and revoke every API key of the active tenant, whoever created it. This includes integration keys from before tenants existed, which belong to no account.
 - Panels and virtual Things belong to a tenant too. Panel hosts render a panel by its unguessable ID through the UI server, in any tenant. The virtual servient writes each virtual Thing into the tenant that owns it.
-- Active API keys, Things, virtual Things, discovery sources, users and panels block deletion. Deletion waits for tracked local runs to stop and closes the Python sessions for all remaining threads. If the executor is unavailable, both chat and tenant deletion return HTTP 503 and retain the thread records for a retry. Cleanup removes revoked keys, chats, hidden MCP and A2A threads, checkpoints, run tokens, temporary panel data and remaining search chunks. The default tenant cannot be suspended or deleted.
+- Active API keys, Things, virtual Things, discovery sources, users and panels block deletion. Deletion waits for tracked local runs to stop and closes the Python sessions for all remaining threads. If the executor is unavailable, tenant deletion returns HTTP 503 and retains the thread records for a retry. Cleanup removes revoked keys, MCP and A2A conversations, checkpoints, run tokens, temporary panel data and remaining search chunks. The default tenant cannot be suspended or deleted.
 
-Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users and their groups, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to a role of this database, `wotbot_app_<database name>`, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. The application alone protects API keys, login sessions and run tokens (looked up before the tenant is known), chat threads, the tasks, messages, artifacts and subscriptions of the agent API, the Thing event outbox, and the LangGraph checkpoints with the content of every chat. Code that reads those tables must check the tenant or owner itself.
+Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users and their groups, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to a role of this database, `wotbot_app_<database name>`, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. The application alone protects API keys, login sessions and run tokens (looked up before the tenant is known), conversation threads, the tasks, messages, artifacts and subscriptions of the agent API, the Thing event outbox, and the LangGraph checkpoints with the content of every conversation. Code that reads those tables must check the tenant or owner itself.
 
-Migration `0012_multi_tenancy` adds tenant foreign keys so that concurrent writes cannot leave orphaned data when a tenant is deleted. `0013_things_per_tenant` makes tenant and ID together the key of Things, virtual Things and search entries. Code that looks one up by ID must do so within a tenant, with `tenant_key(thing_id)`; across all tenants that fails instead of finding somebody's. Routes about a Thing take its ID as `ThingInPath` ([`catalog/addressing.py`](./src/wotbot/catalog/addressing.py)), which also accepts the internal ID from the services.
+Tenant foreign keys keep concurrent writes from leaving orphaned data when a tenant is deleted. Tenant and ID together are the key of Things, virtual Things and search entries. Code that looks one up by ID must do so within a tenant, with `tenant_key(thing_id)`; across all tenants that fails instead of finding somebody's. Routes about a Thing take its ID as `ThingInPath` ([`catalog/addressing.py`](./src/wotbot/catalog/addressing.py)), which also accepts the internal ID from the services.
 
-The migrations create the role and grant it to the configured user, which therefore needs `CREATEROLE` (or superuser) the first time. On managed Postgres without that right, have an administrator run `CREATE ROLE "wotbot_app_<database name>" NOLOGIN; GRANT "wotbot_app_<database name>" TO <database user>;` beforehand. For database names longer than 52 characters or with other characters than letters, digits, `-` and `_`, the role name ends in a hash instead; the migration's error message shows it. The role may use WoTBot's own tables and no others in the schema.
+The first migration creates the role and grants it to the configured user, which therefore needs `CREATEROLE` (or superuser) the first time. On managed Postgres without that right, have an administrator run `CREATE ROLE "wotbot_app_<database name>" NOLOGIN; GRANT "wotbot_app_<database name>" TO <database user>;` beforehand. For database names longer than 52 characters or with other characters than letters, digits, `-` and `_`, the role name ends in a hash instead; the migration's error message shows it. The role may use WoTBot's own tables and no others in the schema.
 
-Roles belong to the whole Postgres server, and whoever is a member of this one can read and change every tenant's data in its database. Grant it only to that installation's database user. A downgrade removes the policies and privileges but keeps the role. Before restoring a backup on another server, create the role there.
+Roles belong to the whole Postgres server, and whoever is a member of this one can read and change every tenant's data in its database. Grant it only to that installation's database user. Before restoring a backup on another server, create the role there.
 
 The service refuses to start if its connections would bypass row-level security or cannot switch to the role, or if a policy on a tenant table is missing, was changed or was added.
-
-### Upgrading to Thing IDs per tenant
-
-Migration `0013_things_per_tenant` keeps all data. Stop WoTBot, the WoT runtime and the virtual servient and update them together: the services have to use the internal IDs from then on, and older versions do not know them. On its first start the RDF service builds the knowledge graph anew, with one graph per tenant and Thing. The search index stays.
-
-A downgrade is refused once two tenants share an ID, because the version before allows each only once. The message names the IDs; delete all but one Thing of each first.
-
-### Upgrading to groups
-
-Migration `0015_groups` keeps all data. Stop every WoTBot process and update them together with the UI: before groups, a share that names no person was for everyone, so an older version would show a Thing shared with a group to the whole tenant.
-
-A downgrade is refused for the same reason while groups exist. The message names them; delete them first.
-
-Migration `0016_login_groups` adds groups and accounts that come from the sign-in provider. It changes nothing until a tenant gets a rule for joining or a group is linked. Everyone signs in once more after the update, because the provider settings now include the claim for groups.
-
-Migration `0017_session_checks` adds the checks during a session. Nobody's keys pause because of it: the 30 days count from the last sign-in before the update.
-
-Migration `0018_group_admins` adds [group admins](#group-admins) and the group a Thing belongs to. Existing Things belong to no group, so nothing changes until a group gets admins. The migration deletes stored credentials whose Thing no longer exists, which older versions could leave behind; from then on credentials go with their Thing. Update the WoT runtime and the virtual servient as well: they no longer reach `file:` URLs, which gave whoever may write Things the files of these services.
-
-Migration `0020_remove_jobs` deletes jobs, their runs, events and hidden threads, and the record Things of structured-record jobs. It also removes the `automation` tenant feature and the `jobs:manage` key scope. Its downgrade restores only empty tables. See [upgrading from a stack with jobs](../../README.md#upgrading-from-a-stack-with-jobs).
-
-### Upgrading platform accounts and keys
-
-The last single-tenant revision is `0011_panel_narrow_screenshot`. Migration `0012_multi_tenancy` creates the default tenant, assigns existing workspace data to it and introduces separate platform administration. Fresh databases can go directly to head.
-
-1. Stop all application services and back up the database. Startup automatically upgrades the schema. Use the same `REGISTRY_DATABASE_URL`, migration role, OIDC settings and current `INIT_ADMIN_TOKEN` for the inventory and upgrade. The token identifies the bootstrap key by its hash. If the internal credential has the same value, change `INTERNAL_API_KEY` across services.
-2. From `apps/wotbot` in the new checkout, bring older databases up to the last single-tenant revision, then run the read-only inventory. Review the initial sign-in provider, affected keys, jobs, threads and panels privately. `agent_keys_losing_tools` lists the keys whose agents could use every tool so far, as the README of 0.3.0 suggested, and the scopes they lack for that from now on.
-
-   ```bash
-   python -m alembic -c src/wotbot/alembic.ini upgrade 0011_panel_narrow_screenshot
-   python -m wotbot.tenants.preflight
-   ```
-
-3. Run `python -m alembic -c src/wotbot/alembic.ini upgrade head` and start the updated services together. [Set up tenant sign-in](#upgrading-tenant-sign-in) and invite a tenant administrator. The configured bootstrap key and keys with `platform:manage` retain only platform access. Other keys belong to the default tenant. As a tenant administrator, issue replacement integration keys with [the scopes they need](#what-the-agent-may-do-for-someone) through **Settings → API keys** or `POST /api/keys`; the scopes of an existing key cannot be changed. Update clients including MCP and A2A.
-4. Panels inherit the API key of their source conversation. Jobs are not carried over: `0020_remove_jobs` deletes them on the way to head, so export what you need first (see [upgrading from a stack with jobs](../../README.md#upgrading-from-a-stack-with-jobs)).
-5. For a full rollback, restore the backup. A schema downgrade cannot recover previous key scopes or jobs. It refuses to discard additional tenants, user accounts or platform audit history.
 
 ### Platform controls
 
@@ -382,9 +343,7 @@ The database policy takes effect immediately. If cancelling the running turns fa
 **Upgrading an existing override?** Remove `livekit-agent: *inference` and
 `job-worker: *inference` from `deploy/compose.inference.yaml` before running
 Compose. The base file no longer defines these services, so the old entries fail
-validation. Follow the [LiveKit](../../README.md#upgrading-from-a-stack-with-livekit)
-and [jobs](../../README.md#upgrading-from-a-stack-with-jobs) upgrade steps to
-remove the old containers.
+validation. See [upgrading to 0.4.0](../../README.md#upgrading-to-040).
 
 Copy [the YAML example](../../deploy/inference-profiles.example.yaml) and supply OpenAI-compatible endpoints and model IDs. Use separate environment variable names for chat and embedding credentials. Keep secret values outside the YAML, the tenant database and the shared Compose environment file.
 
@@ -458,7 +417,7 @@ A new Thing is shared with nobody. Admins share it from the Thing's page in the 
 
 Thing listings and details say what the caller may do: `access` is `manage`, `use` or `view`. Managers also get `sharing`, with the level shared with everyone in the tenant (or `null`) and how many groups and people have a share of their own; members do not learn who else has access. Virtual Thing definitions (handler code, config, capability grants) are for those who may change Things; reading a virtual Thing's property needs the Thing to be visible.
 
-Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wotbot/catalog/sharing.py), migrations `0012_multi_tenancy` to `0018_group_admins`): each transaction carries whether the caller manages Things and who they are, and policies on `things`, the search index and Thing credentials admit only what the caller may see. Raw SQL, search, SPARQL, agent tools and code all see the same Things. Only Thing managers can write Things, shares, groups or credentials, and only they see credentials; group admins only those of their groups' Things. Writing a property or invoking an action is checked against the share before WoTBot forwards it to the WoT runtime (`403` for a Thing shared to view). Code that acts for nobody sees only Things shared with the whole tenant; background services that need every Thing, such as the search indexer, act for the operator.
+Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wotbot/catalog/sharing.py)): each transaction carries whether the caller manages Things and who they are, and policies on `things`, the search index and Thing credentials admit only what the caller may see. Raw SQL, search, SPARQL, agent tools and code all see the same Things. Only Thing managers can write Things, shares, groups or credentials, and only they see credentials; group admins only those of their groups' Things. Writing a property or invoking an action is checked against the share before WoTBot forwards it to the WoT runtime (`403` for a Thing shared to view). Code that acts for nobody sees only Things shared with the whole tenant; background services that need every Thing, such as the search indexer, act for the operator.
 
 ### Groups
 
@@ -534,11 +493,11 @@ Nobody can ask the provider about a person who is not signed in. API keys of peo
 
 Use [tenant routing](../../deploy/tenant-routing.md) to bind a UI domain to a tenant or accept a tenant from a trusted reverse proxy on designated hosts. The central login remains available. The UI loads the routing table through the internal `GET /api/auth/routing` endpoint. Platform tenant responses include `login_url` when routing is enabled. A null value means the central direct link applies.
 
-#### Upgrading tenant sign-in
+#### The default tenant's sign-in
 
-Follow the [upgrade sequence](#upgrading-platform-accounts-and-keys) before starting the new services. With both `OIDC_ISSUER` and `OIDC_CLIENT_ID` configured during migration, the default tenant starts with the `legacy` provider. Otherwise, assign a provider under **Tenants → Manage → Authentication** before inviting the first tenant administrator. Platform sign-in uses `WOTBOT_PLATFORM_OIDC_PROVIDER` independently.
+With both `OIDC_ISSUER` and `OIDC_CLIENT_ID` configured when the database is created, the default tenant starts with the `legacy` provider. Otherwise, assign a provider under **Tenants → Manage → Authentication** before inviting the first tenant administrator. Platform sign-in uses `WOTBOT_PLATFORM_OIDC_PROVIDER` independently.
 
-The routes the UI server calls on someone's behalf (chat threads, discovery downloads, the configuration report) require the user's session when sign-in is enabled. Development mode uses `INTERNAL_API_KEY`. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. With sign-in disabled, chat requests still require a thread in the selected tenant. The configuration report needs `platform:manage`.
+The routes the UI server calls on someone's behalf (discovery downloads, the configuration report) require the user's session when sign-in is enabled. Development mode uses `INTERNAL_API_KEY`. The configuration report needs `platform:manage`.
 
 A signed-in user calls the API with a session token (`wbs_…`) instead of an API key. API keys a user creates belong to that user: they stop working when the user is deactivated or deleted, and never have more scopes than the user's current role. Keys from configuration, such as `INIT_ADMIN_TOKEN`, have no owner.
 

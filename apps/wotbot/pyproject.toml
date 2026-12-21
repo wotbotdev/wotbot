@@ -1,6 +1,6 @@
 [project]
 name = "wotbot"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 description = "A LangChain-powered Web of Things agent with device registry integration"
 requires-python = ">=3.12"
@@ -79,6 +79,7 @@ packages = ["src/wotbot"]
 # installed wheel. The ``env.py`` and ``versions/*.py`` ship as package code.
 "src/wotbot/alembic.ini" = "wotbot/alembic.ini"
 "src/wotbot/migrations/script.py.mako" = "wotbot/migrations/script.py.mako"
+"src/wotbot/migrations/versions/0001_initial.sql" = "wotbot/migrations/versions/0001_initial.sql"
 
 [tool.ruff]
 target-version = "py312"
