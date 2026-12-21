@@ -59,7 +59,7 @@ def build_agent_card(settings) -> AgentCard:
                 http_auth_security_scheme=HTTPAuthSecurityScheme(
                     scheme="bearer",
                     bearer_format="WoTBot API key",
-                    description="API key with agent:invoke (full assistant delegation)",
+                    description="API key with agent:invoke; the agent acts with the key's scopes",
                 )
             )
         },

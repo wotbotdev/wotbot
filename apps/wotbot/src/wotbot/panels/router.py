@@ -5,11 +5,13 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from wotbot.auth import User, require_scopes
+from wotbot.auth.actor import actor_for, bind_actor
 from wotbot.core.api_dependencies import SessionDep
 from wotbot.panels.edit import run_panel_edit
 from wotbot.panels.render import wrap_panel_document
 from wotbot.panels.reports import get_report
 from wotbot.panels.service import PanelService
+from wotbot.tenants.context import all_tenants_scope
 
 router = APIRouter(prefix="/api", tags=["panels"])
 
@@ -123,11 +125,39 @@ def restore_panel_version(
     return PanelService(session).restore_version(panel_id, version_id)
 
 
+@router.get("/internal/panels/{panel_id}/render", response_class=HTMLResponse)
+def render_panel_host(panel_id: str, request: Request, session: SessionDep):
+    """Only the isolated panel host may render by ID without a browser session."""
+    from sqlalchemy import select
+    from wotbot.auth.actor import actor_scope, OPERATOR
+    from wotbot.core.api_dependencies import require_internal_credential
+    from wotbot.panels.models import Panel
+    from wotbot.tenants.models import Tenant
+    from wotbot.tenants.context import tenant_scope
+
+    require_internal_credential(request)
+    with all_tenants_scope():
+        tenant_id = session.scalar(
+            select(Panel.tenant_id)
+            .join(Tenant, Tenant.id == Panel.tenant_id)
+            .where(
+                Panel.id == panel_id,
+                Tenant.status == "active",
+                Tenant.features["panels"].as_boolean().is_not(False),
+            )
+        )
+    if not tenant_id:
+        raise HTTPException(404, "Panel not found")
+    with tenant_scope(tenant_id), actor_scope(OPERATOR):
+        html, title, contents = PanelService(session).get_render_payload(panel_id)
+    return HTMLResponse(content=wrap_panel_document(html, title, data=contents))
+
+
 @router.get("/panels/{panel_id}/render", response_class=HTMLResponse)
 def render_panel(
     panel_id: str,
     session: SessionDep,
-    _user: User = Depends(require_scopes(["things:read"])),
+    user: User = Depends(require_scopes(["things:read"])),
 ) -> HTMLResponse:
     html, title, contents = PanelService(session).get_render_payload(panel_id)
     return HTMLResponse(content=wrap_panel_document(html, title, data=contents))
@@ -155,15 +185,18 @@ async def edit_panel(
     request: Request,
     session: SessionDep,
     body: EditPanelBody = Body(...),
-    _user: User = Depends(require_scopes(["things:write"])),
+    user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
     if not body.instruction.strip():
         raise HTTPException(status_code=422, detail="instruction must not be empty")
+    # The edit runs the agent, which acts with the caller's rights.
+    bind_actor(actor_for(user))
 
     service = PanelService(session)
     panel = service.get_panel(panel_id, include_html=True)
 
-    graph = getattr(request.app.state, "graph", None)
+    factory = getattr(request.app.state, "graph_for_profile", None)
+    graph = factory() if factory else getattr(request.app.state, "graph", None)
     if graph is None:
         raise HTTPException(status_code=503, detail="Agent is not ready")
     checkpointer = getattr(request.app.state, "checkpointer", None)

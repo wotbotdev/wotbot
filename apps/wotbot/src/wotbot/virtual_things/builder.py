@@ -15,6 +15,8 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from wotbot.catalog.models import ThingConflictError
+from wotbot.tenants.thing_ids import internal_thing_id
 from wotbot.virtual_things.enrichment import get_enrichment_scheduler
 from wotbot.virtual_things.ids import make_virtual_thing_id
 from wotbot.virtual_things.schemas import (
@@ -35,11 +37,7 @@ _BUILD_LOCKS_GUARD = threading.Lock()
 
 def _build_lock(thing_id: str) -> threading.Lock:
     with _BUILD_LOCKS_GUARD:
-        lock = _BUILD_LOCKS.get(thing_id)
-        if lock is None:
-            lock = threading.Lock()
-            _BUILD_LOCKS[thing_id] = lock
-        return lock
+        return _BUILD_LOCKS.setdefault(internal_thing_id(thing_id), threading.Lock())
 
 
 class VirtualThingBuilder:
@@ -80,7 +78,10 @@ class VirtualThingBuilder:
             )
         except (ValidationError, ValueError) as exc:
             return {"error": str(exc)}
-        return _ok(self._store.define_thing(request))
+        try:
+            return _ok(self._store.define_thing(request))
+        except ThingConflictError as exc:
+            return {"error": str(exc)}
 
     def add_affordance(
         self,

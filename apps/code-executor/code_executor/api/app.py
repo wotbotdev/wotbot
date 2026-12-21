@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from code_executor.models import Settings
+from code_executor.processes import harden_server_process, reap_children
 from code_executor.session_pool import SessionPool
 
 
@@ -14,6 +15,9 @@ from code_executor.session_pool import SessionPool
 async def lifespan(app: FastAPI):
     settings = Settings()
     logging.basicConfig(level=settings.log_level)
+    # Before any worker starts: executed code must not read this process's
+    # environment (INTERNAL_API_KEY) or memory.
+    harden_server_process()
 
     pool = SessionPool(settings)
     app.state.settings = settings
@@ -25,10 +29,26 @@ async def lifespan(app: FastAPI):
             await pool.cleanup_idle()
             pool.cleanup_old_artifacts()
 
-    task = asyncio.create_task(_reaper())
-    yield
-    task.cancel()
-    await pool.shutdown_all()
+    async def _collect_exited_workers():
+        # Each successful execution retires a worker process; without this
+        # they would linger as zombies until the container's pid limit.
+        while True:
+            await asyncio.sleep(1)
+            reap_children()
+
+    reaper = asyncio.create_task(_reaper())
+    collector = asyncio.create_task(_collect_exited_workers())
+    try:
+        yield
+    finally:
+        reaper.cancel()
+        await asyncio.gather(reaper, return_exceptions=True)
+        try:
+            await pool.shutdown_all()
+        finally:
+            collector.cancel()
+            await asyncio.gather(collector, return_exceptions=True)
+            reap_children()
 
 
 app = FastAPI(lifespan=lifespan)

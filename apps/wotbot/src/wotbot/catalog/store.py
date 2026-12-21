@@ -14,6 +14,7 @@ from wotbot.catalog.models import (
     ThingRecord,
 )
 from wotbot.core.time import utc_now
+from wotbot.tenants.orm import tenant_key
 
 
 def sanitize_document(document: ThingDocument) -> ThingDocument:
@@ -66,6 +67,7 @@ def to_record(thing: Thing) -> ThingRecord:
         origin_source_id=thing.origin_source_id,
         document=dict(thing.document),
         document_hash=thing.document_hash,
+        tenant_id=thing.tenant_id,
     )
 
 
@@ -104,7 +106,7 @@ def list_things(
     things = session.scalars(
         select(Thing)
         .where(*filters)
-        .order_by(func.lower(Thing.title), Thing.id)
+        .order_by(func.lower(Thing.title), Thing.id, Thing.tenant_id)
         .offset(offset)
         .limit(per_page)
     ).all()
@@ -113,7 +115,7 @@ def list_things(
 
 
 def get_thing(session: Session, thing_id: str) -> ThingRecord | None:
-    thing = session.get(Thing, thing_id)
+    thing = session.get(Thing, tenant_key(thing_id))
     return to_record(thing) if thing is not None else None
 
 
@@ -183,7 +185,7 @@ def put_thing(session: Session, thing_id: str, document: ThingDocument) -> tuple
 
     stmt = insert(Thing).values(**_thing_values(sanitized, include_created_at=True))
     stmt = stmt.on_conflict_do_update(
-        index_elements=[Thing.id],
+        index_elements=[Thing.tenant_id, Thing.id],
         set_={
             "title": stmt.excluded.title,
             "description": stmt.excluded.description,
@@ -235,7 +237,7 @@ def count_source_dependents(session: Session, source_id: str) -> int:
 
 
 def delete_thing(session: Session, thing_id: str) -> bool:
-    thing = session.get(Thing, thing_id)
+    thing = session.get(Thing, tenant_key(thing_id))
     if thing is None:
         return False
 

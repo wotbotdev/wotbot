@@ -1,0 +1,19 @@
+# Mount this file read-only in the API, job worker, indexer and voice worker.
+# Set both environment variables separately on those services.
+profiles:
+  example-team:
+    llm:
+      base_url: https://chat.example.org/v1
+      model: example-chat
+      api_key_env: TEAM_CHAT_API_KEY
+      max_context_tokens: 32000
+      supports_vision: false
+      # Optional reasoning controls for models that support them
+      # reasoning_levels: [low, medium, high]
+      # reasoning_effort: medium
+      # reasoning_style: openai
+    embeddings:
+      base_url: https://vectors.example.org/v1
+      model: example-embeddings
+      api_key_env: TEAM_EMBEDDING_API_KEY
+      dimensions: 1024

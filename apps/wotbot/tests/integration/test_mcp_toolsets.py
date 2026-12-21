@@ -38,7 +38,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 def principal(owner):
     return User(
-        user_id="same-admin", api_key_id=owner, scopes=["agent:invoke"], auth_type="api_key"
+        user_id="same-admin",
+        tenant_id="default",
+        api_key_id=owner,
+        scopes=["agent:invoke", "things:operate", "things:read"],
+        auth_type="api_key",
     )
 
 
@@ -54,6 +58,47 @@ def install_profiles(runtime, monkeypatch, owner):
 
 async def call(profile, name, **arguments):
     return await profile._call_tool(None, CallToolRequestParams(name=name, arguments=arguments))
+
+
+async def test_tenant_switches_remove_tools_and_reject_direct_calls(environment, monkeypatch):
+    from wotbot.tenants.store import create_tenant
+    from wotbot.api_keys.models import ApiKey
+    from wotbot.auth.providers import get_agent_principal
+
+    tenant_id = f"team-{uuid4()}"
+    owner = environment[0]
+    with get_session_factory()() as session:
+        create_tenant(
+            session,
+            tenant_id=tenant_id,
+            title="Team",
+            features={
+                "automation": False,
+                "code_execution": False,
+                "thing_operations": False,
+                "panels": False,
+            },
+        )
+        session.get(ApiKey, owner).tenant_id = tenant_id
+        session.commit()
+    monkeypatch.setattr("wotbot.mcp.server.request_user", lambda: get_agent_principal(owner))
+    for profile, blocked, allowed in (
+        (
+            "raw",
+            {"run_code", "wot_write_property", "create_web_interface", "list_jobs"},
+            "wot_read_property",
+        ),
+        ("intents", {"intent.jobs"}, "intent.discovery"),
+    ):
+        mcp = MCPToolRuntime(profile=profile, get_runtime=lambda: None, settings=Settings())
+        result = await mcp._list_tools(None, None)
+        names = {tool.name for tool in result.tools}
+        assert allowed in names
+        assert names.isdisjoint(blocked)
+        for name in blocked:
+            assert name in mcp.tools
+            rejected = await call(mcp, name)
+            assert rejected.is_error and "disabled" in rejected.content[0].text
 
 
 async def test_shared_contexts_raw_isolation_and_catalog(environment, monkeypatch):
@@ -148,6 +193,7 @@ async def test_prefixed_request_ids_are_independent_and_retries_stay_deduplicate
         return {"time": "now"}
 
     async with running(graph_for(node)) as runtime:
+        clock.name = "get_current_time"
         runtime.service.raw_graph = build_raw_graph(
             InMemorySaver(), tools={"get_current_time": clock}
         )
@@ -203,6 +249,7 @@ async def test_raw_dedup_disconnect_cancel_and_resume(environment, monkeypatch):
             assert config["configurable"]["thread_id"] != "default"
             return await write.ainvoke({"value": value})
 
+        compatible.name = "wot_write_property"
         runtime.service.raw_graph = build_raw_graph(
             InMemorySaver(), tools={"wot_write_property": compatible}
         )
@@ -213,7 +260,7 @@ async def test_raw_dedup_disconnect_cancel_and_resume(environment, monkeypatch):
             "waitSeconds": 0,
         }
         first = (await call(raw, "wot_write_property", **arguments)).structured_content
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), 5)
         # Shared runtime entry points enforce the family before waiting or stopping work.
         for seconds in (0, 5):
             with pytest.raises(TaskNotFoundError):
@@ -250,6 +297,7 @@ async def test_raw_dedup_disconnect_cancel_and_resume(environment, monkeypatch):
         return {"approved": reply["approved"]}
 
     async with running(graph_for(forbidden)) as runtime:
+        confirmation.name = "wot_write_property"
         runtime.service.raw_graph = build_raw_graph(
             InMemorySaver(), tools={"wot_write_property": confirmation}
         )
@@ -328,6 +376,7 @@ async def test_raw_credential_retry_is_neither_prompted_nor_dispatched_again(
         return {**challenge, "retry_exhausted": True}
 
     async with running(graph_for(forbidden)) as runtime:
+        rejected.name = "wot_write_property"
         runtime.service.raw_graph = build_raw_graph(
             InMemorySaver(), tools={"wot_write_property": rejected}
         )
@@ -368,7 +417,17 @@ async def test_raw_subscription_ownership_binary_expiry_and_revocation(environme
     client.observe_property.return_value = {
         "subscription": {"subscriptionId": "runtime-one", "streamName": "private"}
     }
-    client.subscription_status.return_value = {"exists": True}
+    client.subscription_status.return_value = {"exists": True, "thingId": "camera"}
+    from wotbot.tenants.visibility import ThingNotVisibleError
+
+    visible = True
+
+    def check_visible(thing_id):
+        assert thing_id == "camera"
+        if not visible:
+            raise ThingNotVisibleError()
+
+    monkeypatch.setattr("wotbot.agent_api.subscriptions.require_visible_thing", check_visible)
     client.remove_subscription.return_value = {"ok": True}
     service = RawSubscriptions(Settings(), client=client)
     context_id = str(uuid4())
@@ -403,11 +462,25 @@ async def test_raw_subscription_ownership_binary_expiry_and_revocation(environme
     monkeypatch.setattr(
         "wotbot.agent_api.subscriptions.next_subscription_event",
         AsyncMock(
-            return_value=({"event": {"subscriptionId": "runtime-one", "value": binary}}, "1-0")
+            return_value=(
+                {"event": {"subscriptionId": "runtime-one", "thingId": "camera", "value": binary}},
+                "1-0",
+            )
         ),
     )
     event = await service.poll(owner, context_id, identifier, cursor="0-0")
     assert event["event"]["subscriptionId"] == identifier and event["event"]["value"] == binary
+
+    async def revoke_during_poll(**kwargs):
+        nonlocal visible
+        visible = False
+        return {"event": {"thingId": "camera", "value": binary}}, "2-0"
+
+    monkeypatch.setattr(
+        "wotbot.agent_api.subscriptions.next_subscription_event", revoke_during_poll
+    )
+    with pytest.raises(ValueError, match="Subscription not found"):
+        await service.poll(owner, context_id, identifier, cursor="1-0")
     with get_session_factory()() as session:
         session.get(AgentSubscriptionRecord, identifier).expires_at = utc_now() - timedelta(
             seconds=1
@@ -504,7 +577,14 @@ async def test_official_mcp_client_profiles_and_auth(environment, profile):
                 assert (await client.list_resources()).resources == []
                 listing = await client.list_tools()
                 names = {t.name for t in listing.tools}
-                assert set(profile_tools(profile)) <= names
+                from wotbot.agent.tool_access import TOOL_SCOPES
+
+                scopes = set(principal(owner).scopes)
+                assert names == {
+                    name
+                    for name in profile_tools(profile)
+                    if set(TOOL_SCOPES.get(name, ())) <= scopes
+                }
                 if profile == "raw":
                     result = await client.call_tool(
                         "get_current_time", {"requestId": "sdk-clock", "arguments": {}}
@@ -553,6 +633,19 @@ async def test_official_mcp_client_profiles_and_auth(environment, profile):
                         "/mcp/" + profile, json={}, headers={"Authorization": "Bearer " + limited}
                     )
                 ).status_code == 403
+                from wotbot.api_keys.store import create_api_key
+
+                with get_session_factory()() as session:
+                    _, platform = create_api_key(
+                        session, "root", "platform", ["platform:manage"], tenant_id=None
+                    )
+                for denied in (
+                    {"Authorization": "Bearer " + platform},
+                    {"Authorization": "Bearer " + token, "X-WoTBot-Tenant": "default"},
+                ):
+                    assert (
+                        await http.post("/mcp/" + profile, json={}, headers=denied)
+                    ).status_code == 403
                 assert (await http.post("/mcp/" + profile, json={})).status_code == 401
                 # A session ID is never sufficient authorization, even for another
                 # valid key belonging to the same administrator.
@@ -777,6 +870,7 @@ async def test_raw_credential_pause_survives_restart_and_cancel(environment, mon
         raise AssertionError("Assistant graph was invoked")
 
     graph = graph_for(forbidden)
+    device.name = "wot_write_property"
     raw_graph = build_raw_graph(InMemorySaver(), tools={"wot_write_property": device})
     async with running(graph, raw_graph=raw_graph) as runtime:
         raw = install_profiles(runtime, monkeypatch, owner)["raw"]
@@ -869,6 +963,15 @@ async def test_raw_code_context_and_automatic_panel_persistence(environment, mon
     from wotbot.panels.models import Panel, PanelVersion
 
     panel_module = importlib.import_module("wotbot.agent.tools.create_web_interface")
+    monkeypatch.setattr(
+        panel_module,
+        "validate_in_browser",
+        AsyncMock(
+            return_value=panel_module.BrowserValidation(
+                status="passed", checks={"status": "passed", "checks": []}
+            )
+        ),
+    )
     monkeypatch.setattr(
         panel_module._code_executor_client,
         "store_web_artifact",
@@ -978,7 +1081,9 @@ async def test_tool_catalog_paginates_after_future_additions(environment, monkey
         first_cursor = first_cursor or cursor
         if not cursor:
             break
-    assert set(names) == set(raw.tools) and len(names) == len(set(names))
+    assert set(names) == {t.name for t in raw._visible_tools(principal(owner))} and len(
+        names
+    ) == len(set(names))
     monkeypatch.setattr("wotbot.mcp.server.request_user", lambda: principal(other))
     with pytest.raises(MCPError):
         await raw._list_tools(None, SimpleNamespace(cursor=first_cursor))

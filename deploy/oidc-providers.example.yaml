@@ -1,0 +1,15 @@
+# Copy to a private directory mounted on the API. Remove unused entries.
+providers:
+  dex:
+    issuer: https://login.example.org/dex
+    internal_issuer_url: http://dex-persistent:5556/dex
+    client_id: wotbot-ui
+    client_secret_file: /run/oidc/dex-client
+  customer:
+    issuer: https://sso.example.org/realms/customer
+    client_id: wotbot
+    client_secret_file: /run/oidc/customer-client
+    scopes: openid email profile
+    trust_email: false
+    # If discovery uses a separate host for signing keys, list its origin.
+    # additional_origins: [https://keys.example.org]

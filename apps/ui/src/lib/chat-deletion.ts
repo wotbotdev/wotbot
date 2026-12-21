@@ -52,93 +52,80 @@ export function selectChatsForBatchDeletion(
   });
 }
 
+async function sendDelete(
+  url: string,
+  headers: HeadersInit | undefined,
+  fetchImpl: typeof fetch,
+): Promise<number | null> {
+  try {
+    const response = await fetchImpl(url, { method: 'DELETE', headers });
+    return response.status;
+  } catch {
+    return null;
+  }
+}
+
+function cleanupFailure(status: number | null, label: string) {
+  if (status === null) {
+    return `${label} cleanup failed`;
+  }
+  return (status >= 200 && status < 300) || status === 404
+    ? null
+    : `${label} cleanup failed (${status})`;
+}
+
 export async function deleteRemoteResource(
   url: string,
   headers: HeadersInit | undefined,
   label: string,
   fetchImpl: typeof fetch = fetch,
 ) {
-  try {
-    const response = await fetchImpl(url, {
-      method: 'DELETE',
-      headers,
-    });
-
-    if (response.ok || response.status === 404) {
-      return null;
-    }
-
-    return `${label} cleanup failed (${response.status})`;
-  } catch {
-    return `${label} cleanup failed`;
-  }
+  return cleanupFailure(await sendDelete(url, headers, fetchImpl), label);
 }
 
+export interface ChatCleanupOptions {
+  wotbotUrl?: string;
+  fetchImpl?: typeof fetch;
+  /** The UI server's key; the default credential for the WoTBot call. */
+  internalApiKey?: string;
+  /** Headers for the WoTBot thread call; default: the internal API key. */
+  wotbotHeaders?: Record<string, string>;
+}
+
+/**
+ * Delete a chat. WoTBot ends the chat's code session along with the thread,
+ * so the UI never talks to the code executor (whose network executed code
+ * can reach).
+ */
 export async function cleanupChatResources({
   chatId,
   wotbotUrl,
-  executorUrl,
-  fetchImpl,
+  fetchImpl = fetch,
   internalApiKey,
-}: {
-  chatId: string;
-  wotbotUrl?: string;
-  executorUrl?: string;
-  fetchImpl?: typeof fetch;
-  internalApiKey?: string;
-}) {
-  const headers = buildInternalHeaders(internalApiKey);
-  const cleanupResults: Array<Promise<string | null>> = [];
-
-  if (executorUrl) {
-    cleanupResults.push(
-      deleteRemoteResource(
-        `${executorUrl}/sessions/${chatId}`,
-        headers,
-        'Code executor session',
-        fetchImpl,
-      ),
-    );
-  }
+  wotbotHeaders,
+}: ChatCleanupOptions & { chatId: string }) {
+  const failures: Array<string | null> = [];
 
   if (wotbotUrl) {
-    cleanupResults.push(
-      deleteRemoteResource(
-        `${wotbotUrl}/threads/${encodeURIComponent(chatId)}`,
-        headers,
-        'WoTBot thread',
-        fetchImpl,
-      ),
+    const status = await sendDelete(
+      `${wotbotUrl}/threads/${encodeURIComponent(chatId)}`,
+      wotbotHeaders ?? buildInternalHeaders(internalApiKey),
+      fetchImpl,
     );
+    failures.push(cleanupFailure(status, 'WoTBot thread'));
   }
 
-  const failures = await Promise.all(cleanupResults);
   return failures.filter((value): value is string => Boolean(value));
 }
 
 export async function cleanupChatResourcesBatch({
   chatIds,
-  wotbotUrl,
-  executorUrl,
-  fetchImpl,
-  internalApiKey,
-}: {
-  chatIds: string[];
-  wotbotUrl?: string;
-  executorUrl?: string;
-  fetchImpl?: typeof fetch;
-  internalApiKey?: string;
-}): Promise<ChatCleanupResult[]> {
+  ...options
+}: ChatCleanupOptions & { chatIds: string[] }): Promise<ChatCleanupResult[]> {
   return Promise.all(
     chatIds.map(async (chatId) => ({
       chatId,
-      failures: await cleanupChatResources({
-        chatId,
-        wotbotUrl,
-        executorUrl,
-        fetchImpl,
-        internalApiKey,
-      }),
+      failures: await cleanupChatResources({ chatId, ...options }),
     })),
   );
 }

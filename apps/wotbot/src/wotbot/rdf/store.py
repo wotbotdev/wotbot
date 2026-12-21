@@ -21,8 +21,10 @@ from pyoxigraph import (
 )
 
 from wotbot.rdf.contexts import expand_cached_jsonld_contexts
-from wotbot.rdf.iris import thing_graph_iri
+from wotbot.rdf.iris import is_thing_graph_iri, thing_graph_iri
 from wotbot.rdf.sparql_text import contains_service_clause, strip_sparql_comments
+from wotbot.tenants.context import DEFAULT_TENANT_ID
+from wotbot.tenants.thing_ids import internal_thing_id, parse_internal_thing_id, plain_thing_id
 from wotbot.thing_indexer.summary_utils import clean_text, normalize_thing_td_payload
 
 _READ_ONLY_QUERY_KINDS = {"SELECT", "ASK", "CONSTRUCT", "DESCRIBE"}
@@ -98,6 +100,8 @@ class RdfReindexResult:
 
 
 class RdfStoreService:
+    """Every tenant's Things, each in the named graph of its internal ID."""
+
     def __init__(self, store_path: str) -> None:
         path = Path(store_path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,21 +114,33 @@ class RdfStoreService:
         if not thing_id:
             raise ValueError("Thing RDF event is missing 'id'")
 
+        internal_id = internal_thing_id(thing_id, event.get("tenantId") or DEFAULT_TENANT_ID)
         if event_type == "remove":
-            await self.delete_thing(thing_id)
+            await self.delete_thing(internal_id)
             return
         if event_type not in {"create", "update"}:
             return
 
-        await self.upsert_thing(thing_id, normalize_thing_td_payload(event))
+        await self.upsert_thing(internal_id, normalize_thing_td_payload(event))
 
-    async def upsert_thing(self, thing_id: str, thing_td: dict[str, Any]) -> None:
+    async def outdated(self) -> bool:
+        """Whether the store holds graphs from before they named their tenant."""
         async with self._lock:
-            await asyncio.to_thread(self._upsert_thing_sync, thing_id, thing_td)
+            return await asyncio.to_thread(self._outdated_sync)
 
-    async def delete_thing(self, thing_id: str) -> None:
+    def _outdated_sync(self) -> bool:
+        return any(
+            not (isinstance(graph, NamedNode) and is_thing_graph_iri(graph.value))
+            for graph in self._store.named_graphs()
+        )
+
+    async def upsert_thing(self, internal_id: str, thing_td: dict[str, Any]) -> None:
         async with self._lock:
-            await asyncio.to_thread(self._delete_thing_sync, thing_id)
+            await asyncio.to_thread(self._upsert_thing_sync, internal_id, thing_td)
+
+    async def delete_thing(self, internal_id: str) -> None:
+        async with self._lock:
+            await asyncio.to_thread(self._delete_thing_sync, internal_id)
 
     async def reindex(self, things: list[tuple[str, dict[str, Any]]]) -> RdfReindexResult:
         async with self._lock:
@@ -136,6 +152,7 @@ class RdfStoreService:
         query: str,
         limit: int,
         use_default_graph_as_union: bool = True,
+        thing_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         async with self._lock:
             return await asyncio.to_thread(
@@ -143,63 +160,44 @@ class RdfStoreService:
                 query,
                 limit,
                 use_default_graph_as_union,
+                thing_ids,
             )
 
-    def _upsert_thing_sync(self, thing_id: str, thing_td: dict[str, Any]) -> None:
-        graph_name = NamedNode(thing_graph_iri(thing_id))
-        payload = json.dumps(expand_cached_jsonld_contexts(thing_td), ensure_ascii=False)
-
-        parsed_store = Store()
-        parsed_store.load(
-            input=payload,
-            format=RdfFormat.JSON_LD,
-            base_iri=thing_id,
-        )
-        quads = [
-            Quad(quad.subject, quad.predicate, quad.object, graph_name) for quad in parsed_store
-        ]
+    def _upsert_thing_sync(self, internal_id: str, thing_td: dict[str, Any]) -> None:
+        graph_name = NamedNode(thing_graph_iri(internal_id))
+        quads = _thing_quads(graph_name, internal_id, thing_td)
 
         self._store.remove_graph(graph_name)
         if quads:
             self._store.bulk_extend(quads)
         self._store.flush()
 
-    def _delete_thing_sync(self, thing_id: str) -> None:
-        self._store.remove_graph(NamedNode(thing_graph_iri(thing_id)))
+    def _delete_thing_sync(self, internal_id: str) -> None:
+        self._store.remove_graph(NamedNode(thing_graph_iri(internal_id)))
         self._store.flush()
 
     def _reindex_sync(self, things: list[tuple[str, dict[str, Any]]]) -> RdfReindexResult:
-        parsed_by_graph: list[tuple[NamedNode, list[Quad]]] = []
+        parsed: dict[NamedNode, list[Quad]] = {}
         errors: list[dict[str, str]] = []
-        for thing_id, document in things:
-            graph_name = NamedNode(thing_graph_iri(thing_id))
+        for internal_id, document in things:
+            graph_name = NamedNode(thing_graph_iri(internal_id))
             try:
-                payload = json.dumps(expand_cached_jsonld_contexts(document), ensure_ascii=False)
-                parsed_store = Store()
-                parsed_store.load(
-                    input=payload,
-                    format=RdfFormat.JSON_LD,
-                    base_iri=thing_id,
-                )
-                parsed_by_graph.append(
-                    (
-                        graph_name,
-                        [
-                            Quad(quad.subject, quad.predicate, quad.object, graph_name)
-                            for quad in parsed_store
-                        ],
-                    )
-                )
+                parsed[graph_name] = _thing_quads(graph_name, internal_id, document)
             except Exception as exc:
-                errors.append({"thing_id": thing_id, "error": str(exc)})
+                tenant_id, thing_id = parse_internal_thing_id(internal_id) or ("", internal_id)
+                errors.append({"tenant_id": tenant_id, "thing_id": thing_id, "error": str(exc)})
 
-        self._store.clear()
-        for _graph_name, quads in parsed_by_graph:
+        for graph_name, quads in parsed.items():
+            self._store.remove_graph(graph_name)
             if quads:
                 self._store.bulk_extend(quads)
+        # Last, so that a store whose rebuild was interrupted is still outdated.
+        for graph in list(self._store.named_graphs()):
+            if graph not in parsed:
+                self._store.remove_graph(graph)
         self._store.flush()
         return RdfReindexResult(
-            indexed=len(parsed_by_graph),
+            indexed=len(parsed),
             failed=len(errors),
             errors=errors,
         )
@@ -209,14 +207,18 @@ class RdfStoreService:
         query: str,
         limit: int,
         use_default_graph_as_union: bool,
+        thing_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         kind = sparql_query_kind(query)
         if contains_service_clause(query):
             raise ValueError("SPARQL SERVICE is not supported on the local RDF query endpoint")
-        result = self._store.query(
-            query,
-            use_default_graph_as_union=use_default_graph_as_union,
-        )
+        if thing_ids is None:
+            result = self._store.query(
+                query,
+                use_default_graph_as_union=use_default_graph_as_union,
+            )
+        else:
+            result = self._store.query(query, **_restricted_dataset(thing_ids))
 
         if kind == "SELECT":
             return _select_query_result(result, query=query, limit=limit)
@@ -225,6 +227,33 @@ class RdfStoreService:
             return _ask_query_result(result, query=query, limit=limit)
 
         return _graph_query_result(result, query=query, kind=kind, limit=limit)
+
+
+def _thing_quads(graph_name: NamedNode, internal_id: str, document: dict[str, Any]) -> list[Quad]:
+    parsed = Store()
+    parsed.load(
+        input=json.dumps(expand_cached_jsonld_contexts(document), ensure_ascii=False),
+        format=RdfFormat.JSON_LD,
+        # What the document says is about the Thing as its tenant knows it.
+        base_iri=plain_thing_id(internal_id),
+    )
+    return [Quad(quad.subject, quad.predicate, quad.object, graph_name) for quad in parsed]
+
+
+# Named graph that never holds data. An explicit empty dataset is clearer than
+# relying on how an empty graph list is interpreted.
+_NO_THING_GRAPH = NamedNode("urn:wotbot:rdf:no-visible-things")
+
+
+def _restricted_dataset(thing_ids: list[str]) -> dict[str, Any]:
+    """Limit a query to the named graphs of ``thing_ids`` (one graph per Thing).
+
+    The dataset passed here overrides FROM / FROM NAMED clauses in the query,
+    and GRAPH clauses can only reach the listed graphs, so other Things stay
+    invisible however the query is written.
+    """
+    graphs = [NamedNode(thing_graph_iri(thing_id)) for thing_id in thing_ids] or [_NO_THING_GRAPH]
+    return {"default_graph": graphs, "named_graphs": graphs}
 
 
 def _select_query_result(result: Any, *, query: str, limit: int) -> dict[str, Any]:

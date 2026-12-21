@@ -10,7 +10,7 @@ from wotbot.core.config import Settings
 from wotbot.core.stream_runtime import StreamConsumerState, ensure_stream_group
 from wotbot.search.vector_store import SearchVectorStore
 from wotbot.thing_indexer.runtime import ThingIndexerStreamConfig
-from wotbot.thing_indexer.service import ThingIndexerService
+from wotbot.thing_indexer.profiles import TenantIndexer
 from wotbot.thing_indexer.stream_utils import parse_stream_event
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ class ThingIndexerStreamConsumer:
         self._stream = ThingIndexerStreamConfig.from_settings(settings)
         self._state = state
         self._redis: redis.Redis | None = None
-        self._service = ThingIndexerService(settings, vector_store=vector_store)
+        self._service = TenantIndexer(settings, vector_store=vector_store)
 
     async def start(self) -> None:
         await self._service.start()
@@ -45,6 +45,7 @@ class ThingIndexerStreamConsumer:
         await self._service.close()
 
     async def run_forever(self, stop_event: asyncio.Event) -> None:
+        maintenance = asyncio.create_task(self._service.maintain())
         self._state.loop_running = True
         self._state.last_error = ""
         try:
@@ -65,6 +66,8 @@ class ThingIndexerStreamConsumer:
                         await self._redis.aclose()
                         self._redis = None
         finally:
+            maintenance.cancel()
+            await asyncio.gather(maintenance, return_exceptions=True)
             self._state.loop_running = False
 
     async def _connect_redis(self) -> None:

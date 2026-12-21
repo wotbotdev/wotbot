@@ -8,7 +8,14 @@ import {
   previewThingRefresh,
   registerDetectedSource,
 } from './sources-api';
-import { enrichThing, fetchThings } from './things-api';
+import {
+  describeSharing,
+  enrichThing,
+  fetchThings,
+  managesThing,
+  operatesThing,
+  saveThingShares,
+} from './things-api';
 
 test('fetchThings sends the structured origin filter', async () => {
   const calls: string[] = [];
@@ -250,4 +257,55 @@ test('enrichThing posts a draft document to the enrichment route', async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('access decides who manages and who operates a Thing', () => {
+  assert.equal(managesThing({ access: 'manage' }), true);
+  assert.equal(managesThing({ access: 'use' }), false);
+  assert.equal(operatesThing({ access: 'use' }), true);
+  assert.equal(operatesThing({ access: 'view' }), false);
+  // Backends without sharing let everyone manage Things.
+  assert.equal(managesThing({}), true);
+});
+
+test('describeSharing says who besides admins sees a Thing', () => {
+  assert.equal(describeSharing({ everyone: null, people: 0 }), 'Admins only');
+  assert.equal(
+    describeSharing({ everyone: 'view', people: 0 }),
+    'Everyone can view',
+  );
+  assert.equal(
+    describeSharing({ everyone: null, people: 1 }),
+    'Shared with 1 person',
+  );
+  assert.equal(
+    describeSharing({ everyone: 'use', people: 3 }),
+    'Everyone can use · 3 people',
+  );
+});
+
+test('saveThingShares replaces the shares of the encoded Thing', async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input, init) => {
+    calls.push({ url: String(input), init });
+    return Response.json({
+      thing_id: 'urn:thing:lamp',
+      shares: [{ user_id: null, level: 'view' }],
+    });
+  }) as typeof fetch;
+  try {
+    const shares = await saveThingShares('urn:thing:lamp', [
+      { user_id: null, level: 'view' },
+    ]);
+    assert.deepEqual(shares, [{ user_id: null, level: 'view' }]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/thing-shares\/urn%3Athing%3Alamp$/);
+  assert.equal(calls[0].init?.method, 'PUT');
+  assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
+    shares: [{ user_id: null, level: 'view' }],
+  });
 });

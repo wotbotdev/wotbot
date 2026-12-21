@@ -1,11 +1,15 @@
-import { getCodeExecutorUrl, getWotbotUrl } from '@/lib/backend-env';
+import { getWotbotUrl } from '@/lib/backend-env';
 import {
   cleanupChatResourcesBatch,
   selectChatsForBatchDeletion,
   type ChatBatchDeleteRequest,
   type ChatDeletionCandidate,
 } from '@/lib/chat-deletion';
-import { fetchWotbot, proxyWotbotJson } from '@/lib/wotbot-backend';
+import {
+  fetchWotbot,
+  proxyWotbotJson,
+  wotbotBrowserHeaders,
+} from '@/lib/wotbot-backend';
 
 export async function GET() {
   return proxyWotbotJson('/threads');
@@ -91,8 +95,8 @@ export async function DELETE(req: Request) {
   const results = await cleanupChatResourcesBatch({
     chatIds,
     wotbotUrl: getWotbotUrl(),
-    executorUrl: getCodeExecutorUrl(),
     internalApiKey: process.env.INTERNAL_API_KEY,
+    wotbotHeaders: await wotbotBrowserHeaders(),
   });
   const failures = results.filter((result) => result.failures.length > 0);
 

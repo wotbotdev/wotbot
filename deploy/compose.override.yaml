@@ -109,7 +109,7 @@ services:
     environment:
       LOG_LEVEL: "DEBUG"
       IDLE_TIMEOUT_SECONDS: "600"
-    entrypoint: ["uvicorn", "code_executor.api.app:app", "--host", "0.0.0.0", "--port", "8888", "--reload", "--reload-dir", "code_executor"]
+    entrypoint: ["python", "-m", "code_executor", "--reload"]
 
   wot-runtime:
     image: localhost/wotbot-wot-runtime:dev
@@ -134,3 +134,18 @@ services:
       - ../apps/virtual-servient:/app:cached
       - /app/node_modules
     command: ["npx", "tsx", "watch", "src/index.ts"]
+
+  # Development sign-in provider with static test users (dex/config.yaml).
+  # Not for production. Opt in with `docker compose --profile login up -d`
+  # and the OIDC settings from the root README.
+  dex:
+    image: ghcr.io/dexidp/dex:v2.41.1
+    profiles: ["login"]
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./dex/config.yaml:/etc/dex/config.yaml:ro
+    ports:
+      - "127.0.0.1:5556:5556"
+    networks:
+      - frontend-internal
+    restart: unless-stopped

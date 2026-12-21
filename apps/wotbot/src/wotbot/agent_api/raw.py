@@ -9,6 +9,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.types import interrupt
 
+from wotbot.agent.tool_access import refusal, tool_allowed
 from wotbot.agent_api.catalog import public_tools, validate_arguments
 from wotbot.agent_api.types import Operation
 
@@ -68,6 +69,9 @@ def build_raw_graph(checkpointer, *, subscriptions=None, tools=None):
                     "status": "credential_cancelled",
                     "error": "The pending request was cancelled; the tool was not retried",
                 }
+            elif not tool_allowed(call["name"]):
+                # Subscriptions bypass the tool itself, so check here for all calls.
+                result = {"error": refusal(call["name"])}
             elif subscriptions and call["name"] in subscriptions.TOOLS:
                 result = await subscriptions.execute(call["name"], call["args"], config)
             else:

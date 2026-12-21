@@ -90,13 +90,48 @@ shipped for local development.
 | `OPENAI_API_KEY` | No default. The agent cannot answer without it. |
 | `WOT_RUNTIME_REGISTRY_TOKEN` | Startup **fails** if empty. Shared secret between `wotbot` and `wot-runtime`. |
 | `WOT_RUNTIME_API_TOKEN` | Startup **fails** if empty. Authenticates calls into `wot-runtime`. |
-| `INTERNAL_API_KEY` | Defaults to empty, which leaves internal service endpoints **unauthenticated**. Set it outside a disposable local setup. |
-| `INIT_ADMIN_TOKEN` | Same. Also the UI's fallback registry token. |
+| `INTERNAL_API_KEY` | Separate credential for the UI server, including sign-in, development workspace entry and isolated panel rendering. |
+| `INIT_ADMIN_TOKEN` | Bootstrap key for platform administration. Use a different value from `INTERNAL_API_KEY`. |
 
 `OPENAI_MODEL` defaults to `gpt-4o`; set it if you use a different model or an
 OpenAI-compatible endpoint. The four shared secrets can be any value you
 choose — they authenticate services in this stack to each other, and are not
 credentials for anything external.
+
+### Sign-in
+
+The local example sets `WOTBOT_AUTH_MODE=development`. In this mode everyone who can open the UI starts on **Platform administration** at `/platform`. Select **Enter workspace** on an active tenant, including `default`, to use its data. **Return to platform** clears the selection. Use this mode only in a trusted development environment.
+
+Use [OpenID Connect](./apps/wotbot/README.md#sign-in) outside local development. This is the default when `WOTBOT_AUTH_MODE` is unset. Each tenant has an assigned provider. Open `/login` to enter a tenant ID, or use `/t/{tenant_id}/login` directly. At `/platform/login`, platform administrators manage tenant settings and tenant administrators. They have no workspace membership. Tenant users open their own workspace automatically. A tenant administrator manages members and integration keys under **Settings**.
+
+**Upgrading an existing deployment?** Run the [platform migration inventory](./apps/wotbot/README.md#upgrading-platform-accounts-and-keys) before starting the new backend. The bootstrap key and keys with `platform:manage` become platform-only. Replace any of those used for MCP or A2A with tenant keys.
+
+For local development, the `login` profile starts [Dex](https://dexidp.io) with
+test users `admin@example.org`, `ada@example.org` and `mia@example.org`, all
+with the password `password` ([`deploy/dex/config.yaml`](./deploy/dex/config.yaml)).
+Add to `.env`:
+
+```dotenv
+WOTBOT_AUTH_MODE=oidc
+OIDC_ISSUER=http://localhost:5556/dex
+OIDC_INTERNAL_ISSUER_URL=http://dex:5556/dex
+OIDC_CLIENT_ID=wotbot-ui
+OIDC_CLIENT_SECRET=wotbot-dev-secret
+PLATFORM_ADMIN_EMAILS=admin@example.org
+```
+
+```bash
+docker compose --profile login up -d
+```
+
+Open [`/platform/login`](http://localhost:3000/platform/login) and log in as `admin@example.org`. In **Tenants → Manage → Authentication**, assign `legacy` to the default tenant if needed. Open **Administrators** and invite
+`ada@example.org` to an existing tenant. In a separate browser session, open `/t/default/login` as Ada and invite
+`mia@example.org` through **Settings → Users**. The Dex accounts and client
+secret are public. Keep this setup on your machine.
+
+For customer domains, automatic sign-in and trusted reverse-proxy tenant selection, see [Tenant routing](deploy/tenant-routing.md).
+
+For customer SSO or an optional Dex installation with dedicated PostgreSQL storage, see [Deploying OIDC and Dex](./deploy/dex/README.md).
 
 The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).
 
@@ -143,9 +178,14 @@ REGISTRY_PUBLIC_URL=http://localhost:8123
 PUBLIC_UI_ORIGIN=http://localhost:3000
 ```
 
-Use backend and UI URLs reachable by your client. Create an API key with
-`agent:invoke` and send it as `Authorization: Bearer <api-key>`. This grants the
-agent access to enabled capabilities, including device actions and job creation.
+Use backend and UI URLs reachable by your client. In the tenant workspace, create a key under **Settings → API keys** with
+`agent:invoke` and send it as `Authorization: Bearer <api-key>`. The agent then
+acts with the key's scopes: add `things:read` and `search:read` to let it read
+and search the Things shared with it (or its owner), `things:operate` to operate
+those shared for use, `things:write` to see every Thing and change the catalog, and
+`sources:manage` for discovery sources (see
+[what the agent may do](apps/wotbot/README.md#what-the-agent-may-do-for-someone)
+and [sharing Things](apps/wotbot/README.md#sharing-things)).
 
 | Connection | URL on the backend | Use it for |
 | --- | --- | --- |

@@ -10,8 +10,8 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from wotbot.auth import User, require_scopes, require_service
-from wotbot.catalog.ids import decode_thing_id
-from wotbot.core.api_dependencies import verify_internal_api_key
+from wotbot.catalog.addressing import ThingInPath, enter_thing
+from wotbot.auth.dependencies import ui_caller
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
 from wotbot.core.settings import Settings
@@ -65,6 +65,10 @@ class SourceRegistrationBody(BaseModel):
 class UrlSourceRegistrationBody(BaseModel):
     url: str
     network_access: str = "public"
+
+
+class OnboardResourceBody(BaseModel):
+    external_id: str = Field(..., min_length=1, max_length=2000)
 
 
 class SetSourceCredentialBody(BaseModel):
@@ -251,15 +255,70 @@ def remove_discovery_source_credential(
     return {"status": "deleted"}
 
 
+@router.get("/sources/{source_id}/resources")
+async def list_source_resources(
+    source_id: str,
+    request: Request,
+    limit: int = Query(50, ge=1, le=200),
+    _user: User = Depends(require_scopes(["sources:manage"])),
+) -> dict[str, Any]:
+    """List what a source offers to onboard, e.g. the Things of a large API.
+
+    For automation that onboards them with ``POST .../onboard`` afterwards.
+    """
+    try:
+        return await DiscoveryService(_settings(request)).list_source_resources(
+            source_id=source_id, limit=limit
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CredentialChallengeError as exc:
+        raise HTTPException(status_code=428, detail=exc.public()) from exc
+    except SourceConfigurationError as exc:
+        raise HTTPException(status_code=409, detail=_MISCONFIGURED_DETAIL) from exc
+    except ProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/sources/{source_id}/onboard")
+async def onboard_source_resource(
+    source_id: str,
+    body: OnboardResourceBody,
+    request: Request,
+    _user: User = Depends(require_scopes(["sources:manage", "things:write"])),
+) -> dict[str, Any]:
+    """Onboard one resource by its external ID, e.g. a dataspace catalog entry.
+
+    Deterministic counterpart to discover_external + onboard_candidate for
+    automation. Idempotent: an existing Thing is returned with created=false.
+    """
+    try:
+        return await DiscoveryService(_settings(request)).onboard_external(
+            source_id=source_id, external_id=body.external_id
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except CredentialChallengeError as exc:
+        raise HTTPException(status_code=428, detail=exc.public()) from exc
+    except SourceConfigurationError as exc:
+        raise HTTPException(status_code=409, detail=_MISCONFIGURED_DETAIL) from exc
+    except ProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/things/{thing_id:path}/refresh/preview")
 async def preview_thing_refresh(
-    thing_id: str,
+    thing_id: ThingInPath,
     request: Request,
     user: User = Depends(require_scopes(["sources:manage", "things:write"])),
 ) -> dict[str, Any]:
     try:
         return await DiscoveryService(_settings(request)).preview_thing_refresh(
-            thing_id=decode_thing_id(thing_id),
+            thing_id=thing_id,
             user_id=user.user_id,
         )
     except CredentialChallengeError as exc:
@@ -276,14 +335,14 @@ async def preview_thing_refresh(
 
 @router.post("/things/{thing_id:path}/refresh")
 async def apply_thing_refresh(
-    thing_id: str,
+    thing_id: ThingInPath,
     body: ApplyRefreshBody,
     request: Request,
     user: User = Depends(require_scopes(["sources:manage", "things:write"])),
 ) -> dict[str, Any]:
     try:
         return await DiscoveryService(_settings(request)).apply_thing_refresh(
-            thing_id=decode_thing_id(thing_id),
+            thing_id=thing_id,
             refresh_id=body.refresh_id,
             user_id=user.user_id,
         )
@@ -299,9 +358,10 @@ async def invoke_provider_action(
     request: Request,
     _service: RuntimeServiceDep,
 ) -> dict[str, object]:
+    thing_id = enter_thing(body.thing_id)
     try:
         return await DiscoveryService(_settings(request)).invoke_thing_action(
-            thing_id=body.thing_id,
+            thing_id=thing_id,
             action=body.action,
             input_data=body.input,
             uri_variables=body.uri_variables,
@@ -344,7 +404,7 @@ def _registration_result(result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-@router.get("/downloads/{handle}", dependencies=[Depends(verify_internal_api_key)])
+@router.get("/downloads/{handle}", dependencies=[Depends(ui_caller("sources:manage"))])
 async def download(handle: str, request: Request) -> Response:
     return await _download_response(handle, request)
 

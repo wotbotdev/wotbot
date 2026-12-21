@@ -15,11 +15,12 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wotbot.core.orm import Base
+from wotbot.tenants.orm import TenantScoped
 
 PanelCapabilities = list[dict[str, Any]]
 
 
-class Panel(Base):
+class Panel(TenantScoped, Base):
     """A pinned generative WoT mini-interface.
 
     Stores the agent's raw body markup (re-wrapped at render time so the latest
@@ -29,6 +30,7 @@ class Panel(Base):
     """
 
     __tablename__ = "panels"
+    __table_args__ = (Index("idx_panels_owner_user", "owner_user_id"),)
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     title: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -40,6 +42,10 @@ class Panel(Base):
     )
     data: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict)
     source_thread_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Who made the panel (see panels/access.py). Plain IDs like a job's owner:
+    # when the user or key is gone, the panel stays for admins.
+    owner_user_id: Mapped[str | None] = mapped_column(Text)
+    owner_api_key_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -52,7 +58,7 @@ class Panel(Base):
     )
 
 
-class PanelVersion(Base):
+class PanelVersion(TenantScoped, Base):
     """Immutable saved state for a panel."""
 
     __tablename__ = "panel_versions"
@@ -85,7 +91,7 @@ class PanelVersion(Base):
     )
 
 
-class PanelData(Base):
+class PanelData(TenantScoped, Base):
     """Immutable JSON bytes; only references and metadata enter agent messages.
 
     Unpinned snapshots expire with their source export. Pinning retains them
@@ -107,7 +113,7 @@ class PanelData(Base):
     )
 
 
-class PanelValidationReport(Base):
+class PanelValidationReport(TenantScoped, Base):
     """Bounded evidence; image bytes are stored separately from report/tool JSON."""
 
     __tablename__ = "panel_validation_reports"

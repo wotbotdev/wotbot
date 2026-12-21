@@ -10,6 +10,7 @@ import redis.asyncio as redis
 
 from wotbot.core.settings import Settings
 from wotbot.jobs.stores import JobStore
+from wotbot.tenants.context import current_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,8 @@ class JobRunEventPublisher:
         payload = {
             "type": "job_run",
             "job": job.model_dump(mode="json", by_alias=True),
+            # Subscribers only receive the events of their own tenant.
+            "tenant_id": current_tenant_id(),
         }
         if run_id is not None:
             try:

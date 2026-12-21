@@ -11,6 +11,7 @@ from typing import Literal
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.core.llm import make_llm
 from wotbot.core.settings import Settings
 from wotbot.panels.evidence import BrowserValidation, decode_screenshot
@@ -83,6 +84,10 @@ def model_usage(message) -> dict:
 
 async def review_visuals(validation: BrowserValidation, settings: Settings) -> dict:
     started = time.monotonic()
+    from wotbot.tenants.profiles import tenant_settings
+
+    await refresh_policy()
+    settings = tenant_settings(settings)
     model = settings.panel_visual_review_model.strip() or settings.openai_model
     report = {
         "mode": "advisory",

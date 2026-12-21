@@ -6,6 +6,11 @@ from pydantic import BaseModel, Field
 class ExecuteRequest(BaseModel):
     session_id: str
     code: str
+    # Lets this execution's ``wot`` calls act for whoever runs it; without one
+    # the code cannot reach devices.
+    wot_token: str | None = None
+    # The tenant whose artifacts this execution publishes.
+    owner: str | None = None
 
 
 class WotCall(BaseModel):
@@ -38,6 +43,7 @@ class ExecuteResponse(BaseModel):
 
 class WebArtifactRequest(BaseModel):
     html: str
+    owner: str | None = None
 
 
 class WebArtifactResponse(BaseModel):

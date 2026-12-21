@@ -15,10 +15,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from code_executor.constants import MAX_STDOUT_CHARS, SENSITIVE_ENV_VARS
+from code_executor.constants import MAX_STDOUT_CHARS
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models.schemas import StoredRecord
 from code_executor.models.settings import Settings
+from code_executor.processes import sandbox_environment
 from code_executor.wot_client import SandboxWotClient
 
 _LAST_EXPR_GLOBAL = "__code_executor_last_expr__"
@@ -31,11 +32,9 @@ class ExecutionEnvironment:
     def __init__(
         self,
         artifacts_dir: str,
-        runtime_url: str,
-        runtime_api_token: str,
+        wotbot_url: str,
         file_settings: dict[str, Any] | None = None,
     ) -> None:
-        self.artifacts_dir = artifacts_dir
         self.images: list[str] = []
         self.plotly: list[str] = []
         self.files: list[dict[str, Any]] = []
@@ -52,15 +51,21 @@ class ExecutionEnvironment:
         self._load_runtime_modules()
         self._install_plotly_renderer()
 
-        self.wot = SandboxWotClient(
-            runtime_url,
-            runtime_api_token,
-            self.wot_calls.append,
-        )
+        self.wot = SandboxWotClient(wotbot_url, self.wot_calls.append)
         self._register_wot_module()
         self.user_globals = self._build_user_globals()
 
     def execute_code(
+        self, code: str, execution_id: str | None = None, wot_token: str | None = None
+    ) -> dict[str, Any]:
+        # Device calls act for whoever runs this execution, and only during it.
+        self.wot.set_token(wot_token)
+        try:
+            return self._execute_code(code, execution_id)
+        finally:
+            self.wot.set_token(None)
+
+    def _execute_code(
         self, code: str, execution_id: str | None = None
     ) -> dict[str, Any]:
         self.execution_id = execution_id or uuid.uuid4().hex
@@ -112,7 +117,6 @@ class ExecutionEnvironment:
         records = self.records.copy()
         reports = self.reports.copy()
         if not success:
-            self._delete_artifacts(images + plotly)
             images = []
             plotly = []
             records = []
@@ -121,6 +125,7 @@ class ExecutionEnvironment:
         if execution_id is None:
             try:
                 self.files = self.file_store.publish(self.execution_id, self.files)
+                self.file_store.publish_previews(self.execution_id, images + plotly)
             finally:
                 self.file_store.discard(self.execution_id)
 
@@ -170,8 +175,12 @@ class ExecutionEnvironment:
 
     @staticmethod
     def _prepare_process_environment() -> None:
-        for key in SENSITIVE_ENV_VARS:
-            os.environ.pop(key, None)
+        # Workers already start with only these; this keeps it so wherever
+        # an environment is created.
+        allowed = sandbox_environment(os.environ)
+        for key in list(os.environ):
+            if key not in allowed:
+                del os.environ[key]
 
         os.environ["MPLBACKEND"] = "Agg"
 
@@ -291,14 +300,14 @@ class ExecutionEnvironment:
 
     def _capture_matplotlib_figure(self) -> None:
         filename = f"{uuid.uuid4()}.png"
-        filepath = os.path.join(self.artifacts_dir, filename)
+        filepath = self._staged_path(filename)
         self.plt.savefig(filepath, format="png", bbox_inches="tight", dpi=150)
         self.images.append(filename)
         self.plt.close("all")
 
     def save_image(self, image: Any) -> None:
         filename = f"{uuid.uuid4()}.png"
-        filepath = os.path.join(self.artifacts_dir, filename)
+        filepath = self._staged_path(filename)
         if hasattr(image, "save"):
             image.save(filepath, format="PNG")
         elif hasattr(image, "read"):
@@ -318,18 +327,16 @@ class ExecutionEnvironment:
 
     def _save_plotly_figure(self, fig: Any) -> None:
         filename = f"{uuid.uuid4()}.json"
-        filepath = os.path.join(self.artifacts_dir, filename)
+        filepath = self._staged_path(filename)
         if hasattr(fig, "write_json"):
             fig.write_json(filepath)
             self.plotly.append(filename)
 
-    def _delete_artifacts(self, filenames: list[str]) -> None:
-        for filename in filenames:
-            filepath = os.path.join(self.artifacts_dir, filename)
-            try:
-                os.remove(filepath)
-            except OSError:
-                pass
+    def _staged_path(self, filename: str) -> str:
+        """Where to write a chart or image; published only after success."""
+        stage = self.file_store.stage_dir(self.execution_id)
+        stage.mkdir(exist_ok=True)
+        return str(stage / filename)
 
     @staticmethod
     def _print_short_traceback(stdout_buffer: io.StringIO) -> str:

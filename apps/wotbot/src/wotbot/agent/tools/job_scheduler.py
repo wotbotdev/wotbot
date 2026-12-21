@@ -328,7 +328,7 @@ async def create_analysis_job(
 async def list_jobs(created_from_thread_id: str | None = None) -> dict[str, Any]:
     """List automation jobs, optionally filtered by creating chat thread.
 
-    If created_from_thread_id is omitted, returns all jobs.
+    If created_from_thread_id is omitted, returns every job the person may see.
     """
     service = get_active_job_service()
     if service is None:

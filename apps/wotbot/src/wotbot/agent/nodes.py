@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Sequence
@@ -27,6 +28,7 @@ from wotbot.agent.device_interactions import (
     without_device_interaction_summary_messages,
 )
 from wotbot.agent.intents import IntentId
+from wotbot.agent.tool_access import rights_note, tool_allowed
 from wotbot.agent.prompts import (
     ANALYSIS_PROMPT,
     CONTROL_PROMPT,
@@ -40,6 +42,8 @@ from wotbot.core.reasoning_effort import reasoning_effort_kwargs
 from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle
 from wotbot.core.time import utc_now
 from wotbot.jobs.enums import JobOutputKind
+from wotbot.tenants.prompting import tenant_guidance
+from wotbot.tenants.policy import refresh as refresh_policy
 
 logger = logging.getLogger(__name__)
 
@@ -380,6 +384,8 @@ def _active_tools_for_config(tools: list[Any], config: RunnableConfig | None) ->
             getattr(tool, "name", None) != "submit_job_record"
             or configurable.get("job_output_kind") == JobOutputKind.STRUCTURED_RECORD.value
         )
+        # The model is only offered what the person it acts for may use.
+        and tool_allowed(getattr(tool, "name", ""))
     ]
 
 
@@ -389,12 +395,45 @@ def _thread_id_from_config(config: RunnableConfig | None) -> str | None:
     return thread_id if isinstance(thread_id, str) and thread_id else None
 
 
+def _merge_leading_system_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """Fold the system messages at the start of a prompt into one.
+
+    Some chat templates (Qwen, many vLLM-served models) reject any system
+    message that is not the very first message. The static node prompt stays
+    first, so provider prompt-prefix caching is unaffected.
+    """
+    leading = 0
+    while (
+        leading < len(messages)
+        and isinstance(messages[leading], SystemMessage)
+        and isinstance(messages[leading].content, str)
+    ):
+        leading += 1
+    if leading < 2:
+        return messages
+    merged = "\n\n".join(str(message.content) for message in messages[:leading])
+    return [SystemMessage(content=merged), *messages[leading:]]
+
+
+async def _with_caller_context(messages: list[BaseMessage]) -> list[BaseMessage]:
+    # Keep tenant guidance and caller restrictions after the static prompt
+    # so providers can cache the shared prefix across tenants and users.
+    guidance = await asyncio.to_thread(tenant_guidance)
+    notes = [SystemMessage(content=text) for text in (guidance, rights_note()) if text]
+    if not notes or not messages:
+        return messages
+    return [messages[0], *notes, *messages[1:]]
+
+
 async def _with_camera_context(
     messages: list[BaseMessage],
     *,
     config: RunnableConfig | None,
     camera_frames_enabled: bool,
 ) -> list[BaseMessage]:
+    # Every user-facing branch builds its per-call context here, so this is
+    # also where the active tenant's guidance and the caller's limits are added.
+    messages = await _with_caller_context(messages)
     if config and (
         config.get("configurable", {}).get("external_agent")
         or config.get("configurable", {}).get("a2a")
@@ -413,6 +452,7 @@ async def _with_camera_context(
             ),
             *messages[1:],
         ]
+    messages = _merge_leading_system_messages(messages)
     if not camera_frames_enabled:
         return messages
     attachment = await attach_latest_camera_frame(
@@ -492,6 +532,7 @@ def make_router_node(llm: ChatOpenAI, max_tokens: int):
     system_message = SystemMessage(content=ROUTER_PROMPT)
 
     async def router(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         forced = (config or {}).get("configurable", {}).get("forced_intent")
         if forced is not None:
             return {"intent": IntentId(forced).value}
@@ -572,6 +613,7 @@ def _make_llm_node(
     # ``RunnableConfig | None`` silently disables injection, so ``config`` (and
     # the ``thread_id`` needed for live camera frames) arrives as ``None``.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         runnable = _prepare_branch_runnable(
             llm,
             tools,
@@ -657,6 +699,7 @@ def make_analysis_node(
 
     # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         trimmed = _trim_conversation(state["messages"], max_tokens)
         messages = await _with_camera_context(
             [system_message, *trimmed],
@@ -694,6 +737,7 @@ def make_jobs_node(
 
     # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         trimmed = _trim_conversation(state["messages"], max_tokens)
         messages = await _with_camera_context(
             [system_message, *trimmed],
@@ -733,6 +777,7 @@ def make_virtual_things_node(
 
     # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         system_message = SystemMessage(
             content=system_prefix + _prior_analysis_block(state["messages"])
         )
@@ -795,6 +840,7 @@ def make_background_job_node(
     # Background job runs don't expose a reasoning-effort selector (see
     # WotbotState.reasoning_effort docstring), so this always binds without one.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
+        await refresh_policy()
         system_message = SystemMessage(
             content=BACKGROUND_JOB_PROMPT + response_instructions + _current_time_block()
         )
@@ -808,7 +854,10 @@ def make_background_job_node(
             branch_name="background_job",
             reasoning_effort=None,
         )
-        response = await runnable.ainvoke([system_message, *trimmed])
+        messages = _merge_leading_system_messages(
+            await _with_caller_context([system_message, *trimmed])
+        )
+        response = await runnable.ainvoke(messages)
         return {"messages": [response]}
 
     return node

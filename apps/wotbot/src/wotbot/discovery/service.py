@@ -63,6 +63,7 @@ from wotbot.discovery.source_store import (
     update_source,
 )
 from wotbot.discovery.store import CandidateStore, DownloadStore, RefreshStore
+from wotbot.tenants import DEFAULT_TENANT_ID, current_tenant_id
 
 _HTTP_HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
@@ -218,6 +219,91 @@ class DiscoveryService:
                 source_id,
                 "The external source is unavailable or returned an invalid response.",
             )
+
+    async def onboard_external(self, *, source_id: str, external_id: str) -> dict[str, Any]:
+        """Onboard one known resource of a registered source, without a search.
+
+        For automation that already knows the resource (for example a dataspace
+        catalog entry selected during tenant setup). If the resource is already
+        onboarded, return its existing Thing with created=False.
+        Raises instead of returning status payloads, like the refresh flow.
+        """
+        external_id = external_id.strip()
+        if not external_id:
+            raise ValueError("external_id is required")
+        source_record = await asyncio.to_thread(self._find_source, source_id.strip())
+        if source_record is None:
+            raise LookupError("Discovery source was not found")
+        provider = PROVIDERS.get(source_record.provider)
+        if provider is None or not provider.resolves_by_id:
+            raise NotImplementedError(
+                f"Provider '{source_record.provider}' cannot onboard resources by ID"
+            )
+        source, public_http = await asyncio.to_thread(self._source_runtime, source_record)
+        try:
+            candidate = await provider.candidate(source, external_id, public_http=public_http)
+            return await self._onboard_resource(
+                source_record=source_record, source=source, candidate=candidate
+            )
+        except SourceAuthenticationError as exc:
+            raise CredentialChallengeError(
+                status="credential_rejected",
+                source_id=source_record.id,
+                security_name=source_record.security_name,
+                scheme=source_record.security_scheme,
+                message="The external source rejected its stored credential.",
+            ) from exc
+        except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+            # DNS failures and refused connections are not ProviderErrors.
+            raise SourceUnavailableError(
+                f"Discovery source '{source_record.id}' is unreachable: {type(exc).__name__}"
+            ) from exc
+
+    async def list_source_resources(self, *, source_id: str, limit: int = 50) -> dict[str, Any]:
+        """The resources (future Things) a registered source offers, for automation.
+
+        Each item's external_id works with ``onboard_external`` when the provider
+        resolves resources by ID (``by_id``). Nothing is stored or onboarded.
+        """
+        source_record = await asyncio.to_thread(self._find_source, source_id.strip())
+        if source_record is None:
+            raise LookupError("Discovery source was not found")
+        provider = PROVIDERS.get(source_record.provider)
+        if provider is None:
+            raise SourceConfigurationError(
+                f"Discovery source '{source_record.id}' has an unknown provider"
+            )
+        source, public_http = await asyncio.to_thread(self._source_runtime, source_record)
+        try:
+            candidates = await provider.search(
+                source, prepare_search_intent("", source), limit, public_http=public_http
+            )
+        except SourceAuthenticationError as exc:
+            raise CredentialChallengeError(
+                status="credential_rejected",
+                source_id=source_record.id,
+                security_name=source_record.security_name,
+                scheme=source_record.security_scheme,
+                message="The external source rejected its stored credential.",
+            ) from exc
+        except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+            raise SourceUnavailableError(
+                f"Discovery source '{source_record.id}' is unreachable: {type(exc).__name__}"
+            ) from exc
+        return {
+            "source_id": source_record.id,
+            "by_id": provider.resolves_by_id,
+            "items": [
+                {
+                    "external_id": candidate.external_id,
+                    "kind": candidate.kind,
+                    "title": candidate.title,
+                    "summary": candidate.summary,
+                }
+                for candidate in candidates
+                if candidate.kind != "source" and "onboard" in candidate.capabilities
+            ],
+        }
 
     async def onboard(self, *, candidate_id: str, thread_id: str) -> dict[str, Any]:
         candidate = await self._candidate_store.get(
@@ -627,6 +713,10 @@ class DiscoveryService:
             or not thing.origin_source_id
         ):
             raise ValueError("Provider-backed action requires a discovered Thing")
+        from wotbot.tenants.policy import load_policy
+
+        # Only the runtime calls this, and nothing has checked the tenant for it.
+        (await asyncio.to_thread(load_policy, thing.tenant_id)).require("thing_operations")
         target = _provider_action_target(
             thing.document,
             thing_id=thing.id,
@@ -1039,8 +1129,14 @@ _SOURCE_ID_HEX_DIGITS = 16
 
 
 def _source_id(provider: str, external_id: str) -> str:
-    identity = f"{provider}\0source\0{external_id}".encode()
-    digest = hashlib.sha256(identity).hexdigest()[:_SOURCE_ID_HEX_DIGITS]
+    identity = f"{provider}\0source\0{external_id}"
+    # Source IDs are global primary keys, and onboarded Thing IDs derive from
+    # them. Mixing in the tenant lets several tenants register the same
+    # catalog; the default tenant keeps the original IDs.
+    tenant_id = current_tenant_id()
+    if tenant_id != DEFAULT_TENANT_ID:
+        identity = f"{tenant_id}\0{identity}"
+    digest = hashlib.sha256(identity.encode()).hexdigest()[:_SOURCE_ID_HEX_DIGITS]
     return f"urn:wotbot:source:{provider}:{digest}"
 
 

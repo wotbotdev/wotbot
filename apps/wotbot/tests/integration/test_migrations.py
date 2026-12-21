@@ -15,7 +15,12 @@ from wotbot.agent_api.models import AgentArtifactRecord
 from wotbot.agent_api.store import TaskStore
 from wotbot.agent_api.types import TaskState
 from wotbot.catalog.service import ThingCatalogWriteService
-from wotbot.core.database import get_session_factory, get_sqlalchemy_engine, init_db
+from wotbot.core.database import (
+    get_connection_pool,
+    get_session_factory,
+    get_sqlalchemy_engine,
+    init_db,
+)
 from wotbot.core.time import utc_now
 from wotbot.discovery.source_models import SourceRecord
 from wotbot.discovery.source_store import (
@@ -34,9 +39,9 @@ pytestmark = pytest.mark.integration
 def clear_agent_artifacts(jobs_integration_environment):
     # Task provenance is a soft reference, so the shared fixture's thread
     # truncation does not remove artifacts left by other integration modules.
-    with get_session_factory()() as session:
-        session.execute(text("TRUNCATE a2a_artifacts, panels, panel_data CASCADE"))
-        session.commit()
+
+    with get_connection_pool().connection() as connection:
+        connection.execute("TRUNCATE a2a_artifacts, panels, panel_data CASCADE")
 
 
 def _alembic_config() -> Config:
@@ -74,9 +79,19 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0011_panel_narrow_screenshot"]
+    assert script.get_heads() == ["0014_run_token_visibility"]
+    assert script.get_revision("head").down_revision == "0013_things_per_tenant"
+    assert script.get_revision("0013_things_per_tenant").down_revision == "0012_multi_tenancy"
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
+
+
+def _agent_owner() -> str:
+    from wotbot.api_keys.store import create_api_key
+
+    with get_session_factory()() as session:
+        key, _ = create_api_key(session, "user", "migration test", ["agent:invoke"])
+        return key.id
 
 
 def _agent_request(family):
@@ -88,11 +103,8 @@ def _agent_request(family):
 
 def test_branch_head_can_be_restamped_without_changing_retained_agent_data() -> None:
     config = _alembic_config()
-    # Reproduce the old agent branch's schema before adopting its squashed head.
-    # Later panel migrations must run once, as on a retained development database.
-    command.downgrade(config, "0008_agent_execution")
     store = TaskStore()
-    owner = str(uuid4())
+    owner = _agent_owner()
     tasks = {
         family: store.admit(owner, _agent_request(family)).task for family in ("assistant", "raw")
     }
@@ -111,10 +123,11 @@ def test_branch_head_can_be_restamped_without_changing_retained_agent_data() -> 
                 expires_at=utc_now() + timedelta(days=1),
             )
         )
-        session.execute(
-            text("UPDATE alembic_version SET version_num = '0011_agent_message_family'")
-        )
         session.commit()
+    # Seed with the current ORM, then reproduce the retained legacy schema.
+    command.downgrade(config, "0008_agent_execution")
+    with get_connection_pool().connection() as connection:
+        connection.execute("UPDATE alembic_version SET version_num = '0011_agent_message_family'")
     # --purge permits adopting the squashed revision even though the old
     # feature-branch revision is no longer present in the migration graph.
     command.stamp(config, "0008_agent_execution", purge=True)
@@ -132,7 +145,7 @@ def test_branch_head_can_be_restamped_without_changing_retained_agent_data() -> 
 @pytest.mark.parametrize("family", ["assistant", "raw"])
 def test_agent_downgrade_preserves_retained_tasks(family) -> None:
     store = TaskStore()
-    owner = str(uuid4())
+    owner = _agent_owner()
     admitted = store.admit(owner, _agent_request(family))
     # Completed results and their retry identities still require this schema.
     admitted.task.status.state = TaskState.TASK_STATE_COMPLETED
@@ -164,13 +177,6 @@ def test_source_registry_and_resource_origin_are_separate_and_idempotent(
     jobs_integration_environment,
 ) -> None:
     with get_session_factory()() as session:
-        session.execute(
-            text(
-                "TRUNCATE things, discovery_source_credentials, discovery_sources, "
-                "thing_event_outbox CASCADE"
-            )
-        )
-        session.commit()
         source = insert_source(session, _source())
         session.commit()
         assert session.scalar(text("SELECT count(*) FROM things")) == 0
@@ -211,13 +217,6 @@ def test_source_identity_foreign_keys_and_credential_cleanup(
     jobs_integration_environment,
 ) -> None:
     with get_session_factory()() as session:
-        session.execute(
-            text(
-                "TRUNCATE things, discovery_source_credentials, discovery_sources, "
-                "thing_event_outbox CASCADE"
-            )
-        )
-        session.commit()
         source = insert_source(session, _source())
         set_source_credential(
             session,
@@ -268,11 +267,10 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
     from wotbot.virtual_things.db import VirtualThing
 
     config = _alembic_config()
-    command.downgrade(config, "0007_add_thing_origin")
     store = ThreadStore()
     now = utc_now()
-    # Written as the pre-migration schema shaped it: at 0007 `threads` has no
-    # owner_api_key_id, so the current ORM model cannot read or write this row.
+    # Seed the original fields at head so job and virtual Thing models can
+    # use their tenant defaults before the first downgrade to 0007.
     stamp = now.isoformat()
     with get_session_factory()() as session:
         session.execute(
@@ -356,6 +354,7 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
             )
         )
         session.commit()
+    command.downgrade(config, "0007_add_thing_origin")
     # The feature migration must preserve unrelated data in both directions,
     # and remain safe to apply again after a clean downgrade.
     for _ in range(2):
@@ -372,8 +371,9 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
             assert session.get(JobRecord, "preserved-job").waiting_question == "Proceed?"
             assert session.get(JobRecord, "preserved-job").interaction_mode == "required_checkin"
             assert session.get(JobRunRecord, "preserved-run").status == "waiting_for_input"
-            assert session.get(VirtualThing, "preserved-virtual").owner_thread_id == chat_id
-            assert session.get(VirtualThing, "preserved-virtual").shared_state == {"value": 42}
+            virtual = session.get(VirtualThing, ("default", "preserved-virtual"))
+            assert virtual.owner_thread_id == chat_id
+            assert virtual.shared_state == {"value": 42}
         command.downgrade(config, "0007_add_thing_origin")
         inspector = inspect(get_sqlalchemy_engine())
         assert not {
@@ -386,3 +386,468 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
             column["name"] for column in inspector.get_columns("threads")
         )
     command.upgrade(config, "head")
+
+
+def test_offline_tenant_upgrade_binds_default_and_bootstrap_hash(monkeypatch):
+    from io import StringIO
+
+    from wotbot.api_keys.store import hash_api_key
+    from wotbot.core.config import get_settings
+
+    token = "offline-bootstrap-token"
+    monkeypatch.setattr(get_settings(), "init_admin_token", token)
+    config = _alembic_config()
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "0011_panel_narrow_screenshot:head", sql=True)
+    sql = output.getvalue()
+    assert "UPDATE api_keys SET tenant_id = 'default'" in sql
+    assert f"key_hash IS DISTINCT FROM '{hash_api_key(token)}'" in sql
+    assert token not in sql
+
+
+def test_upgrade_from_0011_recognizes_bootstrap_key_without_platform_scope(monkeypatch, capsys):
+    import json
+
+    from wotbot.api_keys.store import hash_api_key
+    from wotbot.auth.providers import get_api_key_user_from_token
+    from wotbot.core.config import get_settings
+    from wotbot.tenants.preflight import main as inventory
+
+    config = _alembic_config()
+    token = "release-bootstrap-token"
+    monkeypatch.setattr(get_settings(), "init_admin_token", token)
+    command.downgrade(config, "0011_panel_narrow_screenshot")
+    try:
+        # A key issued by the bootstrap account can have the same name and user ID.
+        with get_connection_pool().connection() as conn:
+            for key, raw in (("bootstrap", token), ("integration", "tenant-token")):
+                conn.execute(
+                    """INSERT INTO api_keys (id, key_prefix, key_hash, name, scopes, user_id)
+                    VALUES (%s, %s, %s, 'Init Admin Token', '["agent:invoke","things:write"]', 'init-admin')""",
+                    (key, raw[:12], hash_api_key(raw)),
+                )
+            conn.execute("""INSERT INTO threads
+                (id, title, created_at, updated_at, kind, visible, owner_api_key_id)
+                VALUES ('source', 'Agent', now()::text, now()::text, 'a2a', false, 'bootstrap'),
+                ('other', 'Tool', now()::text, now()::text, 'mcp_raw', false, 'integration')""")
+            conn.execute("""INSERT INTO jobs (id, name, created_from_thread_id, job_thread_id,
+                action, trigger_kind, trigger, output, created_at, updated_at, next_run_at)
+                VALUES ('legacy-job', 'Report', 'source', 'job:legacy', '{"kind":"prompt"}',
+                'time', '{"kind":"time"}', '{"kind":"narrative"}', now(), now(), now()),
+                ('other-job', 'Sync', 'other', 'job:other', '{"kind":"prompt"}',
+                'time', '{"kind":"time"}', '{"kind":"narrative"}', now(), now(), now())""")
+            conn.execute("""INSERT INTO things (id, title, document, document_hash)
+                VALUES ('lamp', 'Lamp', '{}', 'hash')""")
+            conn.execute("""INSERT INTO panels (id, title, html, capabilities, source_thread_id)
+                VALUES ('report', 'Report', '<p>Report</p>', '[]', 'source')""")
+        inventory()
+        output = capsys.readouterr().out
+    finally:
+        command.upgrade(config, "head")
+
+    report = json.loads(output)
+    assert [row["id"] for row in report["keys_requiring_replacement"]] == ["bootstrap"]
+    assert [row["id"] for row in report["jobs"]] == ["legacy-job"]
+    assert [row["id"] for row in report["threads"]] == ["source"]
+    assert report["panels"] == [{"id": "report", "owner_api_key_id": "bootstrap"}]
+    assert token not in output and hash_api_key(token) not in output
+    principal = get_api_key_user_from_token(token)
+    assert principal.tenant_id is None and principal.scopes == ["platform:manage"]
+    other = get_api_key_user_from_token("tenant-token")
+    assert other.tenant_id == "default"
+    assert other.scopes == ["agent:invoke", "things:write", "things:operate"]
+    with get_connection_pool().connection() as conn:
+        assert conn.execute(
+            "SELECT tenant_id, owner_api_key_id FROM panels WHERE id='report'"
+        ).fetchone() == {"tenant_id": "default", "owner_api_key_id": "bootstrap"}
+        assert conn.execute(
+            "SELECT tenant_id, user_id, level FROM thing_shares WHERE thing_id='lamp'"
+        ).fetchall() == [{"tenant_id": "default", "user_id": None, "level": "view"}]
+        assert conn.execute(
+            """SELECT enabled, requires_reassignment, owner_api_key_id
+            FROM jobs WHERE id='other-job'"""
+        ).fetchone() == {
+            "enabled": True,
+            "requires_reassignment": False,
+            "owner_api_key_id": "integration",
+        }
+        row = conn.execute(
+            """SELECT enabled, requires_reassignment, next_run_at, queue_revision
+            FROM jobs WHERE id='legacy-job'"""
+        ).fetchone()
+        assert row == {
+            "enabled": False,
+            "requires_reassignment": True,
+            "next_run_at": None,
+            "queue_revision": 1,
+        }
+
+
+def test_upgrade_keeps_owners_and_pauses_jobs_of_unknown_origin(capsys):
+    import json
+
+    from wotbot.tenants.preflight import main as inventory
+
+    config = _alembic_config()
+    command.downgrade(config, "0011_panel_narrow_screenshot")
+    try:
+        with get_connection_pool().connection() as conn:
+            for key, scopes, active in (
+                ("agent", ["agent:invoke"], True),
+                ("editor", ["agent:invoke", "things:read", "things:write"], True),
+                ("reader", ["things:read"], True),
+                ("revoked", ["agent:invoke"], False),
+                ("platform", ["platform:manage"], True),
+            ):
+                conn.execute(
+                    """INSERT INTO api_keys
+                    (id, key_prefix, key_hash, name, scopes, user_id, is_active)
+                    VALUES (%s, %s, %s, %s, %s, 'admin', %s)""",
+                    (key, key, key, key, json.dumps(scopes), active),
+                )
+            conn.execute("""INSERT INTO threads
+                (id, title, created_at, updated_at, kind, visible, owner_api_key_id) VALUES
+                ('of-agent', 'A', '', '', 'a2a', false, 'agent'),
+                ('of-revoked', 'A', '', '', 'a2a', false, 'revoked'),
+                ('chat', 'Chat', '', '', 'chat', true, NULL)""")
+            # Agent conversations are deleted after a while, unlike what they made.
+            for job, source in (
+                ("by-agent", "of-agent"),
+                ("by-job", "run-by-agent"),
+                ("by-job-of-job", "run-by-job"),
+                ("by-revoked", "of-revoked"),
+                ("in-chat", "chat"),
+                ("without-chat", "manual:without-chat"),
+                ("unknown", "deleted"),
+                ("by-unknown", "run-unknown"),
+            ):
+                conn.execute(
+                    """INSERT INTO jobs (id, name, created_from_thread_id, job_thread_id, action,
+                    trigger_kind, trigger, output, created_at, updated_at, next_run_at)
+                    VALUES (%s, 'Report', %s, %s, '{"kind":"prompt"}', 'time', '{"kind":"time"}',
+                    '{"kind":"narrative"}', now(), now(), now())""",
+                    (job, source, f"run-{job}"),
+                )
+            for panel, source in (
+                ("from-job", "run-by-job"),
+                ("from-chat", "chat"),
+                ("listed", "deleted"),
+                ("changed", "deleted"),
+                ("other", "deleted"),
+            ):
+                conn.execute(
+                    """INSERT INTO panels (id, title, html, capabilities, source_thread_id)
+                    VALUES (%s, 'Panel', '', '[]', %s)""",
+                    (panel, source),
+                )
+            # The agent API still lists its first version, or one it changed later.
+            for panel, version in (("listed", 1), ("changed", 2), ("from-chat", 1)):
+                conn.execute(
+                    """INSERT INTO panel_versions (id, panel_id, version, title, html, capabilities)
+                    VALUES (%s, %s, %s, 'Panel', '', '[]')""",
+                    (panel, panel, version),
+                )
+                conn.execute(
+                    """INSERT INTO a2a_artifacts (id, task_id, owner, panel_version_id, name,
+                    media_type, metadata, created_at)
+                    VALUES (%s, 'task', 'agent', %s, 'Panel', 'text/html', '{}', now())""",
+                    (panel, panel),
+                )
+        inventory()
+        report = json.loads(capsys.readouterr().out)
+    finally:
+        command.upgrade(config, "head")
+
+    def ids(section):
+        return [row["id"] for row in report[section]]
+
+    assert {row["id"]: row["missing"] for row in report["agent_keys_losing_tools"]} == {
+        "agent": [
+            "things:read",
+            "things:operate",
+            "things:write",
+            "things:delete",
+            "search:read",
+            "sources:manage",
+        ],
+        "editor": ["things:delete", "search:read", "sources:manage"],
+    }
+    assert ids("jobs_of_agent_keys_losing_tools") == ["by-agent", "by-job", "by-job-of-job"]
+    assert ids("jobs_of_revoked_keys") == ["by-revoked"]
+    assert ids("jobs_paused_without_conversation") == ["by-unknown", "unknown"]
+    assert ids("jobs") == ids("panels") == []
+
+    with get_connection_pool().connection() as conn:
+        jobs = {
+            row["id"]: (row["owner_api_key_id"], row["enabled"], row["requires_reassignment"])
+            for row in conn.execute("SELECT * FROM jobs")
+        }
+        panels = {
+            row["id"]: row["owner_api_key_id"] for row in conn.execute("SELECT * FROM panels")
+        }
+        conn.execute("TRUNCATE api_keys, threads, jobs, panels, a2a_artifacts CASCADE")
+    assert jobs == {
+        "by-agent": ("agent", True, False),
+        "by-job": ("agent", True, False),
+        "by-job-of-job": ("agent", True, False),
+        "by-revoked": ("revoked", True, False),
+        "in-chat": (None, True, False),
+        "without-chat": (None, True, False),
+        "unknown": (None, False, True),
+        "by-unknown": (None, False, True),
+    }
+    assert panels == {
+        "from-job": "agent",
+        "from-chat": None,
+        "listed": "agent",
+        "changed": None,
+        "other": None,
+    }
+
+
+def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignment(capsys):
+    import asyncio
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from tests.job_helpers import create_job_request
+    from wotbot.api_keys.store import create_api_key
+    from wotbot.auth.providers import get_agent_principal, get_api_key_user_from_token
+    from wotbot.jobs.stores import JobStore
+    from wotbot.jobs.access import job_actor
+    from wotbot.tenants.preflight import main as inventory
+    from wotbot.tenants.router import router
+    from wotbot.users.store import create_user, create_session
+
+    config = _alembic_config()
+    store = JobStore()
+    job = asyncio.run(
+        store.create_job(
+            create_job_request(
+                name="Migrated job",
+                created_from_thread_id="mixed-source",
+                prompt="Report",
+                trigger_kind="time",
+                schedule_kind="interval",
+                interval_seconds=60,
+            ),
+            next_run_at=utc_now(),
+            subscription_id=None,
+        )
+    )
+    with get_session_factory()() as session:
+        mixed, raw = create_api_key(session, "legacy", "mixed", ["agent:invoke"])
+    command.downgrade(config, "0011_panel_narrow_screenshot")
+    try:
+        with get_connection_pool().connection() as conn:
+            conn.execute(
+                "UPDATE api_keys SET scopes=%s::jsonb WHERE id=%s",
+                (json.dumps(["platform:manage", "agent:invoke"]), mixed.id),
+            )
+            conn.execute(
+                """INSERT INTO threads
+                (id, title, created_at, updated_at, kind, visible, owner_api_key_id)
+                VALUES ('mixed-source', 'Agent', now()::text, now()::text, 'a2a', false, %s)""",
+                (mixed.id,),
+            )
+        inventory()
+        report = capsys.readouterr().out
+        assert job.id in report and mixed.id in report and raw not in report
+    finally:
+        command.upgrade(config, "head")
+    with get_session_factory()() as session:
+        admin = create_user(session, email="owner@example.org", role="admin")
+        admin_id = admin.id
+        valid, _ = create_session(session, admin_id, ttl=timedelta(hours=1))
+        session.commit()
+        assert (
+            session.scalar(text("SELECT owner_api_key_id FROM threads WHERE id='mixed-source'"))
+            == mixed.id
+        )
+        assert not session.scalar(
+            text("select has_table_privilege(current_user, 'platform_audit','DELETE')")
+        )
+    principal = get_api_key_user_from_token(raw)
+    assert principal.tenant_id is None and principal.scopes == ["platform:manage"]
+    assert get_agent_principal(mixed.id) is None
+    migrated = asyncio.run(store.get_job(job.id))
+    assert migrated.requires_reassignment and not migrated.enabled and job_actor(migrated) is None
+    assert migrated.queue_revision > job.queue_revision
+    app = FastAPI()
+    app.include_router(router)
+    path = f"/api/tenant/jobs/{job.id}/reassign"
+    with TestClient(app) as client:
+        assert (
+            client.post(path, headers={"Authorization": "Bearer " + raw}, json={}).status_code
+            == 403
+        )
+        headers = {"Authorization": "Bearer " + valid}
+        assert client.post(path, headers=headers, json={}).status_code == 200
+        assert client.post(path, headers=headers, json={}).status_code == 409
+    recovered = asyncio.run(store.get_job(job.id))
+    assert recovered.owner_user_id == admin_id and recovered.owner_api_key_id is None
+    assert not recovered.requires_reassignment and not recovered.enabled
+
+
+@pytest.mark.parametrize("client_id, expected", [("legacy-ui", "legacy"), ("", None)])
+def test_upgrade_assigns_default_tenant_provider(monkeypatch, capsys, client_id, expected):
+    import json
+    from wotbot.core.config import get_settings
+    from wotbot.tenants.preflight import main as inventory
+
+    config = _alembic_config()
+    monkeypatch.setattr(get_settings(), "oidc_issuer", "https://login.example.org")
+    monkeypatch.setattr(get_settings(), "oidc_client_id", client_id)
+    command.downgrade(config, "0011_panel_narrow_screenshot")
+    try:
+        inventory()
+        report = json.loads(capsys.readouterr().out)
+        assert report["authentication"]["default_tenant_provider"] == expected
+    finally:
+        command.upgrade(config, "head")
+    with get_connection_pool().connection() as conn:
+        assert conn.execute("SELECT oidc_provider FROM tenants WHERE id='default'").fetchone() == {
+            "oidc_provider": expected
+        }
+    with pytest.raises(SystemExit, match="0011_panel_narrow_screenshot"):
+        inventory()
+
+
+def test_downgrade_protects_accounts_and_audit_history():
+    from wotbot.users.store import create_user
+
+    config = _alembic_config()
+    with get_session_factory()() as session:
+        create_user(session, email="owner@example.org", role="admin")
+        session.commit()
+    with pytest.raises(RuntimeError, match="user accounts"):
+        command.downgrade(config, "0011_panel_narrow_screenshot")
+
+    with get_connection_pool().connection() as conn:
+        conn.execute("""INSERT INTO platform_audit (id, actor, action, outcome, request_id)
+            VALUES ('event', 'operator', 'tenant.create', 'success', 'request')""")
+    with pytest.raises(RuntimeError, match="audit history"):
+        command.downgrade(config, "0011_panel_narrow_screenshot")
+    command.check(config)
+
+
+# Everything that refers to a Thing, in the order in which it can be inserted.
+_ABOUT_A_THING = (
+    """INSERT INTO things (tenant_id, id, title, document, document_hash)
+       VALUES (%(tenant)s, %(id)s, %(tenant)s, '{}', 'hash')""",
+    """INSERT INTO thing_credentials
+       (tenant_id, id, thing_id, security_name, scheme, credentials)
+       VALUES (%(tenant)s, %(tenant)s || '-credential', %(id)s, 'bearer_sc', 'bearer', '{}')""",
+    """INSERT INTO thing_shares (tenant_id, thing_id, level)
+       VALUES (%(tenant)s, %(id)s, 'view')""",
+    """INSERT INTO virtual_things (tenant_id, id, title, abstract_td)
+       VALUES (%(tenant)s, %(id)s, 'Virtual', '{}')""",
+    """INSERT INTO virtual_thing_bindings
+       (tenant_id, id, thing_id, affordance_type, affordance_name, kind)
+       VALUES (%(tenant)s, %(tenant)s || '-binding', %(id)s, 'property', 'value', 'static')""",
+    """INSERT INTO jobs (tenant_id, id, name, created_from_thread_id, job_thread_id, action,
+       trigger_kind, trigger, output, created_at, updated_at, next_run_at)
+       VALUES (%(tenant)s, %(tenant)s || '-job', 'Report', 'chat', %(tenant)s || '-run',
+       '{"kind":"prompt"}', 'time', '{"kind":"time"}', '{"kind":"narrative"}',
+       now(), now(), now())""",
+    """INSERT INTO virtual_record_things (tenant_id, id, source_job_id, record_schema, title)
+       VALUES (%(tenant)s, %(id)s, %(tenant)s || '-job', '{}', 'Records')""",
+    """INSERT INTO virtual_records
+       (tenant_id, id, thing_id, schema_version, source_job_id, source_run_id, recorded_at, data)
+       VALUES (%(tenant)s, %(tenant)s || '-record', %(id)s, 1, %(tenant)s || '-job',
+       'run', now(), '{}')""",
+)
+_TABLES = (
+    "things",
+    "thing_credentials",
+    "thing_shares",
+    "virtual_things",
+    "virtual_thing_bindings",
+    "virtual_record_things",
+    "virtual_records",
+)
+
+
+def _register(connection, tenant: str, thing_id: str) -> None:
+    for statement in _ABOUT_A_THING:
+        connection.execute(statement, {"tenant": tenant, "id": thing_id})
+
+
+def _rows(connection) -> dict[str, list]:
+    return {
+        table: sorted((str(row) for row in connection.execute(f"SELECT * FROM {table}").fetchall()))
+        for table in _TABLES
+    }
+
+
+@pytest.fixture
+def two_tenants():
+    """Empty Thing tables and a second tenant, as the owner of the tables sees them."""
+    import psycopg
+
+    from wotbot.core.config import get_settings
+    from wotbot.core.database import psycopg_conninfo
+
+    conninfo = psycopg_conninfo(get_settings().DATABASE_URL)
+    with psycopg.connect(conninfo, autocommit=True) as connection:
+
+        def clear() -> None:
+            connection.execute(f"TRUNCATE {', '.join(_TABLES)}, jobs CASCADE")
+            connection.execute("DELETE FROM tenants WHERE id = 'beta'")
+
+        clear()
+        connection.execute("INSERT INTO tenants (id, title) VALUES ('beta', 'Beta')")
+        try:
+            yield connection
+        finally:
+            clear()
+
+
+def test_things_per_tenant_keeps_existing_data_both_ways(two_tenants) -> None:
+    from psycopg.errors import UniqueViolation
+
+    config = _alembic_config()
+    command.downgrade(config, "0012_multi_tenancy")
+    try:
+        _register(two_tenants, "default", "urn:test:lamp")
+        _register(two_tenants, "beta", "urn:test:sensor")
+        before = _rows(two_tenants)
+        with pytest.raises(UniqueViolation):
+            _register(two_tenants, "beta", "urn:test:lamp")
+    finally:
+        command.upgrade(config, "head")
+    command.check(config)
+    assert _rows(two_tenants) == before
+
+    command.downgrade(config, "0012_multi_tenancy")
+    try:
+        assert _rows(two_tenants) == before
+    finally:
+        command.upgrade(config, "head")
+
+
+def test_two_tenants_can_share_an_id_after_the_upgrade(two_tenants) -> None:
+    _register(two_tenants, "default", "urn:test:lamp")
+    _register(two_tenants, "beta", "urn:test:lamp")
+    for table in ("things", "virtual_things", "virtual_record_things"):
+        two_tenants.execute(f"DELETE FROM {table} WHERE tenant_id = 'default'")
+    left = {
+        table: [row[0] for row in two_tenants.execute(f"SELECT tenant_id FROM {table}").fetchall()]
+        for table in ("thing_shares", "virtual_thing_bindings", "virtual_records")
+    }
+    assert left == {table: ["beta"] for table in left}
+
+
+def test_downgrade_names_the_ids_that_tenants_share(two_tenants) -> None:
+    config = _alembic_config()
+    _register(two_tenants, "default", "urn:test:lamp")
+    _register(two_tenants, "beta", "urn:test:lamp")
+    before = _rows(two_tenants)
+
+    with pytest.raises(RuntimeError, match="in things.*urn:test:lamp"):
+        command.downgrade(config, "0012_multi_tenancy")
+
+    # Refused as a whole: nothing was lost and the schema is still the new one.
+    assert _rows(two_tenants) == before
+    command.check(config)

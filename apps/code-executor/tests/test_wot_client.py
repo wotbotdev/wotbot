@@ -2,6 +2,8 @@ import base64
 import io
 import unittest
 import zipfile
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from code_executor.wot_client import SandboxWotClient
 
@@ -55,6 +57,33 @@ class SandboxWotClientPayloadTestCase(unittest.TestCase):
                 bundle.read("stops.txt"),
                 b"stop_id,stop_name\n1,Central\n",
             )
+
+
+class SandboxWotClientAccessTestCase(unittest.TestCase):
+    def test_calls_go_through_wotbot_with_the_execution_token(self) -> None:
+        calls = []
+        client = SandboxWotClient("http://wotbot:8123/", calls.append)
+        response = SimpleNamespace(
+            ok=True,
+            json=lambda: {"result": {"payload": {"kind": "inline", "data": 21.5}}},
+        )
+        client.set_token("wbr_token")
+        with patch("requests.post", return_value=response) as post:
+            self.assertEqual(client.read_property("urn:sensor", "temperature"), 21.5)
+        url = post.call_args.args[0]
+        self.assertEqual(url, "http://wotbot:8123/api/wot/runtime/read-property")
+        self.assertEqual(
+            post.call_args.kwargs["headers"]["Authorization"], "Bearer wbr_token"
+        )
+
+    def test_without_a_token_there_is_no_device_access(self) -> None:
+        calls = []
+        client = SandboxWotClient("http://wotbot:8123", calls.append)
+        with patch("requests.post") as post:
+            with self.assertRaisesRegex(RuntimeError, "no access to devices"):
+                client.invoke_action("urn:lamp", "toggle")
+        post.assert_not_called()
+        self.assertEqual([call["ok"] for call in calls], [False])
 
 
 if __name__ == "__main__":

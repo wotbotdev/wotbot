@@ -4,6 +4,8 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
+from langchain_core.callbacks import AsyncCallbackManagerForToolRun, CallbackManagerForToolRun
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool, ToolException
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model, model_validator
 
@@ -24,6 +26,42 @@ def validation_message(error: ValidationError) -> str:
 
 class ContractTool(StructuredTool):
     handle_tool_error: bool = True
+
+    # Every call, from any graph, the agent API or a direct invoke, first checks
+    # that the person the agent acts for may use this tool.
+    def _check_access(self) -> None:
+        from wotbot.agent.tool_access import refusal, tool_allowed
+
+        if not tool_allowed(self.name):
+            raise ToolException(refusal(self.name))
+
+    # LangChain reads these signatures to decide what to pass, so they must
+    # name ``config`` and ``run_manager`` like StructuredTool's own.
+    def _run(
+        self,
+        *args: Any,
+        config: RunnableConfig,
+        run_manager: CallbackManagerForToolRun | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        from wotbot.tenants.policy import refresh_sync
+
+        refresh_sync()
+        self._check_access()
+        return super()._run(*args, config=config, run_manager=run_manager, **kwargs)
+
+    async def _arun(
+        self,
+        *args: Any,
+        config: RunnableConfig,
+        run_manager: AsyncCallbackManagerForToolRun | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        from wotbot.tenants.policy import refresh
+
+        await refresh()
+        self._check_access()
+        return await super()._arun(*args, config=config, run_manager=run_manager, **kwargs)
 
     def _parse_input(self, tool_input: str | dict, tool_call_id: str | None):
         try:

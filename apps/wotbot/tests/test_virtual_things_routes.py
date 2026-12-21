@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -13,6 +14,9 @@ from wotbot.virtual_things.schemas import (
     VirtualThingDefinition,
 )
 from wotbot.virtual_things.store import VirtualThingStateConflict
+
+pytestmark = pytest.mark.usefixtures("offline_tenant_policy")
+
 
 THING_ID = "virtual:things:comfort-sensor"
 
@@ -59,6 +63,12 @@ class _FakeVirtualThingStore:
             for definition in self.definitions.values()
             if include_disabled or definition.status == "active"
         ]
+
+    def list_definitions_of_all_tenants(
+        self, *, include_disabled: bool = False
+    ) -> list[tuple[str, VirtualThingDefinition]]:
+        definitions = self.list_definitions(include_disabled=include_disabled)
+        return [("default", definition) for definition in definitions]
 
     def get_definition(
         self,
@@ -177,9 +187,11 @@ def test_virtual_things_routes_accept_api_key_user_with_thing_scopes(monkeypatch
 def test_servient_definition_view_omits_handler_internals(monkeypatch):
     user = User(
         user_id="virtual-servient",
-        scopes=["things:read"],
-        auth_type="api_key",
+        scopes=["things:read", "things:write"],
+        auth_type="service",
+        service_id="virtual_servient",
     )
+    internal_id = f"urn:wotbot:thing:default:{THING_ID}"
 
     with _client_for_user(user, monkeypatch) as client:
         list_response = client.get("/api/virtual-things/servient/definitions")
@@ -192,21 +204,21 @@ def test_servient_definition_view_omits_handler_internals(monkeypatch):
             "trigger",
         }
 
-        get_response = client.get(f"/api/virtual-things/servient/definitions/{THING_ID}")
+        get_response = client.get(f"/api/virtual-things/servient/definitions/{internal_id}")
         assert get_response.status_code == 200
         servient_binding = get_response.json()["bindings"][0]
         for leaked in ("handler_code", "capabilities", "config", "state"):
             assert leaked not in servient_binding
 
         # The full endpoint (used by the UI) still carries handler internals.
-        full_response = client.get(f"/api/virtual-things/definitions/{THING_ID}")
+        full_response = client.get(f"/api/virtual-things/definitions/{internal_id}")
         assert "handler_code" in full_response.json()["bindings"][0]
 
 
-def test_virtual_things_routes_reject_api_key_user_missing_scope(monkeypatch):
+def test_virtual_thing_definitions_are_only_for_those_who_change_things(monkeypatch):
     user = User(
-        user_id="writer-key",
-        scopes=["things:write"],
+        user_id="reader-key",
+        scopes=["things:read"],
         auth_type="api_key",
     )
 
@@ -214,7 +226,7 @@ def test_virtual_things_routes_reject_api_key_user_missing_scope(monkeypatch):
         response = client.get("/api/virtual-things/definitions")
 
     assert response.status_code == 403
-    assert response.json()["detail"] == "Missing required scopes: things:read"
+    assert response.json()["detail"] == "Missing required scopes: things:write"
 
 
 def test_virtual_things_route_uses_existing_shared_state_for_validation(monkeypatch):

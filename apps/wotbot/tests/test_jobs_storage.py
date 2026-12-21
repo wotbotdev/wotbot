@@ -126,7 +126,7 @@ class JobStoreTestCase(unittest.IsolatedAsyncioTestCase):
 
         jobs = await self.repo.list_event_jobs_for_subscription("sub-1")
         self.assertEqual([event_job.id for event_job in jobs], [job.id])
-        self.assertEqual(jobs[0].subscription_input, {"threshold": 3})
+        self.assertEqual(jobs[0].trigger.subscription_input, {"threshold": 3})
 
         await self.repo.set_subscription_id(job.id, "sub-2")
         self.assertEqual(await self.repo.list_event_jobs_for_subscription("sub-1"), [])

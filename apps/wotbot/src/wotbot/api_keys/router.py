@@ -16,6 +16,8 @@ class CreateApiKeyRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     scopes: list[str] = Field(..., min_length=1)
     expires_at: datetime | None = None
+    # Defaults to the creating key's tenant.
+    tenant_id: str | None = None
 
 
 class ApiKeyResponse(BaseModel):
@@ -29,6 +31,7 @@ class ApiKeyResponse(BaseModel):
     expires_at: datetime | None = None
     last_used_at: datetime | None = None
     is_active: bool
+    tenant_id: str
 
 
 class CreateApiKeyResponse(BaseModel):
@@ -48,6 +51,7 @@ def _serialize_api_key(record) -> dict[str, Any]:
         "expires_at": record.expires_at.isoformat() if record.expires_at else None,
         "last_used_at": record.last_used_at.isoformat() if record.last_used_at else None,
         "is_active": record.is_active,
+        "tenant_id": record.tenant_id,
     }
 
 
@@ -62,6 +66,7 @@ def create_key(
         name=body.name,
         scopes=body.scopes,
         expires_at=body.expires_at,
+        tenant_id=body.tenant_id,
     )
 
     return {
@@ -73,24 +78,28 @@ def create_key(
 @router.get("/keys")
 def list_keys(
     session: SessionDep,
-    user: User = Depends(require_scopes(["keys:manage"])),
+    _user: User = Depends(require_scopes(["keys:manage"])),
 ) -> dict[str, Any]:
-    records = ApiKeyManagementService(session).list_for_user(user.user_id)
-    return {"items": [_serialize_api_key(record) for record in records]}
+    records = ApiKeyManagementService(session).list()
+    return {
+        "items": [
+            {**_serialize_api_key(record), "owner_email": record.owner_email} for record in records
+        ]
+    }
 
 
 @router.get("/keys/scopes")
 def list_key_scopes(
     _user: User = Depends(require_scopes(["keys:manage"])),
 ) -> dict[str, list[str]]:
-    return {"items": list(API_KEY_SCOPES)}
+    return {"items": [s for s in API_KEY_SCOPES if s != "platform:manage"]}
 
 
 @router.delete("/keys/{key_id}")
 def revoke_key(
     key_id: str,
     session: SessionDep,
-    user: User = Depends(require_scopes(["keys:manage"])),
+    _user: User = Depends(require_scopes(["keys:manage"])),
 ) -> dict[str, str]:
-    ApiKeyManagementService(session).revoke_for_user(key_id, user.user_id)
+    ApiKeyManagementService(session).revoke(key_id)
     return {"id": key_id, "status": "revoked"}

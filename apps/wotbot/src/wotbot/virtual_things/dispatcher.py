@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.settings import Settings
+from wotbot.tenants.policy import load_policy
+from wotbot.tenants.thing_ids import internal_thing_id
 from wotbot.virtual_things.cache import get_cached_value, set_cached_value
 from wotbot.virtual_things.handler import (
     RESULT_PREFIX,
@@ -48,12 +51,18 @@ class VirtualThingDispatcher:
             affordance_type="property",
             affordance_name=property_name,
         )
+        (await asyncio.to_thread(load_policy, binding.tenant_id)).require(
+            "virtual_things", *(["code_execution"] if binding.kind != "record" else [])
+        )
         if binding.kind == "record":
             return self._record_store.read_property(thing_id, property_name)
         if binding.kind != "computed":
             raise KeyError(property_name)
 
-        cache_key = f"{thing_id}:property:{property_name}:shared:{binding.shared_state_version}"
+        cache_key = (
+            f"{internal_thing_id(thing_id, binding.tenant_id)}:property:{property_name}"
+            f":shared:{binding.shared_state_version}"
+        )
         cached = get_cached_value(cache_key)
         if cached.found:
             logger.debug("virtual read %s/%s cache=hit", thing_id, property_name)
@@ -82,6 +91,11 @@ class VirtualThingDispatcher:
             thing_id=thing_id,
             affordance_type="action",
             affordance_name=action_name,
+        )
+        (await asyncio.to_thread(load_policy, binding.tenant_id)).require(
+            "virtual_things",
+            "thing_operations",
+            *(["code_execution"] if binding.kind != "record" else []),
         )
         if binding.kind == "record":
             return self._record_store.invoke_action(thing_id, action_name, input_data)
@@ -150,6 +164,9 @@ class VirtualThingDispatcher:
             thing_id=thing_id,
             affordance_type="event",
             affordance_name=event_name,
+        )
+        (await asyncio.to_thread(load_policy, binding.tenant_id)).require(
+            "virtual_things", "code_execution"
         )
         if binding.kind != "emitted":
             raise KeyError(event_name)

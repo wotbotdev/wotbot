@@ -12,7 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from wotbot.core.api_dependencies import verify_internal_api_key
+from wotbot.auth.dependencies import ui_caller
 from wotbot.core.config_report import build_config_report
 from wotbot.core.settings import Settings
 
@@ -40,6 +40,6 @@ def _resolve_settings(request: Request) -> Settings:
     return settings
 
 
-@router.get("/config", dependencies=[Depends(verify_internal_api_key)])
+@router.get("/config", dependencies=[Depends(ui_caller("platform:manage"))])
 def get_config(request: Request) -> dict[str, Any]:
     return build_config_report(_resolve_settings(request), version=_backend_version())

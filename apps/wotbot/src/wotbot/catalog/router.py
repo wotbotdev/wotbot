@@ -1,16 +1,20 @@
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from wotbot.auth import User, require_scopes
 from wotbot.catalog import serialize_thing, validate_document
+from wotbot.catalog.addressing import ThingInPath, is_service, own_document
 from wotbot.catalog.credentials.router import router as credentials_router
 from wotbot.catalog.enrichment import (
     EnrichmentError,
     enrich_thing_document,
     load_enrichment_config,
 )
-from wotbot.catalog.ids import decode_thing_id
+from wotbot.catalog.models import Thing
+from wotbot.catalog.sharing import Share, ThingShare, list_shares, replace_shares
 from wotbot.catalog.service import (
     ThingCatalogQueryService,
     ThingCatalogWriteService,
@@ -22,27 +26,51 @@ from wotbot.core.settings import Settings
 router = APIRouter(prefix="/api", tags=["things"])
 
 
+class ShareBody(BaseModel):
+    # None shares the Thing with everyone in the tenant.
+    user_id: str | None = None
+    level: Literal["view", "use"]
+
+
+class SharesBody(BaseModel):
+    shares: list[ShareBody] = Field(default_factory=list)
+
+
+def _share_view(share: ThingShare) -> dict[str, Any]:
+    return {
+        "user_id": share.user_id,
+        "level": share.level,
+        "created_by": share.created_by,
+        "created_at": share.created_at.isoformat() if share.created_at else None,
+    }
+
+
+def _require_thing(session: Any, thing_id: str) -> None:
+    if session.scalar(select(Thing.id).where(Thing.id == thing_id)) is None:
+        raise HTTPException(status_code=404, detail=f"Thing '{thing_id}' was not found")
+
+
 @router.get("/things/{thing_id}/properties")
 def list_thing_properties(
-    thing_id: str,
+    thing_id: ThingInPath,
     session: SessionDep,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
     return ThingCatalogQueryService(session).list_affordances(
-        decode_thing_id(thing_id),
+        thing_id,
         "properties",
     )
 
 
 @router.get("/things/{thing_id}/properties/{name}")
 def get_thing_property(
-    thing_id: str,
+    thing_id: ThingInPath,
     name: str,
     session: SessionDep,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
     return ThingCatalogQueryService(session).get_affordance(
-        decode_thing_id(thing_id),
+        thing_id,
         "properties",
         name,
     )
@@ -50,25 +78,25 @@ def get_thing_property(
 
 @router.get("/things/{thing_id}/actions")
 def list_thing_actions(
-    thing_id: str,
+    thing_id: ThingInPath,
     session: SessionDep,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
     return ThingCatalogQueryService(session).list_affordances(
-        decode_thing_id(thing_id),
+        thing_id,
         "actions",
     )
 
 
 @router.get("/things/{thing_id}/actions/{name}")
 def get_thing_action(
-    thing_id: str,
+    thing_id: ThingInPath,
     name: str,
     session: SessionDep,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
     return ThingCatalogQueryService(session).get_affordance(
-        decode_thing_id(thing_id),
+        thing_id,
         "actions",
         name,
     )
@@ -76,25 +104,25 @@ def get_thing_action(
 
 @router.get("/things/{thing_id}/events")
 def list_thing_events(
-    thing_id: str,
+    thing_id: ThingInPath,
     session: SessionDep,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
     return ThingCatalogQueryService(session).list_affordances(
-        decode_thing_id(thing_id),
+        thing_id,
         "events",
     )
 
 
 @router.get("/things/{thing_id}/events/{name}")
 def get_thing_event(
-    thing_id: str,
+    thing_id: ThingInPath,
     name: str,
     session: SessionDep,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
     return ThingCatalogQueryService(session).get_affordance(
-        decode_thing_id(thing_id),
+        thing_id,
         "events",
         name,
     )
@@ -107,9 +135,9 @@ def list_owned_things(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=25, ge=1, le=200),
     origin_kind: str = Query(default=""),
-    _user: User = Depends(require_scopes(["things:read"])),
+    user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
-    return ThingCatalogQueryService(session).list_owned_things(
+    return ThingCatalogQueryService(session, internal=is_service(user)).list_owned_things(
         query=q,
         page=page,
         per_page=per_page,
@@ -117,9 +145,54 @@ def list_owned_things(
     )
 
 
+@router.get("/thing-shares/{thing_id:path}")
+def get_thing_shares(
+    thing_id: ThingInPath,
+    session: SessionDep,
+    _user: User = Depends(require_scopes(["things:write"])),
+) -> dict[str, Any]:
+    """Who may view or use the Thing, besides those who may change Things."""
+    _require_thing(session, thing_id)
+    shares = list_shares(session, thing_id)
+    return {"thing_id": thing_id, "shares": [_share_view(s) for s in shares]}
+
+
+@router.put("/thing-shares/{thing_id:path}")
+def put_thing_shares(
+    thing_id: ThingInPath,
+    body: SharesBody,
+    session: SessionDep,
+    user: User = Depends(require_scopes(["things:write"])),
+) -> dict[str, Any]:
+    """Replace the Thing's shares: a user, or everyone (no user), to view or use it."""
+    from wotbot.users.models import UserAccount
+
+    grantees = [share.user_id for share in body.shares]
+    if len(set(grantees)) != len(grantees):
+        raise HTTPException(status_code=422, detail="Each user, and everyone, may appear once")
+    named = {grantee for grantee in grantees if grantee is not None}
+    known = set(session.scalars(select(UserAccount.id).where(UserAccount.id.in_(named))))
+    if named - known:
+        raise HTTPException(
+            status_code=422,
+            detail="Unknown users in this tenant: " + ", ".join(sorted(named - known)),
+        )
+    try:
+        shares = replace_shares(
+            session,
+            thing_id,
+            [Share(user_id=share.user_id, level=share.level) for share in body.shares],
+            created_by=user.account_id or user.user_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Thing '{thing_id}' was not found") from exc
+    session.commit()
+    return {"thing_id": thing_id, "shares": [_share_view(s) for s in shares]}
+
+
 @router.post("/things/{thing_id:path}/enrich")
 async def enrich_owned_thing(
-    thing_id: str,
+    thing_id: ThingInPath,
     request: Request,
     body: dict[str, Any] = Body(...),
     _user: User = Depends(require_scopes(["things:write"])),
@@ -127,14 +200,15 @@ async def enrich_owned_thing(
     document = body.get("document")
     if not isinstance(document, dict):
         raise HTTPException(status_code=422, detail="Body must include a document object")
-    decode_thing_id(thing_id)
 
     settings = getattr(request.app.state, "settings", None)
     if not isinstance(settings, Settings):
         settings = Settings()
 
     config = load_enrichment_config(settings.thing_enrichment_config_path)
-    llm = make_llm(settings)
+    from wotbot.tenants.profiles import tenant_settings
+
+    llm = make_llm(tenant_settings(settings))
     try:
         result = await enrich_thing_document(
             document,
@@ -157,46 +231,64 @@ async def enrich_owned_thing(
 
 @router.get("/things/{thing_id:path}")
 def get_owned_thing(
-    thing_id: str,
+    thing_id: ThingInPath,
     session: SessionDep,
-    _user: User = Depends(require_scopes(["things:read"])),
+    user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
-    return ThingCatalogQueryService(session).get_owned_thing(decode_thing_id(thing_id))
+    return ThingCatalogQueryService(session, internal=is_service(user)).get_owned_thing(thing_id)
+
+
+def _from_service(session: Any, thing_id: str, document: dict[str, Any]) -> dict[str, Any]:
+    """The document to store for a service: of an existing or a virtual Thing only.
+
+    Otherwise the servient could bring back a Thing whose definition is gone.
+    """
+    from wotbot.virtual_things.db import VirtualThing
+
+    if not any(
+        session.scalar(select(model.id).where(model.id == thing_id))
+        for model in (Thing, VirtualThing)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Services can only write existing Things or those of a virtual Thing definition",
+        )
+    return own_document(document)
 
 
 @router.post("/things", status_code=201)
 def create_owned_thing(
     session: SessionDep,
     document: dict[str, Any] = Body(...),
-    _user: User = Depends(require_scopes(["things:write"])),
+    user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
-    sanitized = validate_document(document)
-    record = ThingCatalogWriteService(session).create(sanitized)
+    if is_service(user):
+        raise HTTPException(status_code=403, detail="Services write a Thing under its own address")
+    record = ThingCatalogWriteService(session).create(validate_document(document))
     return serialize_thing(record, include_document=True)
 
 
 @router.put("/things/{thing_id:path}")
 def update_owned_thing(
-    thing_id: str,
+    thing_id: ThingInPath,
     session: SessionDep,
     document: dict[str, Any] = Body(...),
-    _user: User = Depends(require_scopes(["things:write"])),
+    user: User = Depends(require_scopes(["things:write"])),
 ) -> dict[str, Any]:
-    sanitized = validate_document(document)
-    decoded_thing_id = decode_thing_id(thing_id)
-    record = ThingCatalogWriteService(session).update(decoded_thing_id, sanitized)
-    return serialize_thing(record, include_document=True)
+    if is_service(user):
+        document = _from_service(session, thing_id, document)
+    record = ThingCatalogWriteService(session).update(thing_id, validate_document(document))
+    return serialize_thing(record, include_document=True, internal=is_service(user))
 
 
 @router.delete("/things/{thing_id:path}")
 def delete_owned_thing(
-    thing_id: str,
+    thing_id: ThingInPath,
     session: SessionDep,
     _user: User = Depends(require_scopes(["things:delete"])),
 ) -> dict[str, str]:
-    decoded_thing_id = decode_thing_id(thing_id)
-    ThingCatalogWriteService(session).delete(decoded_thing_id)
-    return {"id": decoded_thing_id, "status": "deleted"}
+    ThingCatalogWriteService(session).delete(thing_id)
+    return {"id": thing_id, "status": "deleted"}
 
 
 router.include_router(credentials_router)

@@ -6,6 +6,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from wotbot.virtual_things.builder import (
     VirtualThingBuilder,
     action_definition,
@@ -23,6 +25,8 @@ from wotbot.virtual_things.schemas import (
 from wotbot.virtual_things.store import VirtualThingStateConflict
 from wotbot.virtual_things.validator import VirtualThingValidator
 
+pytestmark = pytest.mark.usefixtures("offline_tenant_policy")
+
 
 def _base_td() -> dict:
     return {
@@ -37,6 +41,7 @@ def _base_td() -> dict:
 
 class _FakeStore:
     def __init__(self, binding):
+        binding.tenant_id = "default"
         self.binding = binding
         self.updated_state = None
         self.updated_shared_state = None
@@ -941,6 +946,7 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_action_shared_state_is_visible_to_cached_property(self):
         property_binding = SimpleNamespace(
             id="property-binding",
+            tenant_id="default",
             thing_id="virtual:things:controller",
             affordance_type="property",
             affordance_name="temperature",
@@ -957,6 +963,7 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         )
         action_binding = SimpleNamespace(
             id="action-binding",
+            tenant_id="default",
             thing_id="virtual:things:controller",
             affordance_type="action",
             affordance_name="refresh",
@@ -1006,6 +1013,7 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_action_shared_state_conflict_is_not_retried(self):
         binding = SimpleNamespace(
             id="action-binding",
+            tenant_id="default",
             thing_id="virtual:things:controller",
             affordance_type="action",
             affordance_name="refresh",

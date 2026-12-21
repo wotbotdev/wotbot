@@ -11,7 +11,6 @@ from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from wotbot.auth import User, get_current_user
 from wotbot.core.database import get_session_factory
@@ -21,14 +20,7 @@ from wotbot.panels.models import PanelData
 from wotbot.panels.router import router
 from wotbot.panels.service import PanelService
 
-pytestmark = pytest.mark.integration
-
-
-@pytest.fixture(autouse=True)
-def environment(jobs_integration_environment):
-    with get_session_factory()() as session:
-        session.execute(text("TRUNCATE panels, panel_data CASCADE"))
-        session.commit()
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("jobs_integration_environment")]
 
 
 def snapshot(value):
@@ -154,7 +146,7 @@ def test_panel_routes_pin_and_render_attached_data_without_returning_payload_in_
     app.include_router(router)
     # Exercise the actual guards and handlers with an authenticated operator.
     app.dependency_overrides[get_current_user] = lambda: User(
-        user_id="panel-test", scopes=["things:read", "things:write"]
+        tenant_id="default", user_id="panel-test", scopes=["things:read", "things:write"]
     )
     with TestClient(app) as client:
         response = client.post(

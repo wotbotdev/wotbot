@@ -5,8 +5,9 @@ import io
 import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -59,6 +60,8 @@ from wotbot.jobs.schedule import (
 )
 from wotbot.jobs.service import JobService
 from wotbot.jobs.stores import JobNotWaitingForInput
+
+pytestmark = pytest.mark.usefixtures("offline_tenant_policy")
 
 
 def update_job_request(**values):
@@ -648,6 +651,9 @@ class _FakeRepo:
         self.finished_runs = []
         self.disabled = []
 
+    async def get_job_tenant(self, job_id: str) -> str | None:
+        return "default" if job_id == self.job.id else None
+
     async def get_job(self, job_id: str) -> Job:
         if job_id != self.job.id:
             raise KeyError(job_id)
@@ -660,6 +666,7 @@ class _FakeRepo:
         source: JobRunSource,
         trigger_payload: dict,
         now: datetime,
+        expected_revision: int | None = None,
     ) -> JobRun | None:
         self.started_runs.append(
             {
@@ -688,6 +695,7 @@ class _FakeRepo:
         client_reply_id: str | None,
         previous_run_id: str | None,
         now: datetime,
+        expected_revision: int | None = None,
     ) -> JobRun:
         self.started_runs.append(
             {
@@ -920,11 +928,15 @@ class JobExecutorTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repo.finished_runs[0]["error"], "ValueError: after write")
         self.assertEqual(repo.finished_runs[0]["result"]["wot_calls"], calls)
 
+    @patch("wotbot.jobs.executor.require_visible_thing", new=lambda _: None)
     async def test_event_analysis_job_injects_decoded_event_payload(self) -> None:
         repo = _FakeRepo(
             _job(
                 action_kind=JobActionKind.ANALYSIS,
                 prompt=None,
+                trigger_kind=JobTriggerKind.EVENT,
+                thing_id="virtual:things:counter",
+                event_name="tick",
                 analysis_code="print({'counter': event_payload['counter']})",
             )
         )
@@ -1255,6 +1267,12 @@ class _FakeServiceRepo:
     async def get_job_by_thread_id_any(self, job_thread_id: str) -> Job:
         return await self.get_job_by_thread_id(job_thread_id)
 
+    async def list_jobs_everywhere(self) -> list[Job]:
+        return self.jobs
+
+    async def get_job_tenant(self, job_id: str) -> str | None:
+        return "default"
+
     async def list_jobs(self, created_from_thread_id: str | None = None) -> list[Job]:
         if created_from_thread_id is None:
             return self.jobs
@@ -1320,6 +1338,9 @@ class _FakeServiceRepo:
         self.jobs = [self.job if job.id == job_id else job for job in self.jobs]
         return self.job
 
+    async def list_event_jobs_for_subscription(self, subscription_id: str) -> list[Job]:
+        return [job for job in self.jobs if job.subscription_id == subscription_id and job.enabled]
+
     async def set_subscription_id(self, job_id: str, subscription_id: str | None) -> None:
         self.subscription_updates.append((job_id, subscription_id))
         if job_id != self.job.id:
@@ -1378,7 +1399,7 @@ class _FakeRecordStore:
         self.delete_error = delete_error
         self.existing = set(existing or set())
 
-    def thing_exists(self, thing_id: str) -> bool:
+    def thing_exists(self, thing_id: str, *, source_job_id: str) -> bool:
         return thing_id in self.existing
 
     def create_or_update_thing(self, **kwargs):
@@ -1388,7 +1409,7 @@ class _FakeRecordStore:
         self.existing.add(kwargs["thing_id"])
         return {"thing_id": kwargs["thing_id"]}
 
-    def delete_thing(self, thing_id: str) -> None:
+    def delete_thing(self, thing_id: str, *, source_job_id: str) -> None:
         self.deleted.append(thing_id)
         if self.delete_error is not None:
             raise self.delete_error
@@ -1907,7 +1928,7 @@ class JobServiceTaskiqTestCase(unittest.IsolatedAsyncioTestCase):
                 schedule_kind=None,
                 interval_seconds=None,
                 next_run_at=None,
-                subscription_id="sub-1",
+                subscription_id="sub-of-another-job",
             ),
             create_error=RuntimeError("db down"),
         )
@@ -2167,7 +2188,8 @@ class JobServiceTaskiqTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime_client.subscribed[0]["thing_id"], "thing-1")
         self.assertEqual(runtime_client.subscribed[0]["event_name"], "changed")
         self.assertEqual(runtime_client.subscribed[0]["subscription_input"], {"threshold": 3})
-        self.assertEqual(repo.subscription_updates, [("job-1", "sub-1")])
+        self.assertEqual(repo.updated, [("job-1", {"enabled": True, "subscription_id": "sub-1"})])
+        self.assertEqual(repo.subscription_updates, [])
         self.assertEqual(
             repo.resource_health_updates,
             [("job-1", "event_subscription", "healthy", None)],
@@ -2239,6 +2261,59 @@ class JobResourceManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(schedule.synced, 1)
         self.assertEqual(record_store.created[0]["thing_id"], "virtual:records:morning")
+
+    async def test_tenant_sync_reports_subscription_failures_for_retry(self):
+        from wotbot.jobs.resources.event_subscriptions import EventSubscriptionReconciler
+
+        repo = _FakeEventRepo(
+            [
+                _job(
+                    trigger_kind=JobTriggerKind.EVENT,
+                    schedule_kind=None,
+                    interval_seconds=None,
+                    next_run_at=None,
+                    thing_id="thing-1",
+                    event_name="overheated",
+                    subscription_id="old-sub",
+                )
+            ]
+        )
+        runtime = AsyncMock()
+        sync = EventSubscriptionReconciler(repo=repo, runtime_client=runtime)
+        runtime.remove_subscription.side_effect = RuntimeError("remove failed")
+        with self.assertRaisesRegex(RuntimeError, "remove failed"):
+            await sync.sync(only_tenant="default")
+        runtime.subscribe_event.assert_not_awaited()
+        runtime.remove_subscription.side_effect = None
+        runtime.subscribe_event.side_effect = RuntimeError("subscribe failed")
+        with self.assertRaisesRegex(RuntimeError, "subscribe failed"):
+            await sync.sync(only_tenant="default")
+        self.assertEqual(repo.subscription_updates, [])
+
+    async def test_failing_cleanup_does_not_stop_the_sync_of_other_jobs(self) -> None:
+        from wotbot.jobs.resources.event_subscriptions import EventSubscriptionReconciler
+
+        def event_job(job_id: str) -> Job:
+            return _job(
+                trigger_kind=JobTriggerKind.EVENT,
+                schedule_kind=None,
+                interval_seconds=None,
+                next_run_at=None,
+                thing_id="thing-1",
+                event_name="overheated",
+                subscription_id=f"sub-{job_id}",
+            ).model_copy(update={"id": job_id})
+
+        repo = _FakeEventRepo([event_job("not-allowed"), event_job("allowed")])
+        runtime = AsyncMock()
+        runtime.remove_subscription.side_effect = RuntimeError("runtime restarting")
+        runtime.subscribe_event.return_value = {"subscription_id": "new-sub"}
+        sync = EventSubscriptionReconciler(repo=repo, runtime_client=runtime)
+        policies = [Mock(**{"allows.return_value": allowed}) for allowed in (False, True)]
+        with patch("wotbot.tenants.policy.load_policy", side_effect=policies):
+            self.assertEqual(await sync.sync(), 1)
+        # The first keeps its subscription ID, so that the next sync removes it.
+        self.assertEqual(repo.subscription_updates, [("allowed", "new-sub")])
 
     async def test_sync_event_subscriptions_replaces_stale_subscription(self) -> None:
         repo = _FakeEventRepo(
@@ -2389,6 +2464,9 @@ class _FakeEventRepo:
 
     async def list_enabled_event_jobs(self) -> list[Job]:
         return [job for job in self.jobs if job.enabled]
+
+    async def get_job_tenant(self, job_id: str) -> str | None:
+        return "default"
 
     async def set_subscription_id(self, job_id: str, subscription_id: str | None) -> None:
         self.subscription_updates.append((job_id, subscription_id))
@@ -2718,7 +2796,8 @@ class JobsEventsRouteTestCase(unittest.TestCase):
         class FakeService:
             async def subscribe_run_events(self, *, last_event_id=None):
                 self.last_event_id = last_event_id
-                yield "1-0", {"job": {"id": "job-1"}}
+                yield "1-0", {"job": {"id": "job-1"}, "tenant_id": "default"}
+                yield "2-0", {"job": {"id": "job-2"}, "tenant_id": "alpha"}
 
         fake_service = FakeService()
         app = FastAPI()
@@ -2731,4 +2810,6 @@ class JobsEventsRouteTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("id: 1-0", response.text)
         self.assertIn('"job"', response.text)
+        # Another tenant's events never reach this subscriber.
+        self.assertNotIn("job-2", response.text)
         self.assertEqual(fake_service.last_event_id, "0-0")

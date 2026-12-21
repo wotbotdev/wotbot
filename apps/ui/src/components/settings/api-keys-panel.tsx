@@ -28,6 +28,7 @@ import { Separator } from '@/components/ui/separator';
 
 const DEFAULT_SCOPES = [
   'things:read',
+  'things:operate',
   'things:write',
   'things:delete',
   'search:read',
@@ -42,6 +43,8 @@ interface ApiKey {
   name: string;
   scopes: string[];
   user_id: string;
+  /** The account the key belongs to; null for keys made without one. */
+  owner_email: string | null;
   created_at: string;
   updated_at: string;
   expires_at: string | null;
@@ -157,7 +160,8 @@ export function ApiKeysPanel() {
               <h3 className="text-lg font-medium">API keys</h3>
             </div>
             <p className="text-sm text-muted-foreground">
-              Create and manage API keys for programmatic access.
+              Create API keys for programmatic access, and revoke any key of
+              this tenant.
             </p>
           </div>
           <Button onClick={() => setCreateOpen(true)}>
@@ -208,7 +212,8 @@ export function ApiKeysPanel() {
                       </Badge>
                     ))}
                   </div>
-                  <div className="mt-3 flex gap-4 text-xs text-muted-foreground">
+                  <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    <span>Belongs to {k.owner_email ?? 'no account'}</span>
                     <span>Created {formatDate(k.created_at)}</span>
                     <span>Last used {formatDate(k.last_used_at)}</span>
                     {k.expires_at && (

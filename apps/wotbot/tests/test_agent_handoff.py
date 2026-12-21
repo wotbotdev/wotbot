@@ -8,6 +8,7 @@ flag-off graph is structurally identical to the single-branch graph.
 import logging
 import unittest
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.types import Command
@@ -15,6 +16,8 @@ from langgraph.types import Command
 from wotbot.agent.builder import build_graph
 from wotbot.agent.nodes import IntentClassification, make_dispatch_node
 from wotbot.agent.tools.route_to import make_route_to_tool
+
+pytestmark = pytest.mark.usefixtures("no_tenant_guidance")
 
 _ACTION_LLM_NODES = {"control_llm", "analysis_llm", "jobs_llm", "virtual_things_llm"}
 

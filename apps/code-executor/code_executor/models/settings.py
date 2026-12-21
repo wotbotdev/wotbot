@@ -21,7 +21,11 @@ class Settings(BaseSettings):
 
     # Security
     internal_api_key: str = ""
+    # Run each session as a Unix user of its own (see ``session_users``). Needs
+    # root with a few capabilities, as deploy/compose.yaml grants. Without it
+    # all sessions share one user, and code can reach the files of the others.
+    isolate_sessions: bool = False
 
-    # WoT runtime access for sandbox WoT client
-    wot_runtime_url: str = "http://localhost:3003"
-    wot_runtime_api_token: str = ""
+    # The WoTBot service, through which the sandbox's ``wot`` client reaches
+    # devices with the per-execution token it is given (never a service token).
+    wotbot_url: str = "http://localhost:8123"

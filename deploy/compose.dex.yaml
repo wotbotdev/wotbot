@@ -1,0 +1,63 @@
+# Optional operator-managed Dex deployment. Keep secret files outside this checkout.
+services:
+  dex-postgres:
+    image: pgvector/pgvector:0.8.2-pg17
+    environment:
+      POSTGRES_DB: dex
+      POSTGRES_USER: dex
+      POSTGRES_PASSWORD_FILE: /run/secrets/dex_database
+    secrets: [dex_database]
+    volumes:
+      - dex-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "dex", "-d", "dex"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [dex-private]
+    restart: unless-stopped
+
+  dex-persistent:
+    image: ghcr.io/dexidp/dex:v2.41.1
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        gomplate -f /etc/dex/production.tmpl -o /tmp/config.yaml
+        exec dex serve /tmp/config.yaml
+    environment:
+      DEX_ISSUER: "${DEX_ISSUER:?Set the public Dex issuer}"
+      DEX_EXTRA_UI_ORIGINS: "${DEX_EXTRA_UI_ORIGINS:-[]}"
+      DEX_UI_ORIGIN: "${PUBLIC_UI_ORIGIN:?Set the public UI origin}"
+    volumes:
+      - ./dex/production.tmpl:/etc/dex/production.tmpl:ro
+    tmpfs: ["/tmp"]
+    secrets: [dex_database, dex_client, dex_accounts]
+    ports:
+      - "127.0.0.1:${DEX_PORT:-5556}:5556"
+    depends_on:
+      dex-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5558/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [dex-private, frontend-internal]
+    restart: unless-stopped
+
+secrets:
+  dex_database:
+    file: "${DEX_DATABASE_FILE:?Supply a private database password file}"
+  dex_accounts:
+    file: "${DEX_ACCOUNTS_FILE:?Supply a private accounts file}"
+  dex_client:
+    file: "${DEX_CLIENT_FILE:?Supply a private OIDC client secret file}"
+
+networks:
+  dex-private:
+    internal: true
+  frontend-internal:
+
+volumes:
+  dex-data:

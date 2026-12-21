@@ -12,13 +12,14 @@ try:
 except ImportError:  # pragma: no cover - exercised when optional dep is absent locally.
     AsyncPostgresSaver = None  # type: ignore[assignment]
 
+from wotbot.api.artifacts import router as artifacts_router
 from wotbot.agent import build_graph
 from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS
 from wotbot.api.wot_runtime import router as wot_runtime_router
 from wotbot.api_keys.router import router as api_keys_router
 from wotbot.auth.router import router as me_router
 from wotbot.catalog.router import router as things_router
-from wotbot.core.api_dependencies import verify_internal_api_key
+from wotbot.auth.dependencies import ui_caller
 from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.config_router import router as config_router
 from wotbot.core.database import get_connection_pool, init_db, psycopg_conninfo
@@ -33,6 +34,10 @@ from wotbot.jobs.service import JobService
 from wotbot.media.routes import create_media_router
 from wotbot.panels.router import router as panels_router
 from wotbot.search.router import router as search_router
+from wotbot.tenants.router import router as tenants_router
+from wotbot.tenants.reconciliation import reconciliation_worker
+from wotbot.users.auth_router import router as auth_router
+from wotbot.users.router import router as users_router
 from wotbot.threads.routes import create_threads_router
 from wotbot.threads.runs import RunRegistry
 from wotbot.virtual_things.routes import router as virtual_things_router
@@ -111,7 +116,8 @@ async def lifespan(app: FastAPI):
     )
 
     try:
-        llm = make_llm(settings)
+        from wotbot.tenants.profiles import resolve
+        from wotbot.tenants.policy import current_policy
 
         async with _checkpoint_saver_context(
             settings=settings,
@@ -120,25 +126,38 @@ async def lifespan(app: FastAPI):
             logger.info("Using LangGraph Postgres saver for checkpoints")
             checkpointer = saver
             app.state.checkpointer = checkpointer
-            reasoning_effort = settings.reasoning_effort
-            graph = build_graph(
-                llm=llm,
-                registry_tools=REGISTRY_TOOLS,
-                local_tools=LOCAL_TOOLS,
-                max_tokens=settings.max_context_tokens,
-                checkpointer=checkpointer,
-                parallel_tool_calls=settings.parallel_tool_calls,
-                # Inert in this process: the frame registry is per-process
-                # in-memory state written only by the LiveKit agent worker, so
-                # the lookup here always comes back empty. Kept in step with the
-                # worker's graph so the two stay identical if the registry ever
-                # becomes shared.
-                camera_frames_enabled=settings.openai_model_supports_vision,
-                handoff_enabled=settings.agent_handoff_enabled,
-                reasoning_effort=reasoning_effort if reasoning_effort.enabled else None,
-                agent_system_prompt_extra=settings.agent_system_prompt_extra,
-            )
-            graph = graph.with_config(recursion_limit=settings.recursion_limit)
+            graphs = {}
+
+            def graph_for_profile():
+                name = current_policy().profile
+                if name in graphs:
+                    return graphs[name]
+                settings = resolve(app.state.agent_settings, name)
+                llm = make_llm(settings)
+                reasoning_effort = settings.reasoning_effort
+                graph = build_graph(
+                    llm=llm,
+                    registry_tools=REGISTRY_TOOLS,
+                    local_tools=LOCAL_TOOLS,
+                    max_tokens=settings.max_context_tokens,
+                    checkpointer=checkpointer,
+                    parallel_tool_calls=settings.parallel_tool_calls,
+                    # Inert in this process: the frame registry is per-process
+                    # in-memory state written only by the LiveKit agent worker, so
+                    # the lookup here always comes back empty. Kept in step with the
+                    # worker's graph so the two stay identical if the registry ever
+                    # becomes shared.
+                    camera_frames_enabled=settings.openai_model_supports_vision,
+                    handoff_enabled=settings.agent_handoff_enabled,
+                    reasoning_effort=reasoning_effort if reasoning_effort.enabled else None,
+                    agent_system_prompt_extra=settings.agent_system_prompt_extra,
+                )
+                graph = graph.with_config(recursion_limit=settings.recursion_limit)
+                graphs[name] = graph
+                return graph
+
+            app.state.graph_for_profile = graph_for_profile
+            graph = graph_for_profile()
             app.state.graph = graph
 
             logger.info(
@@ -173,12 +192,14 @@ async def lifespan(app: FastAPI):
                             registry=run_registry,
                             settings=settings,
                         )
+                        runtime.graph_for_profile = graph_for_profile
                         app.state.agent_runtime = runtime
                         app.state.a2a_runtime = A2ARuntime(service=runtime)
                         await runtime.start()
                         stack.push_async_callback(runtime.close)
                         for mcp_runtime in mcp_runtimes:
                             await stack.enter_async_context(mcp_runtime.lifespan())
+                    await stack.enter_async_context(reconciliation_worker(app.state))
                     yield
             finally:
                 app.state.a2a_runtime = None
@@ -204,10 +225,17 @@ app.include_router(wot_runtime_router)
 app.include_router(discovery_router)
 app.include_router(panels_router)
 app.include_router(virtual_things_router)
+app.include_router(tenants_router)
+app.include_router(users_router)
+app.include_router(artifacts_router)
+app.include_router(auth_router)
 
 
 def _current_settings() -> AgentSettings | None:
-    return getattr(app.state, "agent_settings", None)
+    from wotbot.tenants.profiles import tenant_settings
+
+    settings = getattr(app.state, "agent_settings", None)
+    return tenant_settings(settings) if settings is not None else None
 
 
 def _current_checkpointer() -> Any | None:
@@ -216,7 +244,10 @@ def _current_checkpointer() -> Any | None:
 
 def _current_graph() -> Any | None:
     # The compiled graph, already carrying recursion_limit via with_config().
-    return getattr(app.state, "graph", None)
+    factory = getattr(app.state, "graph_for_profile", None)
+    return (
+        factory() if factory and app.state.graph is not None else getattr(app.state, "graph", None)
+    )
 
 
 @app.get("/health")
@@ -227,7 +258,7 @@ async def health():
 app.include_router(
     create_media_router(
         get_settings=_current_settings,
-        verify_internal_api_key=verify_internal_api_key,
+        authorize=ui_caller("agent:invoke"),
     )
 )
 # One registry for every entry point that can start a graph run (chat UI and
@@ -237,7 +268,7 @@ app.state.run_registry = run_registry
 app.include_router(
     create_threads_router(
         get_checkpointer=_current_checkpointer,
-        verify_internal_api_key=verify_internal_api_key,
+        authorize=ui_caller("agent:invoke"),
         get_graph=_current_graph,
         get_settings=_current_settings,
         run_registry=run_registry,

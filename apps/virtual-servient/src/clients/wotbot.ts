@@ -10,7 +10,9 @@ function headers(): Record<string, string> {
   };
 }
 
-const VIRTUAL_THING_PREFIX = "virtual:things:";
+// WoTBot names Things of all tenants to this service by an internal ID,
+// "urn:wotbot:thing:<tenant>:<Thing ID>". Every ID here is one of those.
+const VIRTUAL_THING_ID = /^urn:wotbot:thing:[^:]+:virtual:things:/;
 
 function apiUrl(path: string): string {
   return `${config.registryUrl}${path}`;
@@ -23,11 +25,12 @@ function unwrapValue(payload: unknown): unknown {
   return payload;
 }
 
-/** Fetches active virtual Thing definitions from wotbot. */
+/** Fetches active and disabled virtual Thing definitions from wotbot. */
 export async function fetchDefinitions(): Promise<VirtualThingDefinition[]> {
   const response = await axios.get(
     apiUrl("/api/virtual-things/servient/definitions"),
     {
+      params: { include_disabled: true },
       headers: headers(),
       timeout: config.requestTimeoutMs,
     },
@@ -48,6 +51,7 @@ export async function fetchDefinition(
         `/api/virtual-things/servient/definitions/${encodeURIComponent(thingId)}`,
       ),
       {
+        params: { include_disabled: true },
         headers: headers(),
         timeout: config.requestTimeoutMs,
       },
@@ -145,7 +149,7 @@ export async function fetchCatalogThing(
   return payload as ThingDescription;
 }
 
-/** Lists catalog TD ids produced by the virtual servient (virtual:things:). */
+/** Lists the ids of every tenant's catalog TDs that the virtual servient produced. */
 export async function listVirtualCatalogThingIds(): Promise<string[]> {
   const perPage = 200;
   const ids: string[] = [];
@@ -158,10 +162,7 @@ export async function listVirtualCatalogThingIds(): Promise<string[]> {
     const items = response.data?.items;
     const rows: Array<{ id?: unknown }> = Array.isArray(items) ? items : [];
     for (const row of rows) {
-      if (
-        typeof row.id === "string" &&
-        row.id.startsWith(VIRTUAL_THING_PREFIX)
-      ) {
+      if (typeof row.id === "string" && VIRTUAL_THING_ID.test(row.id)) {
         ids.push(row.id);
       }
     }

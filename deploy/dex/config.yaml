@@ -1,0 +1,47 @@
+# Development sign-in provider for the `login` compose profile (Dex).
+#
+# NOT for production: static users with the password "password", in-memory
+# storage (sessions and keys reset on restart) and a client secret that is
+# public in this repository.
+#
+# Users (all with the password "password"):
+#   admin@example.org  platform admin (listed in PLATFORM_ADMIN_EMAILS)
+#   ada@example.org    invite in Platform administration > Tenants > Administrators
+#   mia@example.org    invite as member in Settings > Users as Ada
+issuer: http://localhost:5556/dex
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+
+enablePasswordDB: true
+
+staticClients:
+  - id: wotbot-ui
+    name: WoTBot
+    secret: wotbot-dev-secret
+    redirectURIs:
+      - http://localhost:3000/api/auth/callback
+      - http://alpha.localhost:3000/api/auth/callback
+      - http://beta.localhost:3000/api/auth/callback
+      - http://proxy.localhost:3000/api/auth/callback
+
+staticPasswords:
+  - email: admin@example.org
+    # bcrypt of "password"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: admin
+    userID: 6c1b0d0e-8a5c-4f3e-9f63-1d4c8b6f0a01
+  - email: ada@example.org
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: ada
+    userID: 6c1b0d0e-8a5c-4f3e-9f63-1d4c8b6f0a02
+  - email: mia@example.org
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: mia
+    userID: 6c1b0d0e-8a5c-4f3e-9f63-1d4c8b6f0a03

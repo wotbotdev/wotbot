@@ -8,7 +8,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from wotbot.core.api_dependencies import verify_internal_api_key
+from wotbot.auth.actor import current_actor
+from wotbot.auth.dependencies import ui_caller
+from wotbot.jobs.access import may_see_job
 from wotbot.jobs.enums import JobRunEventType
 from wotbot.jobs.record_summary import submitted_record_event_message
 from wotbot.jobs.schemas import (
@@ -20,18 +22,26 @@ from wotbot.jobs.schemas import (
 from wotbot.jobs.stores import JobNotWaitingForInput, JobRunNotCancellable
 from wotbot.threads.messages import checkpoint_thread_state
 from wotbot.threads.store import get_thread
+from wotbot.tenants.context import all_tenants_active, current_tenant_id
 
 router = APIRouter()
+
+# Anyone who may use the agent may create jobs. Each job is private to its
+# creator and to people with jobs:manage; the service enforces that for the
+# caller, whom authorization binds as the current actor.
+_authorize = ui_caller("agent:invoke")
 
 
 @router.post("/jobs")
 async def create_job(payload: CreateJobRequest, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.create_job(payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return job.model_dump(mode="json", by_alias=True)
@@ -42,7 +52,7 @@ async def list_jobs(
     request: Request,
     created_from_thread_id: str | None = Query(default=None),
 ):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     jobs = await service.list_jobs(created_from_thread_id=created_from_thread_id)
     return {"jobs": [job.model_dump(mode="json", by_alias=True) for job in jobs]}
@@ -50,15 +60,26 @@ async def list_jobs(
 
 @router.get("/jobs/events")
 async def stream_job_events(request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     last_event_id = request.headers.get("last-event-id")
+    tenant_id, every_tenant = current_tenant_id(), all_tenants_active()
 
     async def event_stream():
         yield ": connected\n\n"
         async for event_id, event in service.subscribe_run_events(last_event_id=last_event_id):
             if await request.is_disconnected():
                 break
+            try:
+                await _authorize(request)
+            except HTTPException:
+                break
+            if current_tenant_id() != tenant_id or all_tenants_active() != every_tenant:
+                break
+            if not every_tenant and event.get("tenant_id") != tenant_id:
+                continue
+            if not may_see_job(event.get("job") or {}, current_actor()):
+                continue
             payload = json.dumps(event, ensure_ascii=True)
             yield f"id: {event_id}\ndata: {payload}\n\n"
 
@@ -80,7 +101,7 @@ async def list_job_runs(
     limit: int = Query(default=5, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         runs, total = await service.list_job_run_page(
@@ -100,7 +121,7 @@ async def list_job_runs(
 
 @router.get("/jobs/{job_id}/run-events")
 async def list_job_run_events(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         events = await service.list_job_run_events(job_id)
@@ -111,7 +132,7 @@ async def list_job_run_events(job_id: str, request: Request):
 
 @router.get("/jobs/{job_id}/thread")
 async def get_job_thread(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.get_job(job_id)
@@ -153,7 +174,7 @@ async def get_job_thread(job_id: str, request: Request):
 
 @router.post("/jobs/{job_id}/reply")
 async def reply_to_job(job_id: str, payload: ReplyJobRequest, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         return await service.reply_to_job(
@@ -163,15 +184,19 @@ async def reply_to_job(job_id: str, payload: ReplyJobRequest, request: Request):
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="job not found")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except JobNotWaitingForInput as exc:
         raise HTTPException(status_code=409, detail="job is not waiting for input") from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.get_job(job_id)
@@ -182,7 +207,7 @@ async def get_job(job_id: str, request: Request):
 
 @router.patch("/jobs/{job_id}")
 async def update_job(job_id: str, payload: UpdateJobRequest, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.update_job(job_id, payload)
@@ -190,6 +215,8 @@ async def update_job(job_id: str, payload: UpdateJobRequest, request: Request):
         raise HTTPException(status_code=404, detail="job not found")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return job.model_dump(mode="json", by_alias=True)
@@ -197,7 +224,7 @@ async def update_job(job_id: str, payload: UpdateJobRequest, request: Request):
 
 @router.post("/jobs/{job_id}/cancel")
 async def cancel_job(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.cancel_job_run(job_id)
@@ -205,6 +232,8 @@ async def cancel_job(job_id: str, request: Request):
         raise HTTPException(status_code=404, detail="job not found")
     except JobRunNotCancellable as exc:
         raise HTTPException(status_code=409, detail="job has no active run to cancel") from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"ok": True, "job": job.model_dump(mode="json", by_alias=True)}
@@ -212,12 +241,14 @@ async def cancel_job(job_id: str, request: Request):
 
 @router.delete("/jobs/{job_id}")
 async def delete_job(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         job = await service.delete_job(job_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="job not found")
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"ok": True, "job": job.model_dump(mode="json", by_alias=True)}
@@ -225,12 +256,16 @@ async def delete_job(job_id: str, request: Request):
 
 @router.post("/jobs/{job_id}/run", status_code=202)
 async def run_job(job_id: str, request: Request):
-    verify_internal_api_key(request)
+    await _authorize(request)
     service = request.app.state.service
     try:
         result = await service.trigger_job_now(job_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except KeyError:
         raise HTTPException(status_code=404, detail="job not found")
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return result

@@ -3,10 +3,14 @@ import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 import wotbot.api.main as wotbot_app
 from wotbot.core.settings import Settings
+from wotbot.threads.store import ThreadAccess
+
+pytestmark = pytest.mark.usefixtures("offline_tenant_policy")
 
 
 @asynccontextmanager
@@ -127,7 +131,11 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         for logger_name in ("wotbot", "uvicorn", "uvicorn.error", "uvicorn.access"):
             loggers[logger_name].setLevel.assert_called_once_with("DEBUG")
 
-    def test_livekit_token_endpoint_reports_disabled_when_unconfigured(self) -> None:
+    @patch(
+        "wotbot.threads.access.get_thread_access",
+        return_value=ThreadAccess("chat", "default", None),
+    )
+    def test_livekit_token_endpoint_reports_disabled_when_unconfigured(self, _access) -> None:
         self._set_settings(Settings(internal_api_key="test-internal-key"))
 
         response = self.client.post(
@@ -155,7 +163,11 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         self.assertEqual(rtc_response.status_code, 404)
         self.assertEqual(offer_response.status_code, 404)
 
-    def test_livekit_token_endpoint_creates_connection_details(self) -> None:
+    @patch(
+        "wotbot.threads.access.get_thread_access",
+        return_value=ThreadAccess("chat", "default", None),
+    )
+    def test_livekit_token_endpoint_creates_connection_details(self, _access) -> None:
         class FakeLiveKitDetails:
             def as_response(self):
                 return {
@@ -191,7 +203,11 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         self.assertEqual(response.json()["token"], "token-a")
         create_details.assert_called_once_with(settings, thread_id="thread-a")
 
-    def test_livekit_dispatch_endpoint_dispatches_agent(self) -> None:
+    @patch(
+        "wotbot.threads.access.get_thread_access",
+        return_value=ThreadAccess("chat", "default", None),
+    )
+    def test_livekit_dispatch_endpoint_dispatches_agent(self, _access) -> None:
         settings = Settings(
             internal_api_key="test-internal-key",
             livekit_url="ws://livekit:7880",
@@ -220,6 +236,30 @@ class AgentAppRoutesTestCase(unittest.TestCase):
             participant_identity="web-a",
         )
 
+    def test_delete_thread_retains_metadata_and_checkpoints_if_executor_is_unavailable(self):
+        import httpx
+
+        self._set_settings(Settings(internal_api_key="test-internal-key"))
+        saver = AsyncMock()
+        wotbot_app.app.state.checkpointer = saver
+        with (
+            patch(
+                "wotbot.threads.access.get_thread_access",
+                return_value=ThreadAccess("chat", "default", None),
+            ),
+            patch("wotbot.threads.routes.delete_thread_metadata") as delete,
+            patch(
+                "wotbot.clients.code_executor.CodeExecutorClient.delete_session",
+                side_effect=httpx.ConnectError("unavailable"),
+            ),
+        ):
+            response = self.client.delete(
+                "/threads/thread-a", headers={"Authorization": "Bearer test-internal-key"}
+            )
+        self.assertEqual(response.status_code, 503)
+        delete.assert_not_called()
+        saver.adelete_thread.assert_not_awaited()
+
     def test_delete_thread_removes_langgraph_checkpoint_rows(self) -> None:
         class FakeCheckpointer:
             def __init__(self) -> None:
@@ -233,8 +273,14 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         wotbot_app.app.state.checkpointer = fake_checkpointer
 
         with (
-            patch("wotbot.threads.routes.get_thread", return_value={"kind": "chat"}),
+            patch(
+                "wotbot.threads.access.get_thread_access",
+                return_value=ThreadAccess("chat", "default", None),
+            ),
             patch("wotbot.threads.routes.delete_thread_metadata", return_value=True),
+            patch(
+                "wotbot.clients.code_executor.CodeExecutorClient.delete_session", AsyncMock()
+            ) as delete_session,
         ):
             response = self.client.delete(
                 "/threads/thread-a",
@@ -247,6 +293,96 @@ class AgentAppRoutesTestCase(unittest.TestCase):
             {"ok": True, "thread_id": "thread-a", "deleted": True},
         )
         self.assertEqual(fake_checkpointer.deleted_threads, ["thread-a"])
+        # The chat's code session ends with it (the UI no longer reaches the executor).
+        delete_session.assert_awaited_once_with("thread-a")
+
+    def test_artifacts_reach_the_ui_through_wotbot(self) -> None:
+        class Upstream:
+            status_code = 200
+            headers = {"content-type": "image/png", "x-artifact-sha256": "abc", "server": "x"}
+
+            async def aiter_raw(self):
+                yield b"\x89PNG"
+
+        class FakeExecutor:
+            requested: list[str] = []
+
+            def __init__(self, _settings) -> None:
+                pass
+
+            @asynccontextmanager
+            async def stream_artifact_view(self, artifact_id: str):
+                FakeExecutor.requested.append(artifact_id)
+                yield Upstream()
+
+        self._set_settings(Settings(internal_api_key="test-internal-key"))
+        headers = {"Authorization": "Bearer test-internal-key"}
+        with patch("wotbot.api.artifacts.CodeExecutorClient", FakeExecutor):
+            response = self.client.get("/api/artifacts/chart-1.png", headers=headers)
+            invalid = self.client.get("/api/artifacts/..%2Fsecret", headers=headers)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"\x89PNG")
+        self.assertEqual(response.headers["content-type"], "image/png")
+        self.assertEqual(response.headers["x-artifact-sha256"], "abc")
+        self.assertNotIn("server", response.headers)
+        self.assertEqual(FakeExecutor.requested, ["chart-1.png"])
+        self.assertIn(invalid.status_code, (400, 404))
+
+    def test_panel_hosts_load_documents_of_active_tenants_by_id_alone(self) -> None:
+        from wotbot.tenants.context import current_tenant_id
+        from wotbot.tenants.policy import Policy
+
+        html = {"content-type": "text/html; charset=utf-8"}
+        artifacts = {
+            "chart.json": ("alpha", html),
+            "export.html": ("alpha", html | {"content-disposition": "attachment"}),
+            "image.png": ("alpha", {"content-type": "image/png"}),
+            "paused.json": ("paused", html),
+        }
+        read_as: list[str] = []
+
+        class FakeExecutor:
+            def __init__(self, _settings) -> None:
+                pass
+
+            async def artifact_owner(self, artifact_id: str):
+                return artifacts.get(artifact_id, (None,))[0]
+
+            @asynccontextmanager
+            async def stream_artifact_view(self, artifact_id: str):
+                read_as.append(current_tenant_id())
+
+                async def content():
+                    yield b"<html>"
+
+                yield Mock(status_code=200, headers=artifacts[artifact_id][1], aiter_raw=content)
+
+        settings = Settings(internal_api_key="test-internal-key")
+        self._set_settings(settings)
+        wotbot_app.app.state.settings = settings
+        headers = {"Authorization": "Bearer test-internal-key"}
+
+        def load(tenant_id, _factory=None):
+            return Policy(tenant_id, status="suspended" if tenant_id == "paused" else "active")
+
+        with (
+            patch("wotbot.api.artifacts.CodeExecutorClient", FakeExecutor),
+            patch("wotbot.tenants.policy.load_policy", load),
+        ):
+
+            def get(artifact_id: str, **kwargs):
+                return self.client.get(f"/api/internal/artifacts/{artifact_id}", **kwargs)
+
+            chart = get("chart.json", headers=headers)
+            self.assertEqual((chart.status_code, chart.content), (200, b"<html>"))
+            self.assertEqual(read_as, ["alpha"])
+            for other in ("export.html", "image.png", "paused.json", "missing.json"):
+                self.assertEqual(get(other, headers=headers).status_code, 404, other)
+            # Neither a browser nor a session gets in here.
+            self.assertEqual(get("chart.json").status_code, 401)
+            session = {"Authorization": "Bearer wbs_session"}
+            self.assertEqual(get("chart.json", headers=session).status_code, 401)
 
 
 if __name__ == "__main__":

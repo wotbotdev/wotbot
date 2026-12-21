@@ -4,12 +4,16 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from wotbot.tenants.policy import refresh as refresh_policy
+from wotbot.auth.actor import OPERATOR, actor_scope
 from wotbot.core.config import Settings
 from wotbot.search.embeddings import (
     create_openai_client,
     create_openai_embeddings,
 )
 from wotbot.search.vector_store import SearchVectorStore
+from wotbot.tenants.profiles import signature
+from wotbot.tenants import DEFAULT_TENANT_ID, tenant_scope
 from wotbot.thing_indexer.chunking import generate_chunk
 from wotbot.thing_indexer.metadata import build_index_metadata
 from wotbot.thing_indexer.prompting import (
@@ -56,6 +60,10 @@ class ThingIndexerService:
             embedding_dimensions=settings.SEARCH_VECTOR_DIMENSIONS,
         )
 
+    @property
+    def settings(self) -> Settings:
+        return self._settings
+
     async def start(self) -> None:
         await self._validate_dependencies()
 
@@ -79,20 +87,27 @@ class ThingIndexerService:
             return
 
         try:
-            if event_type == "remove":
-                await self._remove_index_entry(thing_id)
-                return
+            # Index into the tenant the Thing belongs to. Events published
+            # before tenants existed carry no tenant and stay in default. The
+            # indexer works for nobody in particular, so it sees every Thing.
+            with (
+                tenant_scope(str(event.get("tenantId") or DEFAULT_TENANT_ID)),
+                actor_scope(OPERATOR),
+            ):
+                if event_type == "remove":
+                    await self._remove_index_entry(thing_id)
+                    return
 
-            if event_type not in {"create", "update"}:
-                logger.info("Ignoring event type '%s' for thing '%s'", event_type, thing_id)
-                return
+                if event_type not in {"create", "update"}:
+                    logger.info("Ignoring event type '%s' for thing '%s'", event_type, thing_id)
+                    return
 
-            prepared = await self._prepare_index_entry(
-                event,
-                thing_id=thing_id,
-                event_type=event_type,
-            )
-            await self._upsert_index_entry(prepared)
+                prepared = await self._prepare_index_entry(
+                    event,
+                    thing_id=thing_id,
+                    event_type=event_type,
+                )
+                await self._upsert_index_entry(prepared)
             logger.info("Successfully indexed thing: %s", thing_id)
         except Exception as exc:
             logger.error("Error managing vector for '%s': %s", thing_id, exc)
@@ -107,6 +122,7 @@ class ThingIndexerService:
     ) -> PreparedIndexEntry:
         thing_td = normalize_thing_td_payload(event)
         td_metadata: ThingTDMetadata = extract_td_metadata(thing_td)
+        await refresh_policy()
         summary = await generate_summary(
             self._client,
             model=self._settings.OPENAI_MODEL,
@@ -120,6 +136,7 @@ class ThingIndexerService:
             summary_source="llm",
             summary_model=self._settings.OPENAI_MODEL,
         )
+        metadata["embeddingSignature"] = signature(self._settings)
         chunk_id, document = generate_chunk(thing_td, td_metadata, summary.strip(), metadata)
         return PreparedIndexEntry(thing_id=thing_id, chunk_id=chunk_id, document=document)
 

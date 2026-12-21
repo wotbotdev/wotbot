@@ -7,6 +7,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from wotbot.catalog.validation import validate_document
 from wotbot.core.json import json_safe
+from wotbot.tenants.thing_ids import internal_thing_id
 from wotbot.virtual_things.capabilities import infer_capabilities
 from wotbot.virtual_things.derivation import annotate_computed_derivations
 from wotbot.virtual_things.ids import make_virtual_thing_id
@@ -206,12 +207,16 @@ class VirtualThingServientView(BaseModel):
     bindings: list[VirtualThingBindingView]
 
     @classmethod
-    def from_definition(cls, definition: VirtualThingDefinition) -> VirtualThingServientView:
+    def from_definition(
+        cls, definition: VirtualThingDefinition, tenant_id: str
+    ) -> VirtualThingServientView:
+        """``definition`` of ``tenant_id``, with internal IDs: the servient serves all tenants."""
+        thing_id = internal_thing_id(definition.id, tenant_id)
         return cls(
-            id=definition.id,
+            id=thing_id,
             title=definition.title,
             description=definition.description,
-            td=definition.td,
+            td={**definition.td, "id": thing_id},
             version=definition.version,
             status=definition.status,
             bindings=[
@@ -219,11 +224,19 @@ class VirtualThingServientView(BaseModel):
                     affordance_type=binding.affordance_type,
                     affordance_name=binding.affordance_name,
                     kind=binding.kind,
-                    trigger=binding.trigger,
+                    trigger=_internal_trigger(binding.trigger, tenant_id),
                 )
                 for binding in definition.bindings
             ],
         )
+
+
+def _internal_trigger(
+    trigger: VirtualThingTrigger | None, tenant_id: str
+) -> VirtualThingTrigger | None:
+    if trigger is None or trigger.thing_id is None:
+        return trigger
+    return trigger.model_copy(update={"thing_id": internal_thing_id(trigger.thing_id, tenant_id)})
 
 
 def _normalize_affordance_alias(value: dict[str, Any]) -> None:

@@ -28,6 +28,11 @@ def sqlalchemy_url(database_url: str) -> str:
 
 @lru_cache
 def get_connection_pool() -> ConnectionPool[DatabaseConnection]:
+    """Plain psycopg pool with the configured user's full rights.
+
+    It does not switch to the row-level security role, so it sees every
+    tenant's rows. Application code uses the ORM session factory instead.
+    """
     return ConnectionPool(
         conninfo=psycopg_conninfo(get_settings().DATABASE_URL),
         kwargs={"row_factory": dict_row},
@@ -39,12 +44,23 @@ def get_connection_pool() -> ConnectionPool[DatabaseConnection]:
 
 @lru_cache
 def get_sqlalchemy_engine() -> Engine:
-    return create_engine(sqlalchemy_url(get_settings().DATABASE_URL), pool_pre_ping=True)
+    """Runtime engine. Its connections act as the row-level security role."""
+    from wotbot.tenants.rls import install_app_role
+
+    engine = create_engine(sqlalchemy_url(get_settings().DATABASE_URL), pool_pre_ping=True)
+    install_app_role(engine)
+    return engine
 
 
 @lru_cache
 def get_session_factory() -> sessionmaker[Session]:
-    return sessionmaker(bind=get_sqlalchemy_engine(), expire_on_commit=False)
+    from wotbot.tenants import install_tenant_filter
+    from wotbot.tenants.rls import install_tenant_settings
+
+    factory = sessionmaker(bind=get_sqlalchemy_engine(), expire_on_commit=False)
+    install_tenant_filter(factory)
+    install_tenant_settings(factory)
+    return factory
 
 
 def get_connection() -> Iterator[DatabaseConnection]:
@@ -79,5 +95,12 @@ def _run_alembic_upgrade() -> None:
 
 
 def init_db() -> None:
-    """Create or update the Postgres schema owned by the wotbot service."""
+    """Create or update the Postgres schema, then check that tenants are isolated."""
+    from wotbot.tenants.rls import verify_tenant_isolation
+
+    from wotbot.tenants.profiles import profiles, resolve
+
+    for name in profiles():
+        resolve(get_settings(), name)
     _run_alembic_upgrade()
+    verify_tenant_isolation(get_sqlalchemy_engine())

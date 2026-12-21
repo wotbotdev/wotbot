@@ -2,6 +2,7 @@ import { config } from "./config.js";
 import log from "./logger.js";
 import { emitVirtualThingEvent, reconcileThingId } from "./manager.js";
 import { getRedisClient } from "./redis.js";
+import { errorDetail } from "./wot.js";
 
 let stopped = false;
 
@@ -39,15 +40,17 @@ export async function handleEvent(
     return;
   }
   const event = JSON.parse(raw);
+  // The Thing's own ID, in event.id, may exist in several tenants.
+  const thingId = String(event.internalId || "");
   if (event.eventType === "virtualThingEventEmissionRequested") {
     const emitted = emitVirtualThingEvent(
-      String(event.id || ""),
+      thingId,
       String(event.eventName || ""),
       event.payload,
     );
     if (!emitted) {
       log.warn(
-        `Received emission request for inactive virtual Thing ${String(event.id || "")}`,
+        `Received emission request for inactive virtual Thing ${thingId || String(event.id || "")}`,
       );
     }
     return;
@@ -55,10 +58,33 @@ export async function handleEvent(
   if (event.eventType !== "virtualThingDefinitionChanged") {
     return;
   }
-  await reconcileThingId(
-    String(event.id || ""),
-    String(event.action || "update"),
-  );
+  if (!thingId) {
+    // From a WoTBot older than internal IDs; the next reconciliation covers it.
+    log.warn(
+      `Ignored a change of ${String(event.id || "")} without its tenant`,
+    );
+    return;
+  }
+  await reconcileThingId(thingId, String(event.action || "update"));
+}
+
+type StreamMessage = [id: string, fields: string[]];
+
+/**
+ * Handles stream messages one after the other. They belong to different tenants,
+ * so one that fails must not lose the ones after it. It is acknowledged as well:
+ * nothing reads it again, and the next reconciliation finds a missed change.
+ */
+export async function handleMessages(
+  messages: StreamMessage[],
+  acknowledge: (id: string) => Promise<unknown>,
+): Promise<void> {
+  for (const [id, fields] of messages) {
+    await handleEvent(fieldsToObject(fields)).catch((error) =>
+      log.warn(`Failed to handle event ${id}: ${errorDetail(error)}`),
+    );
+    await acknowledge(id);
+  }
 }
 
 /** Starts the Redis stream loop that reconciles virtual Thing changes. */
@@ -81,18 +107,13 @@ export async function startDefinitionEventLoop(): Promise<void> {
           config.thingEventsStream,
           ">",
         );
-        for (const stream of (response || []) as [
+        for (const [, messages] of (response || []) as [
           string,
-          [string, string[]][],
+          StreamMessage[],
         ][]) {
-          for (const [id, fields] of stream[1] as [string, string[]][]) {
-            await handleEvent(fieldsToObject(fields));
-            await client.xack(
-              config.thingEventsStream,
-              config.thingEventsGroup,
-              id,
-            );
-          }
+          await handleMessages(messages, (id) =>
+            client.xack(config.thingEventsStream, config.thingEventsGroup, id),
+          );
         }
       } catch (error) {
         if (!stopped) {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Info, RefreshCw, TriangleAlert } from 'lucide-react';
+import { RefreshCw, TriangleAlert } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -76,10 +76,9 @@ export function SystemInfoPanel() {
       <section className="space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Info className="size-5 text-muted-foreground" />
-              <h3 className="text-lg font-medium">System info</h3>
-            </div>
+            <h1 className="text-3xl font-semibold tracking-tight">
+              System info
+            </h1>
             <p className="text-sm text-muted-foreground">
               The configuration this deployment actually resolved at startup.
               Read-only: every value comes from the environment and changes on

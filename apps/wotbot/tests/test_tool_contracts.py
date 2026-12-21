@@ -11,6 +11,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ValidationError
 
 from wotbot.agent.nodes import _bind_runnable
+from wotbot.agent.tool_access import TOOL_SCOPES
 from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS
 from wotbot.agent.tools.ask_job_user import ask_job_user
 from wotbot.agent.tools.contracts import tool
@@ -48,7 +49,9 @@ def test_unknown_argument_is_rejected_before_execution_without_echoing_value():
     execute.assert_not_awaited()
 
 
-def test_nested_json_ld_and_schema_extension_fields_survive_validation():
+def test_nested_json_ld_and_schema_extension_fields_survive_validation(monkeypatch):
+    monkeypatch.setitem(TOOL_SCOPES, "receive", ())
+
     @tool
     def receive(document: dict[str, Any]) -> dict:
         """Receive a document."""
@@ -94,7 +97,8 @@ def test_model_requests_preserve_open_virtual_schema_and_shared_state(responses_
         assert not validator.is_valid({**args, "unexpected_outer_argument": True})
 
 
-def test_handler_validation_failure_does_not_claim_no_operation_ran():
+def test_handler_validation_failure_does_not_claim_no_operation_ran(monkeypatch):
+    monkeypatch.setitem(TOOL_SCOPES, "act", ())
     applied = []
 
     class Response(BaseModel):

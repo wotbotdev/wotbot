@@ -122,7 +122,7 @@ export function JobDetailsHeader({
           <Button
             variant="outline"
             onClick={onToggleEnabled}
-            disabled={disabled}
+            disabled={disabled || job.requires_reassignment}
           >
             {job.enabled ? (
               <Pause className="h-4 w-4" />
@@ -134,7 +134,12 @@ export function JobDetailsHeader({
         ) : null}
         <Button
           onClick={onRun}
-          disabled={!job || disabled || Boolean(job.active_run_id)}
+          disabled={
+            !job ||
+            disabled ||
+            job.requires_reassignment ||
+            Boolean(job.active_run_id)
+          }
         >
           {isRunning ? (
             <Spinner className="size-4" />

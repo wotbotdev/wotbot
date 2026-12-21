@@ -10,7 +10,7 @@ import {
 import { parseSourceRegistrationInterrupt } from '@/components/wotbot/assistant/source-registration-interrupt-card';
 import type { useWotbotRuntime } from '@/components/wotbot/assistant/use-wotbot-runtime';
 
-/** The same registration and credential approvals in full and embedded chats. */
+/** The same registration and credential approvals for every chat. */
 export function useChatInterruptPrompt(
   stream: ReturnType<typeof useWotbotRuntime>['stream'],
 ) {

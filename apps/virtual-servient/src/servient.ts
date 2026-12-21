@@ -1,3 +1,5 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+
 import wotCoap from "@node-wot/binding-coap";
 import wotFile from "@node-wot/binding-file";
 import wotHttp from "@node-wot/binding-http";
@@ -32,6 +34,41 @@ function registerFactories(servient: any): void {
   servient.addClientFactory(new MqttsClientFactory());
 }
 
+/**
+ * Answers the requests that node-wot's HTTP server fails on.
+ *
+ * Its request handler and its routes are asynchronous, and it waits for neither.
+ * If one failed, for example on "GET //" or a "%" that is not followed by a
+ * code, nothing caught that, and it ended the process and with it the virtual
+ * Things of every tenant. Errors of our own handlers do not get here: the
+ * routes answer those themselves.
+ */
+function refuseFailedRequests(server: any): void {
+  const refuse = (request: IncomingMessage, response: ServerResponse) => {
+    return (error: unknown) => {
+      log.warn(`Refused ${request.method} ${request.url}: ${error}`);
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      response.writeHead(400);
+      response.end("Bad Request");
+    };
+  };
+  const handleRequest = server.handleRequest.bind(server);
+  server.handleRequest = (request: IncomingMessage, response: ServerResponse) =>
+    handleRequest(request, response).catch(refuse(request, response));
+  const lookup = server.router.lookup.bind(server.router);
+  server.router.lookup = (
+    request: IncomingMessage,
+    response: ServerResponse,
+    context: unknown,
+  ) =>
+    Promise.resolve(lookup(request, response, context)).catch(
+      refuse(request, response),
+    );
+}
+
 /** Starts or returns the shared node-wot producer runtime. */
 export async function getWot(): Promise<any> {
   if (!wotPromise) {
@@ -45,7 +82,9 @@ export async function getWot(): Promise<any> {
       if (config.publicBaseUrl) {
         serverOptions.baseUri = config.publicBaseUrl;
       }
-      servient.addServer(new HttpServer(serverOptions));
+      const server = new HttpServer(serverOptions);
+      refuseFailedRequests(server);
+      servient.addServer(server);
       const wot = await servient.start();
       servientInstance = servient;
       log.info(

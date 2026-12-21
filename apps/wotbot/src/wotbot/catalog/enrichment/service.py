@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import HTTPException
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.catalog.enrichment.config import EnrichmentConfig
 from wotbot.catalog.enrichment.models import (
     AffordanceAnnotation,
@@ -144,6 +145,7 @@ async def _invoke_proposal(
             f"- {error}" for error in errors
         )
 
+    await refresh_policy()
     response = await structured_llm.ainvoke(
         [
             SystemMessage(content=_system_prompt(config, vocabulary)),

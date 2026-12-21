@@ -8,7 +8,14 @@ export function getLocalReturnTo(
   returnTo: string | undefined,
   fallback: string,
 ) {
-  if (!returnTo || !returnTo.startsWith('/') || returnTo.startsWith('//')) {
+  // Browsers read `/\host` like `//host`: another site.
+  if (
+    !returnTo ||
+    !returnTo.startsWith('/') ||
+    returnTo.startsWith('//') ||
+    returnTo.split('').some((char) => char.charCodeAt(0) < 32) ||
+    returnTo.includes('\\')
+  ) {
     return fallback;
   }
 

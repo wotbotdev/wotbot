@@ -1,3 +1,5 @@
+import { UNAUTHORIZED_EVENT } from '@/lib/sign-in';
+
 export class HttpError extends Error {
   constructor(
     message: string,
@@ -22,6 +24,10 @@ export async function httpClient(
         : (options.headers ?? {})),
     },
   });
+  if (res.status === 401 && typeof window !== 'undefined') {
+    // The session may have ended: let the session provider check and re-sign in.
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+  }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const detail = (body as { detail?: unknown }).detail;

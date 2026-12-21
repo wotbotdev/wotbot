@@ -21,4 +21,4 @@ COPY LICENSE NOTICE.md THIRD_PARTY_NOTICES.md /usr/share/doc/wotbot/
 COPY licenses/ /usr/share/doc/wotbot/licenses/
 USER appuser
 
-ENTRYPOINT ["uvicorn", "code_executor.api.app:app", "--host", "0.0.0.0", "--port", "8888"]
+ENTRYPOINT ["python", "-m", "code_executor"]

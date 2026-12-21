@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from wotbot.catalog.store import get_thing
 from wotbot.core.config import Settings
+from wotbot.tenants.policy import refresh
+from wotbot.tenants.profiles import signature, resolve
 from wotbot.search.embeddings import create_openai_embeddings
 from wotbot.search.vector_store import SearchVectorStore
 
@@ -25,6 +27,7 @@ def _coerce_string_list(value: Any) -> list[str]:
 class ThingSearchService:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        self._profiles: dict[str, ThingSearchService] = {}
         self._embeddings = (
             create_openai_embeddings(
                 base_url=self._settings.OPENAI_EMBEDDING_API_BASE_URL,
@@ -40,7 +43,25 @@ class ThingSearchService:
         )
 
     async def search(self, query: str, k: int = 5) -> list[dict[str, Any]]:
-        results = await self._vector_store.query_similar(query, limit=k)
+        policy = await refresh()
+        selected = self
+        if policy.profile:
+            if policy.profile not in self._profiles:
+                self._profiles[policy.profile] = ThingSearchService(
+                    resolve(self._settings, policy.profile)
+                )
+            selected = self._profiles[policy.profile]
+        expected = signature(selected._settings)
+        # A partial index lacks only Things that could not be indexed.
+        if policy.index_status not in ("ready", "partial") or (
+            policy.signature and policy.signature != expected
+        ):
+            raise HTTPException(503, "Tenant search index is not ready")
+        results = await selected._vector_store.query_similar(query, limit=k)
+        if any(
+            result.metadata.get("embeddingSignature", expected) != expected for result in results
+        ):
+            raise HTTPException(503, "Tenant search index has incompatible embeddings")
         return [
             {
                 "id": result.metadata.get("id", ""),
@@ -87,6 +108,9 @@ class ThingSearchService:
         return self._vector_store
 
     async def close(self) -> None:
+        for service in self._profiles.values():
+            await service.close()
+        self._profiles.clear()
         if self._embeddings is not None:
             await self._embeddings.close()
 

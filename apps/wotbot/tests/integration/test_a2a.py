@@ -20,7 +20,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
-from sqlalchemy import text
 from sqlalchemy.exc import SAWarning
 
 from wotbot.a2a.runtime import A2ARuntime
@@ -45,11 +44,16 @@ def anyio_backend():
 
 @pytest.fixture
 def environment(jobs_integration_environment):
+    from wotbot.core.database import get_connection_pool
+
+    with get_connection_pool().connection() as connection:
+        connection.execute("TRUNCATE threads, a2a_artifacts, api_keys, panels CASCADE")
     with get_session_factory()() as session:
-        session.execute(text("TRUNCATE threads, a2a_artifacts, api_keys, panels CASCADE"))
-        session.commit()
         first, token = create_api_key(
-            session, user_id="same-admin", name="first", scopes=["agent:invoke"]
+            session,
+            user_id="same-admin",
+            name="first",
+            scopes=["agent:invoke", "things:operate", "things:read"],
         )
         second, token2 = create_api_key(
             session, user_id="same-admin", name="second", scopes=["agent:invoke"]
@@ -233,6 +237,12 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
             assert (
                 await http.get("/a2a/v1/tasks", headers={"Authorization": ""})
             ).status_code == 401
+            with get_session_factory()() as session:
+                _, platform = create_api_key(
+                    session, "root", "platform", ["platform:manage"], tenant_id=None
+                )
+            for denied in ({"Authorization": "Bearer " + platform}, {"X-WoTBot-Tenant": "default"}):
+                assert (await http.get("/a2a/v1/tasks", headers=denied)).status_code == 403
             assert (await http.post("/api/a2a/message", json={})).status_code == 404
             from a2a.utils.errors import ContentTypeNotSupportedError
 
@@ -644,6 +654,9 @@ async def test_expired_task_identity_is_reused_without_a_stale_message_row(envir
 async def test_a2a_contexts_are_not_reachable_through_the_chat_routes(environment):
     from wotbot.threads.routes import create_threads_router
 
+    async def _trusted_ui(request):
+        return None
+
     owner = environment[0]
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -661,7 +674,7 @@ async def test_a2a_contexts_are_not_reachable_through_the_chat_routes(environmen
         app.include_router(
             create_threads_router(
                 get_checkpointer=lambda: runtime.graph.checkpointer,
-                verify_internal_api_key=lambda request: None,
+                authorize=_trusted_ui,
                 get_graph=lambda: runtime.graph,
                 get_settings=Settings,
                 run_registry=runtime.registry,

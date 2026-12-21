@@ -44,7 +44,7 @@ class ThreadStoreTestCase(unittest.TestCase):
         _close_cached_pool()
         init_db()
         with get_connection_pool().connection() as connection:
-            connection.execute("TRUNCATE threads")
+            connection.execute("TRUNCATE threads CASCADE")
             connection.commit()
 
     def tearDown(self) -> None:
