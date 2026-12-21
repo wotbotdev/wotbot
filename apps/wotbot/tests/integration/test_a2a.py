@@ -648,67 +648,6 @@ async def test_expired_task_identity_is_reused_without_a_stale_message_row(envir
         assert runtime.store.get(owner, again.task.id).context_id == again.task.context_id
 
 
-async def test_a2a_contexts_are_not_reachable_through_the_chat_routes(environment):
-    from wotbot.threads.routes import create_threads_router
-
-    async def _trusted_ui(request):
-        return None
-
-    owner = environment[0]
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def node(state):
-        entered.set()
-        await release.wait()
-        return {"messages": [AIMessage(content="Done")]}
-
-    async with running(graph_for(node)) as runtime:
-        runtime.owner = owner
-        admitted = await runtime.admit(owner, request())
-        await asyncio.wait_for(entered.wait(), 3)
-        context_id = admitted.task.context_id
-        app = FastAPI()
-        app.include_router(
-            create_threads_router(
-                get_checkpointer=lambda: runtime.graph.checkpointer,
-                authorize=_trusted_ui,
-                get_graph=lambda: runtime.graph,
-                get_settings=Settings,
-                run_registry=runtime.registry,
-            )
-        )
-        try:
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://localhost:8000"
-            ) as client:
-                # Positive control: this must reach the real router, not a
-                # doubled /threads prefix whose every request would be 404.
-                assert (await client.get("/threads")).status_code == 200
-                assert (await client.post("/threads", json={"id": context_id})).status_code == 404
-                for method, suffix, body in (
-                    ("GET", "", None),
-                    ("PATCH", "", {"title": "Changed", "force": True}),
-                    ("GET", "/state", None),
-                    ("POST", "/runs/stream", {"input": {"messages": []}}),
-                    ("POST", "/runs/fork", {"message_id": "any"}),
-                    ("POST", "/runs/cancel", None),
-                    ("DELETE", "", None),
-                ):
-                    response = await client.request(
-                        method, f"/threads/{context_id}{suffix}", json=body
-                    )
-                    assert response.status_code == 404
-                    assert response.json() == {"detail": "Thread not found"}
-                assert runtime.registry.is_running(context_id)
-                assert (
-                    runtime.store.get(owner, admitted.task.id).status.state
-                    == TaskState.TASK_STATE_WORKING
-                )
-        finally:
-            release.set()
-        assert (await finish(runtime, admitted.task)).status.state == TaskState.TASK_STATE_COMPLETED
-
-
 async def test_generated_panel_is_saved_and_exported_as_a_panel_pointer(environment):
     from wotbot.agent_api.artifacts import ArtifactStore
     from wotbot.agent_api.outputs import PANEL_MEDIA_TYPE, ArtifactCollector

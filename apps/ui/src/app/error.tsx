@@ -10,9 +10,7 @@ import { Button } from '@/components/ui/button';
  * Segment-level boundary: keeps a failed page from taking down the whole app.
  *
  * Without this, any render throw unmounts the React root and leaves a blank
- * document with no way back. That is not hypothetical here -- assistant-ui's
- * store selectors run inside `useSyncExternalStore`'s `getSnapshot`, where a
- * throw tears down the root, and the chat is the busiest code in the app.
+ * document with no way back.
  */
 export default function RouteError({
   error,

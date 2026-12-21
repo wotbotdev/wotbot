@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { AppSidebar } from '@/components/chat-sidebar';
+import { AppSidebar } from '@/components/app-sidebar';
 import { SiteHeader, type BreadcrumbSegment } from '@/components/site-header';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { fetchThing } from '@/lib/things-api';

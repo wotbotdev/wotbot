@@ -2,8 +2,8 @@
 
 import { memo, useRef } from 'react';
 
-import { useWotBridge } from '@/components/wotbot/chat-tool-calls/use-wot-bridge';
-import { type WotCapability } from '@/components/wotbot/chat-tool-calls/web-interface-model';
+import { useWotBridge } from './use-wot-bridge';
+import { type WotCapability } from './web-interface-model';
 import { cn } from '@/lib/utils';
 
 /**

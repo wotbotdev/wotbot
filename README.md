@@ -1,6 +1,6 @@
 # WoTBot
 
-WoTBot is a multi-service Web of Things assistant stack. It combines a Next.js chat and operations UI, a Python LangGraph WoTBot service, a Python code execution service, a node-wot runtime for Web of Things device access, and a virtual Thing producer for computed Things.
+WoTBot is a multi-service Web of Things assistant stack. It combines a Python LangGraph WoTBot service that chat clients reach over MCP and A2A, a Next.js administration UI, a Python code execution service, a node-wot runtime for Web of Things device access, and a virtual Thing producer for computed Things.
 
 ## Services
 
@@ -14,7 +14,7 @@ browser
      -> postgres / valkey
 ```
 
-- [`apps/ui`](./apps/ui/README.md): Next.js frontend for chat, Things, panels, settings, and backend proxying.
+- [`apps/ui`](./apps/ui/README.md): Next.js administration UI for Things, sources, panels, settings, and backend proxying.
 - [`apps/wotbot`](./apps/wotbot/README.md): FastAPI + LangGraph service for agent orchestration, Thing registry APIs, and persistence.
 - [`apps/code-executor`](./apps/code-executor/README.md): internal Python worker service used by the agent's `run_code` tool.
 - [`apps/wot-runtime`](./apps/wot-runtime/README.md): internal node-wot runtime that reads, writes, invokes, and subscribes against Thing Descriptions.
@@ -199,6 +199,19 @@ value on every read or emit an event when a condition is met.
    whose ID starts with `job:` or `job-analysis:` stay in the database. WoTBot
    no longer serves them.
 
+### Upgrading from a stack with the chat UI
+
+The UI no longer has a chat. Use an MCP or A2A client such as F13, LibreChat or
+Open WebUI with `/mcp/assistant` (see [A2A and MCP](#a2a-and-mcp)). The UI opens
+at Things.
+
+- The backend's `/threads` routes are gone. Saved chats stay in the `threads`
+  table with `kind = 'chat'`, together with their LangGraph checkpoints, but
+  nothing serves them any more. Back up the database if you want to keep them.
+- The UI no longer reads `REASONING_EFFORT_*`; the backend still does. A
+  per-turn level can no longer be chosen, so only `REASONING_EFFORT_DEFAULT`
+  takes effect. `SSE_HEARTBEAT_SECONDS` is ignored and can be deleted.
+
 ### Deployment build
 
 If you previously ran LiveKit, the retired MCP profiles or jobs, follow the
@@ -272,7 +285,7 @@ one by one.
 Keep the same `messageId` (A2A) or `requestId` (MCP) when retrying identical work
 so actions are not repeated. Reuse the returned `contextId` to continue a
 conversation, also one started over A2A. Each API key owns its tasks and
-conversations, and external conversations stay out of the chat UI. A disconnect
+conversations. A disconnect
 leaves work running; use task cancellation to stop it.
 
 Files include temporary download links; retrieve the task or artifact again to
@@ -331,8 +344,9 @@ API, and direct OpenAPI 3.0/3.1 or Swagger 2.0 documents. uData portals are
 detected through a generic API probe, a TDD through its `/.well-known/wot`
 introduction, and an STA service through its `/v1.x` root document. ToolHive, EDC,
 private endpoints, and sources that cannot be detected are registered explicitly
-through the dedicated Sources page or API. Chat-initiated registration always
-opens the same confirmation form before probing or persistence.
+through the dedicated Sources page or API. When the agent proposes a source, the
+task pauses with the draft. The caller registers it through the Sources page or
+API and replies with its `source_id`; nothing is probed or stored before that.
 
 A deployment can add its own providers without patching WoTBot: set
 `WOTBOT_DISCOVERY_PROVIDER_MODULES` to a comma-separated list of

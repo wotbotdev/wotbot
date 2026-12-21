@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Any
 
 from fastapi import FastAPI
 
@@ -12,14 +11,14 @@ try:
 except ImportError:  # pragma: no cover - exercised when optional dep is absent locally.
     AsyncPostgresSaver = None  # type: ignore[assignment]
 
-from wotbot.api.artifacts import router as artifacts_router
 from wotbot.agent import build_graph
 from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS
+from wotbot.api.artifacts import router as artifacts_router
 from wotbot.api.wot_runtime import router as wot_runtime_router
 from wotbot.api_keys.router import router as api_keys_router
 from wotbot.auth.router import router as me_router
 from wotbot.catalog.router import router as things_router
-from wotbot.auth.dependencies import ui_caller
+from wotbot.core.agent_runs import RunRegistry
 from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.config_router import router as config_router
 from wotbot.core.database import get_connection_pool, init_db, psycopg_conninfo
@@ -30,13 +29,11 @@ from wotbot.core.settings import Settings as AgentSettings
 from wotbot.discovery.routes import router as discovery_router
 from wotbot.panels.router import router as panels_router
 from wotbot.search.router import router as search_router
-from wotbot.tenants.router import router as tenants_router
 from wotbot.tenants.reconciliation import reconciliation_worker
+from wotbot.tenants.router import router as tenants_router
 from wotbot.users.auth_router import router as auth_router
 from wotbot.users.group_router import router as groups_router
 from wotbot.users.router import router as users_router
-from wotbot.threads.routes import create_threads_router
-from wotbot.threads.runs import RunRegistry
 from wotbot.virtual_things.routes import router as virtual_things_router
 
 logger = logging.getLogger(__name__)
@@ -113,8 +110,8 @@ async def lifespan(app: FastAPI):
     )
 
     try:
-        from wotbot.tenants.profiles import resolve
         from wotbot.tenants.policy import current_policy
+        from wotbot.tenants.profiles import resolve
 
         async with _checkpoint_saver_context(
             settings=settings,
@@ -208,43 +205,16 @@ app.include_router(artifacts_router)
 app.include_router(auth_router)
 
 
-def _current_settings() -> AgentSettings | None:
-    from wotbot.tenants.profiles import tenant_settings
-
-    settings = getattr(app.state, "agent_settings", None)
-    return tenant_settings(settings) if settings is not None else None
-
-
-def _current_checkpointer() -> Any | None:
-    return getattr(app.state, "checkpointer", None)
-
-
-def _current_graph() -> Any | None:
-    # The compiled graph, already carrying recursion_limit via with_config().
-    factory = getattr(app.state, "graph_for_profile", None)
-    return (
-        factory() if factory and app.state.graph is not None else getattr(app.state, "graph", None)
-    )
-
-
 @app.get("/health")
 async def health():
     return {"status": "ok"}
 
 
-# One registry for every entry point that can start a graph run (chat UI and
-# the A2A router), so two callers cannot run the same thread concurrently.
+# One registry for every entry point that can start a graph run (A2A and MCP),
+# so two callers cannot run the same thread concurrently. Tenant deletion
+# cancels runs through it.
 run_registry = RunRegistry()
 app.state.run_registry = run_registry
-app.include_router(
-    create_threads_router(
-        get_checkpointer=_current_checkpointer,
-        authorize=ui_caller("agent:invoke"),
-        get_graph=_current_graph,
-        get_settings=_current_settings,
-        run_registry=run_registry,
-    )
-)
 
 surface_settings = AgentSettings()
 mcp_runtimes = []

@@ -1,6 +1,4 @@
 @import 'tailwindcss';
-@import 'tw-shimmer';
-@plugin '@tailwindcss/typography';
 
 /* Generate utility classes used by the bundled @rjsf/shadcn form theme. */
 @source '../../node_modules/@rjsf/shadcn/lib';
@@ -141,24 +139,6 @@ body {
   scrollbar-color: oklch(0.81 0.02 238.33) transparent;
 }
 
-/* Touch interfaces have no hover state, so chat actions stay discoverable.
-   Fine-pointer devices retain the quieter reveal-on-hover treatment. */
-.wotbot-message-actions {
-  opacity: 1;
-  transition: opacity 150ms ease;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .wotbot-message-actions {
-    opacity: 0;
-  }
-
-  .wotbot-message:hover .wotbot-message-actions,
-  .wotbot-message-actions:focus-within {
-    opacity: 1;
-  }
-}
-
 .dark * {
   scrollbar-color: oklch(0.35 0.02 240) transparent;
 }
@@ -171,50 +151,4 @@ body {
 .dark ::selection {
   background: oklch(0.4 0.06 230);
   color: oklch(0.93 0.005 240);
-}
-
-/* Keep rendered Markdown on the same adaptive palette as the chat UI.
-   The combined selector must outrank Typography's generated `.prose` rule. */
-.prose.wotbot-markdown {
-  --tw-prose-body: var(--foreground);
-  --tw-prose-headings: var(--foreground);
-  --tw-prose-lead: var(--foreground);
-  --tw-prose-links: var(--primary);
-  --tw-prose-bold: var(--foreground);
-  --tw-prose-counters: var(--muted-foreground);
-  --tw-prose-bullets: var(--muted-foreground);
-  --tw-prose-hr: var(--border);
-  --tw-prose-quotes: var(--foreground);
-  --tw-prose-quote-borders: var(--border);
-  --tw-prose-captions: var(--muted-foreground);
-  --tw-prose-kbd: var(--foreground);
-  --tw-prose-kbd-shadows: var(--border);
-  --tw-prose-code: var(--foreground);
-  --tw-prose-pre-code: var(--foreground);
-  --tw-prose-pre-bg: var(--muted);
-  --tw-prose-th-borders: var(--border);
-  --tw-prose-td-borders: var(--border);
-  color: var(--foreground);
-}
-
-.wotbot-chat {
-  border: 1px solid color-mix(in oklab, var(--border) 84%, transparent);
-  border-radius: calc(var(--radius) + 0.8rem);
-  background: linear-gradient(
-    180deg,
-    color-mix(in oklab, var(--card) 88%, white),
-    color-mix(in oklab, var(--background) 72%, var(--card))
-  );
-  box-shadow:
-    0 24px 60px oklch(0.26 0.02 240 / 0.08),
-    inset 0 1px 0 oklch(1 0 0 / 0.7);
-  overflow: hidden;
-  isolation: isolate;
-}
-
-.dark .wotbot-chat {
-  background: color-mix(in oklab, var(--background) 84%, var(--card));
-  box-shadow:
-    0 28px 64px oklch(0.05 0.01 240 / 0.45),
-    inset 0 1px 0 oklch(1 0 0 / 0.08);
 }

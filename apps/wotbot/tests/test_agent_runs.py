@@ -1,15 +1,9 @@
-"""Wire-format tests for the ``useStream`` chat transport.
-
-These pin the contract that ``FetchStreamTransport``/``useStream`` in
-``@langchain/langgraph-sdk`` imposes on our SSE endpoint. Getting any of this
-subtly wrong produces a chat UI that silently renders nothing, so the shape is
-asserted here rather than discovered in the browser.
-"""
+"""The shared run lifecycle behind A2A and MCP: streaming, cancelling,
+concurrent runs, interrupts and repairing a turn that did not finish."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Annotated, Any, TypedDict
 
 import pytest
@@ -25,13 +19,7 @@ from langgraph.graph import START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
-from wotbot.core.agent_runs import _interrupted_turn_updates
-from wotbot.threads.runs import (
-    RunRegistry,
-    _event_name,
-    fork_before_message,
-    stream_run,
-)
+from wotbot.core.agent_runs import RunRegistry, _interrupted_turn_updates, stream_run_events
 
 
 def _noop_sync(*_args, **_kwargs):
@@ -67,36 +55,17 @@ def _build_graph(*, fail: bool = False, slow: bool = False):
     return graph.compile(checkpointer=InMemorySaver())
 
 
-def _parse_sse(frames: list[str]) -> list[tuple[str, Any]]:
-    """Decode frames the way the client's SSEDecoder does.
-
-    Lines starting with ":" are comments and are dropped, and ``data`` is
-    always ``JSON.parse``d -- so a non-JSON data payload would be a hard client
-    error, not a soft one.
-    """
-    events: list[tuple[str, Any]] = []
-    for frame in frames:
-        event = None
-        data_lines: list[str] = []
-        for line in frame.split("\n"):
-            if not line or line.startswith(":"):
-                continue
-            field, _, value = line.partition(":")
-            value = value.removeprefix(" ")
-            if field == "event":
-                event = value
-            elif field == "data":
-                data_lines.append(value)
-        if event is not None:
-            events.append((event, json.loads("".join(data_lines)) if data_lines else None))
-    return events
+def _event(event) -> tuple[str, Any]:
+    if event.mode == "error":
+        return "error", {"name": type(event.payload).__name__, "message": str(event.payload)}
+    return event.mode, event.payload
 
 
 async def _collect(graph, **kwargs) -> list[tuple[str, Any]]:
     registry = RunRegistry()
-    frames = [
-        frame
-        async for frame in stream_run(
+    return [
+        _event(event)
+        async for event in stream_run_events(
             graph=graph,
             registry=registry,
             thread_id="t1",
@@ -107,18 +76,6 @@ async def _collect(graph, **kwargs) -> list[tuple[str, Any]]:
             **kwargs,
         )
     ]
-    return _parse_sse(frames)
-
-
-def test_event_name_is_bare_mode_at_root():
-    assert _event_name("messages", ()) == "messages"
-    assert _event_name("values", None) == "values"
-
-
-def test_event_name_appends_pipe_separated_namespace():
-    # The client recovers this with event.split("|").slice(1).
-    assert _event_name("messages", ("router:abc",)) == "messages|router:abc"
-    assert _event_name("updates", ("a", "b")) == "updates|a|b"
 
 
 @pytest.mark.anyio
@@ -131,23 +88,6 @@ async def test_stream_emits_values_updates_and_messages():
 
 
 @pytest.mark.anyio
-async def test_messages_payload_is_two_element_array():
-    """The client destructures ``const [serialized, metadata] = data``."""
-    events = await _collect(_build_graph())
-    payloads = [data for name, data in events if name == "messages"]
-    assert payloads, "expected at least one messages frame"
-    for payload in payloads:
-        assert isinstance(payload, list)
-        assert len(payload) == 2
-        chunk, metadata = payload
-        assert isinstance(chunk, dict)
-        assert isinstance(metadata, dict)
-        # The client switches on this, normalizing "AIMessageChunk" -> "ai".
-        assert "type" in chunk
-        assert metadata.get("langgraph_node") == "respond"
-
-
-@pytest.mark.anyio
 async def test_values_payload_carries_full_state():
     events = await _collect(_build_graph())
     values = [data for name, data in events if name == "values"]
@@ -157,7 +97,6 @@ async def test_values_payload_carries_full_state():
 
 @pytest.mark.anyio
 async def test_graph_failure_emits_terminal_error_frame():
-    """The client builds StreamError from this instead of seeing a dropped socket."""
     events = await _collect(_build_graph(fail=True))
     errors = [data for name, data in events if name == "error"]
     assert len(errors) == 1
@@ -169,7 +108,7 @@ async def test_graph_failure_emits_terminal_error_frame():
 async def test_graph_failure_repairs_checkpoint_before_error_is_exposed():
     graph = _build_graph(fail=True)
     registry = RunRegistry()
-    frames = stream_run(
+    frames = stream_run_events(
         graph=graph,
         registry=registry,
         thread_id="t-error-order",
@@ -180,7 +119,7 @@ async def test_graph_failure_repairs_checkpoint_before_error_is_exposed():
     )
 
     async for frame in frames:
-        if any(name == "error" for name, _ in _parse_sse([frame])):
+        if frame.mode == "error":
             messages = (
                 await graph.aget_state({"configurable": {"thread_id": "t-error-order"}})
             ).values["messages"]
@@ -188,14 +127,14 @@ async def test_graph_failure_repairs_checkpoint_before_error_is_exposed():
             assert "interrupted" in messages[-1].content
             break
     else:
-        pytest.fail("expected an error frame")
+        pytest.fail("expected an error event")
 
 
 @pytest.mark.anyio
 async def test_cancel_stops_an_in_flight_run():
     registry = RunRegistry()
     graph = _build_graph(slow=True)
-    frames = stream_run(
+    frames = stream_run_events(
         graph=graph,
         registry=registry,
         thread_id="t1",
@@ -205,7 +144,7 @@ async def test_cancel_stops_an_in_flight_run():
         sync_thread=_noop_sync,
     )
 
-    collected: list[str] = []
+    collected: list[Any] = []
 
     async def drain() -> None:
         async for frame in frames:
@@ -225,7 +164,7 @@ async def test_cancel_stops_an_in_flight_run():
 async def test_second_run_is_rejected_without_replacing_cancel_target():
     registry = RunRegistry()
     graph = _build_graph(slow=True)
-    first_frames = stream_run(
+    first_frames = stream_run_events(
         graph=graph,
         registry=registry,
         thread_id="t-concurrent",
@@ -243,8 +182,8 @@ async def test_second_run_is_rejected_without_replacing_cancel_target():
     await asyncio.sleep(0.1)
 
     second_events = [
-        event
-        async for frame in stream_run(
+        _event(frame)
+        async for frame in stream_run_events(
             graph=graph,
             registry=registry,
             thread_id="t-concurrent",
@@ -253,7 +192,6 @@ async def test_second_run_is_rejected_without_replacing_cancel_target():
             command=None,
             sync_thread=_noop_sync,
         )
-        for event in _parse_sse([frame])
     ]
 
     assert second_events == [
@@ -292,7 +230,7 @@ async def test_completed_run_syncs_thread_title():
 
     frames = [
         frame
-        async for frame in stream_run(
+        async for frame in stream_run_events(
             graph=graph,
             registry=RunRegistry(),
             thread_id="t-title",
@@ -321,8 +259,8 @@ async def test_resume_command_preserves_pending_interrupt():
     thread_id = "t-source-registration"
 
     first_events = [
-        event
-        async for frame in stream_run(
+        _event(frame)
+        async for frame in stream_run_events(
             graph=graph,
             registry=registry,
             thread_id=thread_id,
@@ -331,13 +269,12 @@ async def test_resume_command_preserves_pending_interrupt():
             command=None,
             sync_thread=_noop_sync,
         )
-        for event in _parse_sse([frame])
     ]
     assert any(name == "updates" for name, _ in first_events)
 
     second_events = [
-        event
-        async for frame in stream_run(
+        _event(frame)
+        async for frame in stream_run_events(
             graph=graph,
             registry=registry,
             thread_id=thread_id,
@@ -351,7 +288,6 @@ async def test_resume_command_preserves_pending_interrupt():
             },
             sync_thread=_noop_sync,
         )
-        for event in _parse_sse([frame])
     ]
 
     assert not any(name == "error" for name, _ in second_events)
@@ -372,7 +308,7 @@ def test_cancel_is_false_when_no_run_is_active():
 async def test_cancel_and_wait_finishes_run_cleanup_before_returning():
     registry = RunRegistry()
     graph = _build_graph(slow=True)
-    frames = stream_run(
+    frames = stream_run_events(
         graph=graph,
         registry=registry,
         thread_id="t-delete",
@@ -398,58 +334,6 @@ async def test_cancel_and_wait_finishes_run_cleanup_before_returning():
     ]
     assert isinstance(messages[-1], AIMessage)
     assert "interrupted" in messages[-1].content
-
-
-def _build_checkpointed_graph():
-    """Graph whose node echoes back, so each run adds a human+ai pair."""
-
-    async def node(state: _State) -> dict[str, Any]:
-        return {"messages": [AIMessage(content="ok")]}
-
-    graph = StateGraph(_State)
-    graph.add_node("respond", node)
-    graph.add_edge(START, "respond")
-    return graph.compile(checkpointer=InMemorySaver())
-
-
-@pytest.mark.anyio
-async def test_fork_before_message_rewinds_history():
-    graph = _build_checkpointed_graph()
-    config = {"configurable": {"thread_id": "t-fork"}}
-
-    await graph.ainvoke({"messages": [HumanMessage(content="one", id="h1")]}, config)
-    await graph.ainvoke({"messages": [HumanMessage(content="two", id="h2")]}, config)
-
-    before = (await graph.aget_state(config)).values["messages"]
-    assert [m.content for m in before] == ["one", "ok", "two", "ok"]
-
-    forked = await fork_before_message(graph=graph, thread_id="t-fork", message_id="h2")
-    assert forked is True
-
-    after = (await graph.aget_state(config)).values["messages"]
-    # The edited turn and everything after it are gone; the earlier turn stays.
-    assert [m.content for m in after] == ["one", "ok"]
-
-
-@pytest.mark.anyio
-async def test_fork_before_first_message_empties_the_thread():
-    graph = _build_checkpointed_graph()
-    config = {"configurable": {"thread_id": "t-first"}}
-    await graph.ainvoke({"messages": [HumanMessage(content="one", id="h1")]}, config)
-
-    assert await fork_before_message(graph=graph, thread_id="t-first", message_id="h1") is True
-    assert (await graph.aget_state(config)).values["messages"] == []
-
-
-@pytest.mark.anyio
-async def test_fork_returns_false_for_unknown_message():
-    graph = _build_checkpointed_graph()
-    config = {"configurable": {"thread_id": "t-unknown"}}
-    await graph.ainvoke({"messages": [HumanMessage(content="one", id="h1")]}, config)
-
-    assert await fork_before_message(graph=graph, thread_id="t-unknown", message_id="nope") is False
-    # Untouched.
-    assert len((await graph.aget_state(config)).values["messages"]) == 2
 
 
 def _tool_call(call_id: str, name: str = "run_code") -> dict[str, Any]:

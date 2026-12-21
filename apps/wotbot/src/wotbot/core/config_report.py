@@ -102,7 +102,6 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
             FieldSpec("max_context_tokens"),
             FieldSpec("parallel_tool_calls"),
             FieldSpec("agent_handoff_enabled"),
-            FieldSpec("sse_heartbeat_seconds"),
             FieldSpec("agent_state_database_url", Render.URL),
         ),
     ),

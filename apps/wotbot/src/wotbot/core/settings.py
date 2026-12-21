@@ -71,7 +71,6 @@ class AgentRuntimeSettings:
     max_context_tokens: int
     parallel_tool_calls: bool
     state_database_url: str
-    sse_heartbeat_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,11 +190,6 @@ class Settings(BaseSettings):
     # default: the compiled graph is identical to the single-branch graph.
     agent_handoff_enabled: bool = False
     agent_state_database_url: str = ""
-    # Seconds of silence on the chat SSE stream before we emit a keepalive
-    # comment. Long tool calls (e.g. a slow plot in the code executor) produce
-    # no events; without a heartbeat the consuming undici client aborts the
-    # stream with UND_ERR_BODY_TIMEOUT before the final answer. <=0 disables it.
-    sse_heartbeat_seconds: float = 15.0
 
     # Registry and security
     internal_api_key: str = ""
@@ -425,7 +419,6 @@ class Settings(BaseSettings):
             max_context_tokens=self.max_context_tokens,
             parallel_tool_calls=self.parallel_tool_calls,
             state_database_url=self.agent_state_database_url,
-            sse_heartbeat_seconds=self.sse_heartbeat_seconds,
         )
 
     @property

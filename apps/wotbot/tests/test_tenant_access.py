@@ -275,7 +275,8 @@ class TenantAccessTestCase(unittest.TestCase):
         self.assertEqual(cancel.call_count, 2)
 
     def test_offboarding_excludes_concurrent_thread_creation(self):
-        from sqlalchemy.exc import OperationalError, IntegrityError
+        from sqlalchemy.exc import IntegrityError, OperationalError
+
         from wotbot.threads.models import Thread
 
         def insert_thread():
@@ -302,6 +303,7 @@ class TenantAccessTestCase(unittest.TestCase):
 
     def test_offboarding_removes_revoked_key_and_hidden_threads(self):
         from unittest.mock import AsyncMock, patch
+
         import httpx
 
         from wotbot.agent_api.store import TaskStore
@@ -955,37 +957,3 @@ class TenantAccessTestCase(unittest.TestCase):
             )
         alpha = self._bearer(self._key("alpha", ["things:read"]))
         self.assertEqual(self._things_with_header(client, alpha, "beta").status_code, 403)
-
-    def test_ui_chat_threads_live_in_the_selected_tenant(self) -> None:
-        from wotbot.auth.dependencies import ui_caller
-        from wotbot.threads.routes import create_threads_router
-
-        app = FastAPI()
-        app.include_router(
-            create_threads_router(
-                get_checkpointer=lambda: None,
-                authorize=ui_caller("agent:invoke"),
-                get_graph=lambda: None,
-                get_settings=lambda: None,
-            )
-        )
-        client = TestClient(app)
-
-        def thread_ids(tenant_id: str | None) -> list[str]:
-            headers = {"X-WoTBot-Tenant": tenant_id} if tenant_id else {}
-            response = client.get("/threads", headers=headers)
-            self.assertEqual(response.status_code, 200, response.text)
-            return [thread["id"] for thread in response.json()]
-
-        for reserved in ("job:abc:run:xyz", "job-analysis:abc"):
-            denied = client.post(
-                "/threads", headers={"X-WoTBot-Tenant": "alpha"}, json={"id": reserved}
-            )
-            self.assertEqual(denied.status_code, 404)
-        created = client.post("/threads", headers={"X-WoTBot-Tenant": "alpha"}, json={})
-        self.assertEqual(created.status_code, 200, created.text)
-        thread_id = created.json()["id"]
-
-        self.assertIn(thread_id, thread_ids("alpha"))
-        self.assertNotIn(thread_id, thread_ids("beta"))
-        self.assertNotIn(thread_id, thread_ids(None))

@@ -14,7 +14,7 @@ test('workspace selection requires development mode and an explicit tenant', () 
     assert.deepEqual(tenantHeaderFor(invalid, 'none'), {});
 });
 test('workspace deep links never mount for the platform', () => {
-  for (const path of ['/', '/chat/abc', '/settings', '/jobs']) {
+  for (const path of ['/', '/things/abc', '/settings', '/jobs']) {
     assert.equal(sessionRedirect(path, 'platform'), '/platform');
     assert.equal(sessionRedirect(path, 'tenant'), null);
   }
