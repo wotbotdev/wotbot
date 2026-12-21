@@ -2,8 +2,8 @@
 
 The guidance is read from the tenant registry and cached briefly, because
 it is needed for every model call while changes are rare. The API process
-drops its cache entry on every change; other processes (job worker, voice
-agent) see the change after at most ``CACHE_TTL_SECONDS``.
+drops its cache entry on every change; other processes (the job worker)
+see the change after at most ``CACHE_TTL_SECONDS``.
 """
 
 from __future__ import annotations

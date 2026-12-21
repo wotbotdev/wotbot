@@ -114,7 +114,6 @@ headless Chromium distribution under `/opt/playwright`. Retain its own
   the [GCC Runtime Library Exception](licenses/GCC-exception-3.1.txt)
   where applicable. Users may replace LGPL libraries with compatible
   modified versions and reverse engineer the application to debug those changes.
-- Compose pulls [PostgreSQL with pgvector](https://github.com/pgvector/pgvector),
-  [Valkey](https://github.com/valkey-io/valkey) and
-  [LiveKit Server](https://github.com/livekit/livekit) separately. Each
+- Compose pulls [PostgreSQL with pgvector](https://github.com/pgvector/pgvector)
+  and [Valkey](https://github.com/valkey-io/valkey) separately. Each
   distribution carries its own terms.

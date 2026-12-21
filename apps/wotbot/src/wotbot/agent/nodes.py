@@ -23,7 +23,6 @@ from langgraph.graph import END, MessagesState
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
-from wotbot.agent.camera_context import attach_latest_camera_frame
 from wotbot.agent.device_interactions import (
     without_device_interaction_summary_messages,
 )
@@ -465,11 +464,10 @@ async def _with_caller_context(messages: list[BaseMessage]) -> list[BaseMessage]
     return [messages[0], *notes, *messages[1:]]
 
 
-async def _with_camera_context(
+async def _with_call_context(
     messages: list[BaseMessage],
     *,
     config: RunnableConfig | None,
-    camera_frames_enabled: bool,
 ) -> list[BaseMessage]:
     # Every user-facing branch builds its per-call context here, so this is
     # also where the active tenant's guidance and the caller's limits are added.
@@ -492,14 +490,7 @@ async def _with_camera_context(
             ),
             *messages[1:],
         ]
-    messages = _merge_leading_system_messages(messages)
-    if not camera_frames_enabled:
-        return messages
-    attachment = await attach_latest_camera_frame(
-        messages,
-        thread_id=_thread_id_from_config(config),
-    )
-    return attachment.messages
+    return _merge_leading_system_messages(messages)
 
 
 def _tool_names(tools: list[Any]) -> list[str]:
@@ -642,7 +633,6 @@ def _make_llm_node(
     parallel_tool_calls: bool = True,
     branch_name: str = "llm",
     reasoning_effort: ReasoningEffortSettings | None = None,
-    camera_frames_enabled: bool = False,
 ):
     prompt = _make_node_prompt(system_text, max_tokens)
 
@@ -651,7 +641,7 @@ def _make_llm_node(
     # LangGraph only injects the runtime config when it reads as
     # ``"RunnableConfig"`` or ``"Optional[RunnableConfig]"``. Writing it as
     # ``RunnableConfig | None`` silently disables injection, so ``config`` (and
-    # the ``thread_id`` needed for live camera frames) arrives as ``None``.
+    # with it the caller's thread and agent-API flags) arrives as ``None``.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
         await refresh_policy()
         runnable = _prepare_branch_runnable(
@@ -663,10 +653,9 @@ def _make_llm_node(
             branch_name=branch_name,
             reasoning_effort=reasoning_effort,
         )
-        messages = await _with_camera_context(
+        messages = await _with_call_context(
             prompt(state),
             config=config,
-            camera_frames_enabled=camera_frames_enabled,
         )
         response = await runnable.ainvoke(messages)
         return {"messages": [response]}
@@ -681,7 +670,6 @@ def make_respond_node(
     *,
     parallel_tool_calls: bool = True,
     reasoning_effort: ReasoningEffortSettings | None = None,
-    camera_frames_enabled: bool = False,
     response_instructions: str = "",
 ):
     return _make_llm_node(
@@ -692,7 +680,6 @@ def make_respond_node(
         parallel_tool_calls=parallel_tool_calls,
         branch_name="respond",
         reasoning_effort=reasoning_effort,
-        camera_frames_enabled=camera_frames_enabled,
     )
 
 
@@ -704,7 +691,6 @@ def make_control_node(
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
     reasoning_effort: ReasoningEffortSettings | None = None,
-    camera_frames_enabled: bool = False,
     response_instructions: str = "",
 ):
     return _make_llm_node(
@@ -715,7 +701,6 @@ def make_control_node(
         parallel_tool_calls=parallel_tool_calls,
         branch_name="control",
         reasoning_effort=reasoning_effort,
-        camera_frames_enabled=camera_frames_enabled,
     )
 
 
@@ -727,7 +712,6 @@ def make_analysis_node(
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
     reasoning_effort: ReasoningEffortSettings | None = None,
-    camera_frames_enabled: bool = False,
     response_instructions: str = "",
 ):
     return _make_llm_node(
@@ -738,7 +722,6 @@ def make_analysis_node(
         parallel_tool_calls=parallel_tool_calls,
         branch_name="analysis",
         reasoning_effort=reasoning_effort,
-        camera_frames_enabled=camera_frames_enabled,
     )
 
 
@@ -750,7 +733,6 @@ def make_jobs_node(
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
     reasoning_effort: ReasoningEffortSettings | None = None,
-    camera_frames_enabled: bool = False,
     response_instructions: str = "",
 ):
     # Static system prompt; see make_analysis_node for why the time is a tool.
@@ -760,10 +742,9 @@ def make_jobs_node(
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
         await refresh_policy()
         trimmed = _trim_conversation(state["messages"], max_tokens)
-        messages = await _with_camera_context(
+        messages = await _with_call_context(
             [system_message, *trimmed],
             config=config,
-            camera_frames_enabled=camera_frames_enabled,
         )
         runnable = _prepare_branch_runnable(
             llm,
@@ -788,7 +769,6 @@ def make_virtual_things_node(
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
     reasoning_effort: ReasoningEffortSettings | None = None,
-    camera_frames_enabled: bool = False,
     response_instructions: str = "",
 ):
     # Static except for the prior-analysis block, which is derived from state and
@@ -803,10 +783,9 @@ def make_virtual_things_node(
             content=system_prefix + _prior_analysis_block(state["messages"])
         )
         trimmed = _trim_conversation(state["messages"], max_tokens)
-        messages = await _with_camera_context(
+        messages = await _with_call_context(
             [system_message, *trimmed],
             config=config,
-            camera_frames_enabled=camera_frames_enabled,
         )
         runnable = _prepare_branch_runnable(
             llm,
@@ -831,7 +810,6 @@ def make_discovery_node(
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
     reasoning_effort: ReasoningEffortSettings | None = None,
-    camera_frames_enabled: bool = False,
     response_instructions: str = "",
 ):
     # The current time is deliberately not inlined into the system text; it
@@ -845,7 +823,6 @@ def make_discovery_node(
         parallel_tool_calls=parallel_tool_calls,
         branch_name="discovery",
         reasoning_effort=reasoning_effort,
-        camera_frames_enabled=camera_frames_enabled,
     )
 
 

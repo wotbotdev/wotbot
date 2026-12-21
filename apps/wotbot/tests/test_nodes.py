@@ -4,12 +4,11 @@ import logging
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from wotbot.agent.camera_context import CameraFrameAttachment
 from wotbot.agent.nodes import (
     IntentClassification,
     _latest_run_code_source,
@@ -345,7 +344,6 @@ class DynamicToolBindingTestCase(unittest.IsolatedAsyncioTestCase):
             tools=[_tool("create_web_interface")],
             system_text="system",
             max_tokens=4000,
-            camera_frames_enabled=False,
         )
         await node(
             {
@@ -367,35 +365,6 @@ class DynamicToolBindingTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("content_uri", payload["artifacts"][0])
         self.assertNotIn("wot_calls", payload)
         self.assertEqual(result.content, original)
-
-    async def test_llm_node_attaches_camera_frame_when_main_model_supports_it(self) -> None:
-        llm = _FakeLLM()
-        prepared = [HumanMessage(content=[{"type": "image_url", "image_url": {"url": "frame"}}])]
-        node = _make_llm_node(
-            llm,
-            tools=[_tool("get_current_time")],
-            system_text="system",
-            max_tokens=4000,
-            camera_frames_enabled=True,
-        )
-
-        attach = AsyncMock(
-            return_value=CameraFrameAttachment(
-                messages=prepared,
-                attached=True,
-                captured_at="now",
-            )
-        )
-        with patch("wotbot.agent.nodes.attach_latest_camera_frame", attach):
-            await node(
-                {"messages": [HumanMessage(content="what is this?")]},
-                {"configurable": {"thread_id": "thread-1"}},
-            )
-
-        self.assertEqual(llm.bound_tools, [["get_current_time"]])
-        self.assertEqual(llm.invocations[0], ("bound", prepared))
-        attach.assert_awaited_once()
-        self.assertEqual(attach.await_args.kwargs["thread_id"], "thread-1")
 
     async def test_llm_node_logs_branch_metadata_without_message_content(self) -> None:
         _enable_log_capture("wotbot.agent.nodes")
@@ -422,26 +391,6 @@ class DynamicToolBindingTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("get_current_time", output)
         self.assertIn("parallel_tool_calls=True", output)
         self.assertNotIn("secret user text", output)
-
-    async def test_llm_node_skips_camera_lookup_when_capability_is_disabled(self) -> None:
-        llm = _FakeLLM()
-        node = _make_llm_node(
-            llm,
-            tools=[_tool("get_current_time")],
-            system_text="system",
-            max_tokens=4000,
-        )
-
-        attach = AsyncMock()
-        with patch("wotbot.agent.nodes.attach_latest_camera_frame", attach):
-            await node(
-                {"messages": [HumanMessage(content="list my devices")]},
-                {"configurable": {"thread_id": "thread-1"}},
-            )
-
-        attach.assert_not_awaited()
-        self.assertEqual(llm.bound_tools, [["get_current_time"]])
-        self.assertEqual(llm.invocations[0][0], "bound")
 
 
 def _effort_settings(
@@ -770,7 +719,7 @@ class SystemPromptExtensionTestCase(unittest.IsolatedAsyncioTestCase):
 
                 await node(
                     {"messages": [HumanMessage(content="hello")]},
-                    {"configurable": {"thread_id": "thread-voice"}},
+                    {"configurable": {"thread_id": "thread-1"}},
                 )
 
                 messages = llm.invocations[0][1]
@@ -781,7 +730,7 @@ class StableSystemPromptTestCase(unittest.IsolatedAsyncioTestCase):
     """Foreground system prompts must be byte-identical across invocations.
 
     A value that changes per call (previously the millisecond timestamp) makes
-    the whole prompt prefix -- history and any attached camera frame included --
+    the whole prompt prefix -- history included --
     unique every time, so no provider prefix cache can hit. The current time now
     comes from the get_current_time tool, whose result is appended to history
     instead of rewriting the prefix.

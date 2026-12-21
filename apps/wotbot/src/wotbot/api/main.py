@@ -31,7 +31,6 @@ from wotbot.discovery.routes import router as discovery_router
 from wotbot.jobs.active import set_active_job_service
 from wotbot.jobs.routes import router as jobs_router
 from wotbot.jobs.service import JobService
-from wotbot.media.routes import create_media_router
 from wotbot.panels.router import router as panels_router
 from wotbot.search.router import router as search_router
 from wotbot.tenants.router import router as tenants_router
@@ -143,12 +142,6 @@ async def lifespan(app: FastAPI):
                     max_tokens=settings.max_context_tokens,
                     checkpointer=checkpointer,
                     parallel_tool_calls=settings.parallel_tool_calls,
-                    # Inert in this process: the frame registry is per-process
-                    # in-memory state written only by the LiveKit agent worker, so
-                    # the lookup here always comes back empty. Kept in step with the
-                    # worker's graph so the two stay identical if the registry ever
-                    # becomes shared.
-                    camera_frames_enabled=settings.openai_model_supports_vision,
                     handoff_enabled=settings.agent_handoff_enabled,
                     reasoning_effort=reasoning_effort if reasoning_effort.enabled else None,
                     agent_system_prompt_extra=settings.agent_system_prompt_extra,
@@ -257,12 +250,6 @@ async def health():
     return {"status": "ok"}
 
 
-app.include_router(
-    create_media_router(
-        get_settings=_current_settings,
-        authorize=ui_caller("agent:invoke"),
-    )
-)
 # One registry for every entry point that can start a graph run (chat UI and
 # the A2A router), so two callers cannot run the same thread concurrently.
 run_registry = RunRegistry()

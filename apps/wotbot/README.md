@@ -5,11 +5,10 @@
 ## What This Service Owns
 
 - LangGraph agent assembly, routing, prompts, and tool binding.
-- Backend API composition for chat transport, threads, Things, virtual Things, credentials, API keys, jobs, panels, media, and speech.
+- Backend API composition for chat transport, threads, Things, virtual Things, credentials, API keys, jobs, and panels.
 - Postgres persistence for LangGraph checkpoints, thread metadata, Thing registry data, virtual Thing definitions, credentials, API keys, search vectors, panels, and jobs.
 - Redis-backed job events, Thing event outbox delivery, and scheduling coordination through Taskiq.
-- LiveKit agent worker integration for local voice and camera-assisted sessions.
-- The worker entrypoints for job execution, scheduling, Thing indexing, and LiveKit.
+- The worker entrypoints for job execution, scheduling, and Thing indexing.
 
 It is intended to run on an internal network behind `ui`.
 
@@ -52,11 +51,9 @@ START
 
 Prompts live in [`src/wotbot/agent/prompts`](./src/wotbot/agent/prompts). Tool grouping lives in [`src/wotbot/agent/tool_groups.py`](./src/wotbot/agent/tool_groups.py).
 
-## Jobs And Live Media
+## Jobs
 
 Automation jobs use the same graph and persistence model as normal conversations, with hidden per-job checkpoint threads when a job needs user input. Structured-record jobs persist record rows in `wotbot.jobs.records` and register record-backed bindings through the generic virtual Thing path. The Docker stack runs separate `job-worker` and `job-scheduler` processes from the same image.
-
-Live voice uses a self-hosted LiveKit Server plus the `wotbot livekit-agent` worker. The worker handles realtime media, speech-to-text, text-to-speech, interruption handling, transcription forwarding, and the bridge back into the LangGraph assistant.
 
 ## A2A and MCP
 
@@ -222,7 +219,7 @@ See [browser tests](tests/browser/README.md) for regression commands.
 
 ## Persistence And Migrations
 
-The application schema is owned by Alembic migrations in [`src/wotbot/migrations`](./src/wotbot/migrations). They ship inside the `wotbot` package so `alembic upgrade head` resolves them in every install mode. App startup calls `alembic upgrade head`, so API, worker, LiveKit, and indexer processes share the same schema path.
+The application schema is owned by Alembic migrations in [`src/wotbot/migrations`](./src/wotbot/migrations). They ship inside the `wotbot` package so `alembic upgrade head` resolves them in every install mode. App startup calls `alembic upgrade head`, so API, worker, and indexer processes share the same schema path.
 
 Migration versions intentionally skip `0002`; the dropped revision was superseded before release, and the remaining chain starts at `0001` then continues with `0003`.
 
@@ -262,7 +259,6 @@ wotbot job-worker
 wotbot job-scheduler
 wotbot thing-indexer
 wotbot rdf-service
-wotbot livekit-agent start
 ```
 
 Container-backed integration tests start disposable pgvector Postgres and Valkey services:
@@ -283,25 +279,8 @@ Common groups:
 - Shared internal API keys and registry tokens.
 - Postgres, pgvector, and LangGraph checkpoint configuration.
 - Redis, Taskiq jobs, WoT runtime, virtual-servient, RDF service, and event stream settings.
-- LiveKit, speech-to-text, and text-to-speech settings.
 - Code-executor URL, timeout, and retry settings.
 - Reasoning-effort settings (see below).
-
-### Live camera context
-
-Set `OPENAI_MODEL_SUPPORTS_VISION=true` when the model behind `OPENAI_MODEL`
-accepts image inputs. While a LiveKit camera feed is active, WoTBot freezes one
-current frame at the first foreground model call of a user turn and reuses it
-throughout that turn. The image is prompt-only and is never written to chat
-history or checkpoints. There is no separate vision model or camera-analysis
-tool. The model is told to ignore the frame for unrelated requests.
-`CAMERA_FRAME_MAX_DIMENSION` and `CAMERA_FRAME_JPEG_QUALITY` control the
-pre-encoded frame size.
-
-This applies to voice mode only. Frames live in a per-process in-memory
-registry that only the LiveKit agent worker writes to, so the API process that
-serves text chat never has one to attach — asking about the camera from the
-chat pane reaches a model with no image, even while live mode is running.
 
 ### Reasoning effort
 
@@ -319,7 +298,7 @@ Several organizations can share one deployment, each in its own tenant. Tenancy 
 - A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
 - A tenant's `branding` holds white-label settings for the UI: `app_name`, `logo_url` (https only) and `primary_color` (`#rrggbb`). They are stored and validated but not rendered yet. Updating `branding` replaces the whole object; `{}` clears it.
 - Per-Thing credentials belong to the tenant of their Thing and can only be stored for a Thing the caller's tenant can see. Keys and users with `keys:manage` (admins) list and revoke every API key of the active tenant, whoever created it. This includes integration keys from before tenants existed, which belong to no account.
-- Jobs (with their runs, events and records), panels and virtual Things belong to a tenant too. A job runs in its tenant, whichever worker picks it up; the scheduler and event triggers serve every tenant, and after a restart each event job subscribes again in its tenant, for its owner. Job events reach only subscribers in the same tenant. Panel hosts render a panel by its unguessable ID through the UI server, in any tenant. Voice sessions run in the tenant of their chat thread. The virtual servient writes each virtual Thing into the tenant that owns it.
+- Jobs (with their runs, events and records), panels and virtual Things belong to a tenant too. A job runs in its tenant, whichever worker picks it up; the scheduler and event triggers serve every tenant, and after a restart each event job subscribes again in its tenant, for its owner. Job events reach only subscribers in the same tenant. Panel hosts render a panel by its unguessable ID through the UI server, in any tenant. The virtual servient writes each virtual Thing into the tenant that owns it.
 - Active API keys, Things, virtual Things, discovery sources, users, jobs and panels block deletion. Deletion waits for tracked local runs to stop and closes the Python sessions for all remaining threads. If the executor is unavailable, both chat and tenant deletion return HTTP 503 and retain the thread records for a retry. Cleanup removes revoked keys, chats, hidden MCP and A2A threads, checkpoints, run tokens, temporary panel data and remaining search chunks. The default tenant cannot be suspended or deleted.
 
 Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users and their groups, jobs, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to a role of this database, `wotbot_app_<database name>`, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. The application alone protects API keys, login sessions and run tokens (looked up before the tenant is known), chat threads, the tasks, messages, artifacts and subscriptions of the agent API, the Thing event outbox, and the LangGraph checkpoints with the content of every chat. Code that reads those tables must check the tenant or owner itself.
@@ -425,7 +404,6 @@ services:
   wotbot: *inference
   job-worker: *inference
   thing-indexer: *inference
-  livekit-agent: *inference
 ```
 
 Restart these processes together after changing the file or rotating credentials. Keep the default models configured for unassigned tenants. Without `WOTBOT_INFERENCE_PROFILES_FILE`, the profile list is empty. A missing credential or incompatible declared embedding dimension fails startup. A missing assigned profile prevents inference with that profile. Reassign tenants before removing a profile.
@@ -448,7 +426,7 @@ Keys with `users:manage` add, change and remove the users of their tenant throug
 
 ### What the agent may do for someone
 
-The agent acts with the rights of whoever it works for: the signed-in user in a chat or voice session (a voice session uses the chat's owner), the API key that invoked it over A2A or MCP (its scopes, capped by its owner's role), or the user editing a panel. Without sign-in (`OIDC_ISSUER` empty) the UI acts for the operator with tenant administrator scopes after explicit workspace entry. The agent's tools run inside this service, so the scope checks of the HTTP routes don't cover them; instead each tool needs the same scopes as the matching route ([`agent/tool_access.py`](./src/wotbot/agent/tool_access.py)):
+The agent acts with the rights of whoever it works for: the signed-in user in a chat session, the API key that invoked it over A2A or MCP (its scopes, capped by its owner's role), or the user editing a panel. Without sign-in (`OIDC_ISSUER` empty) the UI acts for the operator with tenant administrator scopes after explicit workspace entry. The agent's tools run inside this service, so the scope checks of the HTTP routes don't cover them; instead each tool needs the same scopes as the matching route ([`agent/tool_access.py`](./src/wotbot/agent/tool_access.py)):
 
 | Tools | Scopes |
 | --- | --- |
@@ -569,7 +547,7 @@ Use [tenant routing](../../deploy/tenant-routing.md) to bind a UI domain to a te
 
 Follow the [upgrade sequence](#upgrading-platform-accounts-and-keys) before starting the new services. With both `OIDC_ISSUER` and `OIDC_CLIENT_ID` configured during migration, the default tenant starts with the `legacy` provider. Otherwise, assign a provider under **Tenants → Manage → Authentication** before inviting the first tenant administrator. Platform sign-in uses `WOTBOT_PLATFORM_OIDC_PROVIDER` independently.
 
-The routes the UI server calls on someone's behalf (chat threads, voice sessions, jobs, discovery downloads, the configuration report) require the user's session when sign-in is enabled. Development mode uses `INTERNAL_API_KEY`. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. Voice sessions need an existing thread of the user's own. With sign-in disabled, chat and voice requests still require a thread in the selected tenant. Jobs need `agent:invoke`; the configuration report needs `platform:manage`.
+The routes the UI server calls on someone's behalf (chat threads, jobs, discovery downloads, the configuration report) require the user's session when sign-in is enabled. Development mode uses `INTERNAL_API_KEY`. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. With sign-in disabled, chat requests still require a thread in the selected tenant. Jobs need `agent:invoke`; the configuration report needs `platform:manage`.
 
 A signed-in user calls the API with a session token (`wbs_…`) instead of an API key. API keys a user creates belong to that user: they stop working when the user is deactivated or deleted, and never have more scopes than the user's current role. Keys from configuration, such as `INIT_ADMIN_TOKEN`, have no owner.
 
@@ -583,13 +561,11 @@ Shared internal credentials protect service-to-service calls when configured. Re
 
 - [`src/wotbot/api/main.py`](./src/wotbot/api/main.py): FastAPI app composition.
 - [`src/wotbot/cli.py`](./src/wotbot/cli.py): process role entrypoint.
-- [`src/wotbot/agent`](./src/wotbot/agent): graph builder, nodes, prompts, tools, and voice adapter.
+- [`src/wotbot/agent`](./src/wotbot/agent): graph builder, nodes, prompts, and tools.
 - [`src/wotbot/catalog`](./src/wotbot/catalog): Thing registry, credentials, validation, and event outbox.
 - [`src/wotbot/jobs`](./src/wotbot/jobs): job definitions, runs, scheduler integration, records, events, and stores.
-- [`src/wotbot/media`](./src/wotbot/media): LiveKit token, dispatch, and media helpers.
 - [`src/wotbot/panels`](./src/wotbot/panels): generated panel rendering, persistence, versions, and edit helpers.
 - [`src/wotbot/rdf`](./src/wotbot/rdf): RDF graph indexing and SPARQL query service.
-- [`src/wotbot/speech`](./src/wotbot/speech): text-to-speech and transcription proxy routes.
 - [`src/wotbot/threads`](./src/wotbot/threads): thread metadata, message loading, titles, and routes.
 - [`src/wotbot/search`](./src/wotbot/search): embedding and vector search for Things.
 - [`src/wotbot/thing_indexer`](./src/wotbot/thing_indexer): Thing indexing worker.

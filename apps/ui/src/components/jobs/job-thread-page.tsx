@@ -18,12 +18,10 @@ import { JobEventTimeline } from '@/components/jobs/job-event-timeline';
 import { JobRunHistoryCard } from '@/components/jobs/job-run-history';
 import { JobThreadHeader } from '@/components/jobs/thread/job-thread-header';
 import { WaitingReplyCard } from '@/components/jobs/thread/waiting-reply-card';
-import { LiveModePanel } from '@/components/wotbot/live-mode-panel';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Card, CardContent } from '@/components/ui/card';
 import { Spinner } from '@/components/ui/spinner';
 import { useJobEvents } from '@/hooks/use-job-events';
-import { useMediaIngressSession } from '@/hooks/use-media-ingress-session';
 import { supportsJobReply, supportsJobThread } from '@/lib/job-formatters';
 import { formatJobRunOutcome } from '@/lib/job-run-output';
 import {
@@ -61,7 +59,6 @@ export function JobThreadPage({ jobId }: JobThreadPageProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [inputValue, setInputValue] = useState('');
   const [isReplying, setIsReplying] = useState(false);
-  const voiceTurnWasPendingRef = useRef(false);
   const pendingReplyRef = useRef<{
     message: string;
     clientReplyId: string;
@@ -123,35 +120,10 @@ export function JobThreadPage({ jobId }: JobThreadPageProps) {
 
   const job = thread?.job ?? null;
   const threadId = thread?.id ?? job?.job_thread_id ?? jobId;
-  const mediaSession = useMediaIngressSession(threadId);
-  const showLiveMode = mediaSession.state !== 'idle';
   const hasJobThread = job ? supportsJobThread(job) : false;
   const isWaiting = job ? supportsJobReply(job) : false;
   const messages = useMemo(() => normalizeMessages(thread), [thread]);
   const events = thread?.events ?? [];
-
-  useEffect(() => {
-    if (mediaSession.isAssistantResponsePending) {
-      voiceTurnWasPendingRef.current = true;
-      return;
-    }
-
-    if (voiceTurnWasPendingRef.current) {
-      voiceTurnWasPendingRef.current = false;
-      void load({ silent: true });
-    }
-  }, [load, mediaSession.isAssistantResponsePending]);
-
-  useEffect(() => {
-    if (mediaSession.state === 'idle' || mediaSession.state === 'error') {
-      return;
-    }
-
-    const interval = window.setInterval(() => {
-      void load({ silent: true });
-    }, 2500);
-    return () => window.clearInterval(interval);
-  }, [load, mediaSession.state]);
 
   useEffect(() => {
     if (!isWaiting) {
@@ -260,10 +232,6 @@ export function JobThreadPage({ jobId }: JobThreadPageProps) {
                 onSubmit={submitReply}
               />
               {events.length ? <JobEventTimeline events={events} /> : null}
-            </div>
-          ) : showLiveMode ? (
-            <div className="min-h-[34rem] flex-1 overflow-hidden rounded-md border border-border/70 bg-background shadow-sm shadow-black/5">
-              <LiveModePanel artifacts={[]} session={mediaSession} />
             </div>
           ) : events.length ? (
             <JobEventTimeline events={events} />

@@ -27,7 +27,6 @@ from wotbot.core.database import (
     init_db,
 )
 from wotbot.jobs.routes import router as jobs_router
-from wotbot.media.routes import create_media_router
 from wotbot.tenants import tenant_scope
 from wotbot.tenants.store import create_tenant
 from wotbot.threads.routes import create_threads_router
@@ -77,9 +76,6 @@ class UserChatsTestCase(unittest.TestCase):
                 get_settings=lambda: None,
             )
         )
-        app.include_router(
-            create_media_router(get_settings=lambda: None, authorize=ui_caller("agent:invoke"))
-        )
         app.include_router(jobs_router)
         app.include_router(config_router)
         self.client = TestClient(app)
@@ -125,7 +121,6 @@ class UserChatsTestCase(unittest.TestCase):
             ("POST", f"/threads/{thread_id}/runs/cancel", None),
             ("DELETE", f"/threads/{thread_id}", None),
             ("POST", "/threads", {"id": thread_id}),
-            ("POST", "/media/livekit/token", {"threadId": thread_id}),
         ):
             with self.subTest(f"{method} {path}"):
                 response = self.client.request(method, path, headers=noah, json=body)
@@ -146,8 +141,6 @@ class UserChatsTestCase(unittest.TestCase):
             ("POST", f"/threads/{tid}/runs/fork", {"message_id": "old"}),
             ("POST", f"/threads/{tid}/runs/cancel", None),
             ("POST", "/threads", {"id": tid}),
-            ("POST", "/media/livekit/token", {"threadId": tid}),
-            ("POST", "/media/livekit/dispatch", {"threadId": tid}),
             ("DELETE", f"/threads/{tid}", None),
         ):
             with self.subTest(method=method, path=path):

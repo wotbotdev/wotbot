@@ -71,12 +71,6 @@ def _rdf_service(args: argparse.Namespace) -> None:
     _exec(command)
 
 
-def _livekit_agent(_args: argparse.Namespace) -> None:
-    from wotbot.workers.livekit import run
-
-    run(_args.livekit_args)
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="wotbot")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -107,13 +101,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     rdf_service.add_argument("--port", type=int, default=8124)
     rdf_service.add_argument("--reload", action="store_true")
     rdf_service.set_defaults(func=_rdf_service)
-
-    livekit_agent = subparsers.add_parser(
-        "livekit-agent",
-        help="Run the LiveKit voice agent worker",
-    )
-    livekit_agent.add_argument("livekit_args", nargs=argparse.REMAINDER)
-    livekit_agent.set_defaults(func=_livekit_agent)
 
     args = parser.parse_args(argv)
     args.func(args)

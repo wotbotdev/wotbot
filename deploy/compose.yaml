@@ -12,12 +12,6 @@ services:
       REDIS_URL: "redis://valkey:6379"
       WOT_RUNTIME_URL: "http://wot-runtime:3003"
       REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://wotbot:8123}"
-      LIVEKIT_URL: "${LIVEKIT_URL:-ws://livekit:7880}"
-      LIVEKIT_PUBLIC_URL: "${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}"
-      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-devkey}"
-      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-secret}"
-      LIVEKIT_AGENT_NAME: "${LIVEKIT_AGENT_NAME:-wotbot}"
-      LIVEKIT_ROOM_PREFIX: "${LIVEKIT_ROOM_PREFIX:-wotbot}"
     depends_on:
       panel-validator:
         condition: service_healthy
@@ -65,53 +59,6 @@ services:
       - backend-isolated
       - egress-api
       - sandbox
-    restart: unless-stopped
-
-  livekit-agent:
-    image: *wotbot-image
-    env_file: ../.env
-    command: ["wotbot", "livekit-agent", "start"]
-    environment:
-      CODE_EXECUTOR_URL: "http://code-executor:8888"
-      PANEL_VALIDATOR_URL: "http://panel-validator:8919"
-      REDIS_URL: "redis://valkey:6379"
-      WOT_RUNTIME_URL: "http://wot-runtime:3003"
-      REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://wotbot:8123}"
-      LIVEKIT_URL: "${LIVEKIT_URL:-ws://livekit:7880}"
-      LIVEKIT_PUBLIC_URL: "${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}"
-      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-devkey}"
-      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-secret}"
-      LIVEKIT_AGENT_NAME: "${LIVEKIT_AGENT_NAME:-wotbot}"
-      LIVEKIT_ROOM_PREFIX: "${LIVEKIT_ROOM_PREFIX:-wotbot}"
-    depends_on:
-      panel-validator:
-        condition: service_healthy
-      livekit:
-        condition: service_started
-      postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-      code-executor:
-        condition: service_started
-      wot-runtime:
-        condition: service_healthy
-    networks:
-      - backend-isolated
-      - egress-api
-      - sandbox
-    restart: unless-stopped
-
-  livekit:
-    image: livekit/livekit-server:latest
-    command: ["--dev", "--bind", "0.0.0.0"]
-    ports:
-      - "7880:7880"       # HTTP API & WebSockets
-      - "7881:7881"       # WebRTC over TCP (Fallback)
-      - "7882:7882/udp"   # WebRTC over UDP (Multiplexed)
-    networks:
-      - frontend-internal
-      - backend-isolated
     restart: unless-stopped
 
   job-scheduler:

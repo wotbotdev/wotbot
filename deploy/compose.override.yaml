@@ -31,16 +31,6 @@ services:
       PYTHONPATH: "/app/src"
     command: ["wotbot", "job-worker"]
 
-  livekit-agent:
-    <<: *wotbot-build
-    volumes:
-      - ../apps/wotbot/src:/app/src:cached
-      - ../apps/wotbot/tests:/app/tests:cached
-    environment:
-      LOG_LEVEL: "DEBUG"
-      PYTHONPATH: "/app/src"
-    command: ["wotbot", "livekit-agent", "start"]
-
   job-scheduler:
     <<: *wotbot-build
     volumes:

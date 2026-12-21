@@ -5,7 +5,6 @@
 ## What This App Owns
 
 - Chat rendered with assistant-ui and streamed directly from LangGraph.
-- Live mode controls for microphone, camera, agent dispatch, transcripts, and artifacts.
 - Sidebar thread navigation, search, rename, and delete flows.
 - Thing registry views for listing, creating, uploading, inspecting, and credential management.
 - Automation job list, creation, detail, run history, conversation, and notification views.
@@ -104,7 +103,7 @@ The chat page reads these values on the server from the container's runtime envi
 ## Important Files
 
 - [`src/app`](./src/app): Next.js routes and server-side route handlers.
-- [`src/components/wotbot`](./src/components/wotbot): chat, live mode, tool-call cards, and artifact rendering.
+- [`src/components/wotbot`](./src/components/wotbot): chat, tool-call cards, and artifact rendering.
 - [`src/components/jobs`](./src/components/jobs): automation job list, form, detail, run, and conversation UI.
 - [`src/components/things`](./src/components/things): Thing registry screens and credential dialogs.
 - [`src/components/settings`](./src/components/settings): settings panels.

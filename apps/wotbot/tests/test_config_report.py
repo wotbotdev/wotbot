@@ -42,10 +42,6 @@ class ConfigAllowlistTestCase(unittest.TestCase):
         credential_bearing = {
             "openai_api_key",
             "openai_embedding_api_key",
-            "stt_api_key",
-            "tts_api_key",
-            "livekit_api_key",
-            "livekit_api_secret",
             "internal_api_key",
             "init_admin_token",
             "wot_runtime_registry_token",
@@ -136,11 +132,11 @@ class BuildConfigReportTestCase(unittest.TestCase):
         secret = "sk-do-not-leak-me"
         settings = _settings(
             # A key in the query string is as much a secret as the userinfo one.
-            stt_transcriptions_url=f"https://stt.example.com/v1?api-key={secret}",
+            openai_base_url=f"https://llm.example.com/v1?api-key={secret}",
             # A password whose special character truncates the netloc.
             agent_state_database_url=f"postgresql://user:{secret}#x@db:5432/s",
             openai_api_key=secret,
-            livekit_api_secret=secret,
+            wot_runtime_api_token=secret,
             init_admin_token=secret,
             registry_database_url=f"postgresql://wotbot:{secret}@postgres:5432/wotbot",
         )
