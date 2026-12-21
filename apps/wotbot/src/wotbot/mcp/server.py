@@ -28,7 +28,7 @@ from wotbot.agent_api.types import TaskQuery
 from wotbot.auth.actor import actor_for
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.cursors import decode_cursor, encode_cursor
-from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS
+from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS, WHEN_TO_ASK
 from wotbot.mcp.runtime import MCPServerRuntime, request_user, tool_error
 from wotbot.tenants.binding import bind_principal_tenant
 from wotbot.tenants.policy import activate, current_policy
@@ -44,8 +44,8 @@ REQUEST_ID = {
     ),
 }
 CONTEXT_ID = {**ID, "description": "A contextId previously returned to this API key."}
-TASK_ID = {**ID, "description": "The taskId returned by an execution call or task.list."}
-ARTIFACT_ID = {**ID, "description": "An artifactId from a task's artifacts or artifact.list."}
+TASK_ID = {**ID, "description": "The taskId returned by an execution call or task_list."}
+ARTIFACT_ID = {**ID, "description": "An artifactId from a task's artifacts or artifact_list."}
 CURSOR = {
     "type": "string",
     "maxLength": 2048,
@@ -61,7 +61,7 @@ WAIT = {
     "default": 25,
     "description": (
         "Maximum seconds to wait for completion or a pause; 0 returns immediately. "
-        "Reaching this limit leaves work running. Use task.get to wait again."
+        "Reaching this limit leaves work running. Use task_get to wait again."
     ),
 }
 COMMON = {
@@ -106,13 +106,13 @@ def assistant_tools():
     tools = [
         Tool(
             name="ask_wotbot",
-            description=f"{AGENT_DESCRIPTION} {ASSISTANT_RESULT}",
+            description=f"{AGENT_DESCRIPTION} {WHEN_TO_ASK} {ASSISTANT_RESULT}",
             input_schema=invocation_schema(),
         )
     ]
     utilities = [
         (
-            "task.get",
+            "task_get",
             (
                 "Retrieve a task snapshot, optionally waiting for completion or a pause. "
                 "Inspect status, messages, artifacts and pending. This does not start new work."
@@ -120,7 +120,7 @@ def assistant_tools():
             schema({"taskId": TASK_ID, "waitSeconds": {**WAIT, "default": 0}}, ["taskId"]),
         ),
         (
-            "task.list",
+            "task_list",
             (
                 "List this API key's tasks, optionally by context, including A2A tasks. "
                 "Returns tasks, total and nextCursor."
@@ -128,7 +128,7 @@ def assistant_tools():
             schema({"contextId": CONTEXT_ID, "cursor": CURSOR}),
         ),
         (
-            "task.resume",
+            "task_resume",
             (
                 "Continue an input_required or auth_required task using every entry in pending. "
                 "Generate a new outer requestId for this resume; copy each pending requestId into "
@@ -162,7 +162,7 @@ def assistant_tools():
             ),
         ),
         (
-            "task.cancel",
+            "task_cancel",
             (
                 "Cancel a running or paused task and return its updated snapshot after cleanup. "
                 "Completed actions are not undone."
@@ -170,7 +170,7 @@ def assistant_tools():
             schema({"taskId": TASK_ID}, ["taskId"]),
         ),
         (
-            "artifact.get",
+            "artifact_get",
             (
                 "Retrieve this API key's artifact descriptor. Files include fresh temporary download "
                 "links while retained; panels include a panelUrl for the WoTBot UI. Does not regenerate "
@@ -179,7 +179,7 @@ def assistant_tools():
             schema({"artifactId": ARTIFACT_ID}, ["artifactId"]),
         ),
         (
-            "artifact.list",
+            "artifact_list",
             (
                 "List this API key's artifact descriptors, optionally filtered by "
                 "task or context. Returns artifacts and nextCursor; expired entries are marked."
@@ -292,11 +292,11 @@ class MCPToolRuntime(MCPServerRuntime):
             if len(json.dumps(arguments)) > 1_000_000:
                 raise ValueError("Request is too large")
             owner = user.api_key_id
-            if name == "artifact.get":
+            if name == "artifact_get":
                 record = await self.artifact_store.get(arguments["artifactId"], owner=owner)
                 descriptor = await self._artifact(owner, record)
                 return await self._result(descriptor, [descriptor], records={record.id: record})
-            if name == "artifact.list":
+            if name == "artifact_list":
                 purpose = json.dumps(
                     ["artifacts", arguments.get("taskId"), arguments.get("contextId")]
                 )
@@ -323,7 +323,7 @@ class MCPToolRuntime(MCPServerRuntime):
                     }
                 )
             runtime = self.runtime
-            if name == "task.list":
+            if name == "task_list":
                 tasks, total, cursor = await asyncio.to_thread(
                     runtime.store.list,
                     owner,
@@ -340,14 +340,14 @@ class MCPToolRuntime(MCPServerRuntime):
                         "nextCursor": cursor or None,
                     }
                 )
-            if name == "task.cancel":
+            if name == "task_cancel":
                 task = await asyncio.shield(runtime.cancel(owner, arguments["taskId"]))
-            elif name == "task.get":
+            elif name == "task_get":
                 task = await runtime.wait(
                     owner, arguments["taskId"], arguments.get("waitSeconds", 0)
                 )
             else:
-                if name == "task.resume":
+                if name == "task_resume":
                     message = {
                         "messageId": arguments["requestId"],
                         "role": "ROLE_USER",

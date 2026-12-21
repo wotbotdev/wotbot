@@ -107,12 +107,12 @@ async def test_mcp_continues_a2a_conversations_of_the_same_key(environment, monk
             thread = session.get(Thread, task["contextId"])
             assert thread.kind == "a2a" and thread.owner_api_key_id == owner
         listed = (
-            await call(assistant, "task.list", contextId=first.task.context_id)
+            await call(assistant, "task_list", contextId=first.task.context_id)
         ).structured_content
         assert {item["taskId"] for item in listed["tasks"]} == {first.task.id, task["taskId"]}
         assert "result" not in task
         monkeypatch.setattr("wotbot.mcp.server.request_user", lambda: principal(other))
-        assert (await call(assistant, "task.get", taskId=task["taskId"])).is_error
+        assert (await call(assistant, "task_get", taskId=task["taskId"])).is_error
         assert (
             await call(
                 assistant,
@@ -122,7 +122,7 @@ async def test_mcp_continues_a2a_conversations_of_the_same_key(environment, monk
                 contextId=first.task.context_id,
             )
         ).is_error
-        assert (await call(assistant, "task.list")).structured_content["total"] == 0
+        assert (await call(assistant, "task_list")).structured_content["total"] == 0
 
 
 async def test_request_ids_deduplicate_retries_and_keep_public_task_ids(environment, monkeypatch):
@@ -170,7 +170,7 @@ async def test_dedup_disconnect_cancel_and_resume(environment, monkeypatch):
         assert first["taskId"] == retry["taskId"]
         # A client that gives up waiting leaves the work running.
         waiting = asyncio.create_task(
-            call(assistant, "task.get", taskId=first["taskId"], waitSeconds=30)
+            call(assistant, "task_get", taskId=first["taskId"], waitSeconds=30)
         )
         await asyncio.sleep(0.02)
         waiting.cancel()
@@ -178,10 +178,10 @@ async def test_dedup_disconnect_cancel_and_resume(environment, monkeypatch):
             await waiting
         assert not runtime.runners[first["taskId"]].done()
         release.set()
-        done = await call(assistant, "task.get", taskId=first["taskId"], waitSeconds=5)
+        done = await call(assistant, "task_get", taskId=first["taskId"], waitSeconds=5)
         assert done.structured_content["status"] == "completed"
         assert effects == [42]
-        assert (await call(assistant, "task.cancel", taskId=first["taskId"])).is_error
+        assert (await call(assistant, "task_cancel", taskId=first["taskId"])).is_error
 
     async def stuck(state):
         await asyncio.Event().wait()
@@ -191,7 +191,7 @@ async def test_dedup_disconnect_cancel_and_resume(environment, monkeypatch):
         running_task = (
             await call(assistant, "ask_wotbot", requestId="stuck", message="Wait", waitSeconds=0)
         ).structured_content
-        cancelled = await call(assistant, "task.cancel", taskId=running_task["taskId"])
+        cancelled = await call(assistant, "task_cancel", taskId=running_task["taskId"])
         assert cancelled.structured_content["status"] == "canceled", cancelled
         assert runtime.runners.get(running_task["taskId"]) is None or (
             runtime.runners[running_task["taskId"]].done()
@@ -213,7 +213,7 @@ async def test_dedup_disconnect_cancel_and_resume(environment, monkeypatch):
         assert (
             await call(
                 assistant,
-                "task.resume",
+                "task_resume",
                 taskId=paused["taskId"],
                 requestId="bad-reply",
                 replies=reply(paused, {"goto": "finish"}),
@@ -221,7 +221,7 @@ async def test_dedup_disconnect_cancel_and_resume(environment, monkeypatch):
         ).is_error
         resumed = await call(
             assistant,
-            "task.resume",
+            "task_resume",
             taskId=paused["taskId"],
             requestId="approve",
             replies=reply(paused, {"approved": True}),
@@ -303,7 +303,7 @@ async def test_official_mcp_client_and_auth(environment):
                     "get_current_time", {}, {"time": "now"}, "sdk-artifact"
                 )
                 artifact = await client.call_tool(
-                    "artifact.get", {"artifactId": artifacts[0].artifact_id}
+                    "artifact_get", {"artifactId": artifacts[0].artifact_id}
                 )
                 assert not artifact.is_error, artifact
                 link = next(part for part in artifact.content if part.type == "resource_link")
@@ -317,7 +317,7 @@ async def test_official_mcp_client_and_auth(environment):
                 ) as http,
                 Client(streamable_http_client(base + endpoint, http_client=http)) as client,
             ):
-                assert (await client.call_tool("task.get", {"taskId": task["taskId"]})).is_error
+                assert (await client.call_tool("task_get", {"taskId": task["taskId"]})).is_error
             async with httpx.AsyncClient(base_url=base, headers={"Host": "localhost:8000"}) as http:
                 assert (
                     await http.post(
@@ -419,12 +419,12 @@ async def test_mcp_image_file_links_and_expiry(environment, monkeypatch):
             assistant = install_assistant(runtime, monkeypatch, owner)
             artifact_get = AsyncMock(wraps=assistant.artifact_store.get)
             monkeypatch.setattr(assistant.artifact_store, "get", artifact_get)
-            image_result = await call(assistant, "artifact.get", artifactId=outputs[0].artifact_id)
+            image_result = await call(assistant, "artifact_get", artifactId=outputs[0].artifact_id)
             assert any(part.type == "image" for part in image_result.content), image_result
             assert artifact_get.await_count == 1  # The inline preview reuses the loaded record.
             first = image_result.structured_content["downloadUrl"]
             second = (
-                await call(assistant, "artifact.get", artifactId=outputs[0].artifact_id)
+                await call(assistant, "artifact_get", artifactId=outputs[0].artifact_id)
             ).structured_content["downloadUrl"]
             assert first != second and "/agent/artifacts/" in first
             app = FastAPI()
@@ -442,11 +442,11 @@ async def test_mcp_image_file_links_and_expiry(environment, monkeypatch):
                     session.commit()
                 assert (await http.get(first)).status_code == 410
             assert (
-                await call(assistant, "artifact.get", artifactId=outputs[0].artifact_id)
+                await call(assistant, "artifact_get", artifactId=outputs[0].artifact_id)
             ).is_error
             monkeypatch.setattr("wotbot.mcp.server.request_user", lambda: principal(other))
             assert (
-                await call(assistant, "artifact.get", artifactId=outputs[1].artifact_id)
+                await call(assistant, "artifact_get", artifactId=outputs[1].artifact_id)
             ).is_error
 
 
@@ -523,11 +523,11 @@ async def test_artifact_pages_and_task_snapshots_use_one_metadata_query(environm
             runtime.service.store.save(owner, task)
         assistant = install_assistant(runtime, monkeypatch, owner)
         with artifact_queries() as queries:
-            first = (await call(assistant, "artifact.list")).structured_content
+            first = (await call(assistant, "artifact_list")).structured_content
         assert len(queries) == 1 and len(first["artifacts"]) == 50
         with artifact_queries() as queries:
             second = (
-                await call(assistant, "artifact.list", cursor=first["nextCursor"])
+                await call(assistant, "artifact_list", cursor=first["nextCursor"])
             ).structured_content
         assert len(queries) == 1 and second["nextCursor"] is None
         listed = first["artifacts"] + second["artifacts"]
@@ -535,13 +535,13 @@ async def test_artifact_pages_and_task_snapshots_use_one_metadata_query(environm
         assert [item["artifactId"] for item in listed] == sorted(identifiers, reverse=True)
         assert next(item for item in listed if item["artifactId"] == identifiers[0])["expired"]
         with artifact_queries() as queries:
-            snapshot = (await call(assistant, "task.get", taskId=tasks[0].id)).structured_content
+            snapshot = (await call(assistant, "task_get", taskId=tasks[0].id)).structured_content
         assert len(queries) == 1
         errors = {a["artifactId"]: a.get("error") for a in snapshot["artifacts"]}
         assert errors[foreign] == errors[missing] == "Artifact not found"
         assert errors[identifiers[0]] == "Artifact has expired"
         with artifact_queries() as queries:
-            snapshots = (await call(assistant, "task.list")).structured_content["tasks"]
+            snapshots = (await call(assistant, "task_list")).structured_content["tasks"]
         assert len(queries) == 1 and len(snapshots) == 2
         assert "Foreign private output" not in str(snapshots)
 
@@ -567,11 +567,11 @@ async def test_credential_pause_survives_restart_and_cancel(environment, monkeyp
         assert paused["status"] == "auth_required" and not actions, paused
     async with running(graph) as runtime:
         assistant = install_assistant(runtime, monkeypatch, owner)
-        snapshot = (await call(assistant, "task.get", taskId=paused["taskId"])).structured_content
+        snapshot = (await call(assistant, "task_get", taskId=paused["taskId"])).structured_content
         assert snapshot["status"] == "auth_required"
         response = await call(
             assistant,
-            "task.resume",
+            "task_resume",
             taskId=paused["taskId"],
             requestId="credentials-added",
             replies=reply(snapshot, {"status": "credential_saved"}),
@@ -599,7 +599,7 @@ async def test_credential_pause_survives_restart_and_cancel(environment, monkeyp
                 message="25",
             )
         ).is_error
-        cancelled = await call(assistant, "task.cancel", taskId=another["taskId"])
+        cancelled = await call(assistant, "task_cancel", taskId=another["taskId"])
         assert cancelled.structured_content["status"] == "canceled"
         followup = (
             await call(
@@ -612,7 +612,7 @@ async def test_credential_pause_survives_restart_and_cancel(environment, monkeyp
         ).structured_content
         declined = await call(
             assistant,
-            "task.resume",
+            "task_resume",
             taskId=followup["taskId"],
             requestId="credentials-declined",
             replies=reply(followup, {"status": "cancelled"}),

@@ -1,8 +1,16 @@
 """Guidance text for the MCP assistant profile."""
 
+# Orchestrators decide from this text whether to call WoTBot at all. They cannot
+# see which Things exist, so say that WoTBot knows them.
+WHEN_TO_ASK = (
+    "Ask it whenever data from devices, sensors, meters, public APIs or datasets could "
+    "answer the question, such as current values, history, forecasts or analyses. It "
+    "knows which Things are registered for this key: ask before concluding that no such "
+    "data exists."
+)
 ASSISTANT_RESULT = (
     "Returns a task snapshot with messages, statusMessage and artifacts. "
-    "Use task.get while status is submitted or working; use task.resume when input is required."
+    "Use task_get while status is submitted or working; use task_resume when input is required."
 )
 SERVER_INSTRUCTIONS = (
     "ask_wotbot and task tools return task snapshots in structuredContent and as JSON text. "
@@ -10,17 +18,17 @@ SERVER_INSTRUCTIONS = (
     "generated outputs are in artifacts. Image artifacts under 1 MB are also returned "
     "inline as image content; render those blocks directly and never link an artifact by "
     "filename, because artifact files are reachable only through their resource link or "
-    "artifact.get. A successful MCP call does not mean execution "
-    "has finished: inspect status. For submitted or working, use task.get. For input_required "
-    "or auth_required, answer every pending request using task.resume and its responseSchema. "
+    "artifact_get. A successful MCP call does not mean execution "
+    "has finished: inspect status. For submitted or working, use task_get. For input_required "
+    "or auth_required, answer every pending request using task_resume and its responseSchema. "
     "Provision credentials through the WoTBot credential API, never in tool arguments or replies. "
-    "A timeout or disconnect leaves work running; task.cancel stops it without undoing completed "
+    "A timeout or disconnect leaves work running; task_cancel stops it without undoing completed "
     "actions. Failed tasks may also have performed actions; inspect their outcomes before new work. "
     "Use a new requestId for each invocation or resume, retaining it and the original inputs "
     "for identical retries. Omit contextId for a new conversation; reuse the returned contextId "
     "for later calls that need the same Python session or discovery candidates. A context accepts "
     "one running or paused task at a time. Each API key owns its tasks and contexts. A2A and "
     "MCP share conversations. Artifact downloads "
-    "expire: use artifact.get for a fresh link while the file is retained. Generated panels "
+    "expire: use artifact_get for a fresh link while the file is retained. Generated panels "
     "are saved automatically; their panelUrl opens the WoTBot UI under its existing access controls."
 )

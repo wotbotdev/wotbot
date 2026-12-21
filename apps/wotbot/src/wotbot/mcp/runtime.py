@@ -148,7 +148,7 @@ class MCPServerRuntime:
         raise NotImplementedError
 
     async def _list_resources(self, ctx, params):
-        # Artifacts are discovered through tool results and artifact.list. The
+        # Artifacts are discovered through tool results and artifact_list. The
         # SDK still needs this handler to advertise resources/read support.
         return ListResourcesResult(resources=[], cache_scope="private", ttl_ms=0)
 
