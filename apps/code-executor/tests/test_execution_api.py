@@ -44,13 +44,15 @@ def test_failed_run_keeps_status_actions_and_previous_session_state(
             assert response.status_code == 200, response.text
             return response.json()
 
-        initial = execute("state_marker = 1; print('Error: example text')")
+        initial = execute("state_marker = 1; rows = [1]; print('Error: example text')")
         assert initial["ok"] is True
         assert initial["error"] is None
+        assert initial["available_data"] == {"rows": "list[1]"}
 
         # Record a simulated completed action without contacting a device.
         failed = execute(
             "state_marker = 2\n"
+            "rows.append(2); transient = []\n"
             "wot._record_call({'type': 'invoke_action', 'thing_id': 'urn:test:device', "
             "'name': 'toggle', 'ok': True})\n"
             "store_record({'value': 2})\n"
@@ -60,6 +62,8 @@ def test_failed_run_keeps_status_actions_and_previous_session_state(
             "raise ValueError('after action')\n"
         )
         assert failed["ok"] is False
+        assert failed["available_data"] == initial["available_data"]
+        assert failed["available_data_until"] > initial["available_data_until"]
         assert failed["error"] == "ValueError: after action"
         assert "ValueError" not in failed["stdout"]
         assert failed["wot_calls"][0]["name"] == "toggle"
@@ -67,8 +71,10 @@ def test_failed_run_keeps_status_actions_and_previous_session_state(
             assert failed[key] == []
         assert list((tmp_path / "artifacts").glob("*.png")) == []
 
-        after = execute("print(state_marker)")
+        after = execute("print(state_marker); del rows")
         assert after["ok"] is True
+        assert after["available_data"] == {}
+        assert execute("rows = []; raise ValueError()")["available_data"] == {}
         assert after["stdout"].strip() == "1"
         assert after["wot_calls"] == []
 

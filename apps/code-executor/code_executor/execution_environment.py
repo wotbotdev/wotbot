@@ -42,6 +42,7 @@ class ExecutionEnvironment:
         self.wot_calls: list[dict[str, Any]] = []
         self.records: list[dict[str, Any]] = []
         self.reports: list[str] = []
+        self.available_data: dict[str, str] = {}
 
         self._prepare_process_environment()
         self.file_store = FileArtifacts(
@@ -131,6 +132,14 @@ class ExecutionEnvironment:
             finally:
                 self.file_store.discard(self.execution_id)
 
+        if success:
+            # Inventory is optional. Even a broken pandas object must not undo
+            # an otherwise successful execution or leave stale hints behind.
+            try:
+                self.available_data = self._available_data()
+            except BaseException:
+                self.available_data = {}
+
         return {
             "ok": success,
             "error": error,
@@ -140,7 +149,7 @@ class ExecutionEnvironment:
             "files": self.files.copy(),
             "wot_calls": self.wot_calls.copy(),
             "records": records,
-            "available_data": self._available_data() if success else {},
+            "available_data": self.available_data if success else {},
             "reports": reports,
         }
 
@@ -230,16 +239,17 @@ class ExecutionEnvironment:
         pd = getattr(self, "pd", None)
         for name, obj in reversed(self.user_globals.items()):
             if (
-                not isinstance(name, str)
+                type(name) is not str
                 or name.startswith("_")
                 or len(name) > 48
                 or not name.isidentifier()
             ):
                 continue
-            if type(obj) in (dict, list, tuple):
-                inventory[name] = f"{type(obj).__name__}[{len(obj)}]"
-            elif pd is not None and type(obj) in (pd.DataFrame, pd.Series):
-                inventory[name] = f"{type(obj).__name__}{obj.shape}"
+            kind = type(obj)
+            if kind is dict or kind is list or kind is tuple:
+                inventory[name] = f"{kind.__name__}[{len(obj)}]"
+            elif pd is not None and (kind is pd.DataFrame or kind is pd.Series):
+                inventory[name] = f"{kind.__name__}{obj.shape}"
             if len(inventory) == 12:
                 break
         return inventory
@@ -370,17 +380,27 @@ class ExecutionEnvironment:
             return "Unknown error"
         line = None
         columns = None
+        table = None
         for frame, number in traceback.walk_tb(exc.__traceback__):
             if frame.f_code is compiled_code:
                 # A function defined in a previous call can have unrelated line
                 # numbers. Show the call site in the submitted block.
                 line = number
-            if (
-                isinstance(exc, KeyError)
-                and frame.f_globals.get("__name__") == "pandas.core.frame"
+            if not isinstance(exc, KeyError):
+                continue
+            if frame.f_globals.get("__name__") == "pandas.core.frame":
+                candidate = frame.f_locals.get("self")
+                if type(candidate) is frame.f_globals.get("DataFrame"):
+                    table = candidate
+            elif table is not None and frame.f_code.co_name in (
+                "get_loc",
+                "_raise_if_missing",
             ):
-                table = frame.f_locals.get("self")
-                if type(table) is frame.f_globals.get("DataFrame"):
+                # Both axes use Index lookups. Only diagnose the actual columns.
+                if (
+                    frame.f_locals.get("self") is table.columns
+                    and table.columns is not table.index
+                ):
                     columns = table.columns
         if isinstance(exc, ValidationError):
             # Keep validation input, raw data and documentation URLs private.
@@ -393,7 +413,8 @@ class ExecutionEnvironment:
                 field = ".".join(map(str, issue["loc"])) or exc.title
                 error_line = f"ValidationError: {field}: {issue['msg']}"
         elif isinstance(exc, SyntaxError):
-            line = exc.lineno
+            if compiled_code is None:
+                line = exc.lineno
             error_line = f"{type(exc).__name__}: {exc.msg}"
         else:
             # Plotly can end a long diagnostic with just a caret. Keep the
@@ -408,16 +429,14 @@ class ExecutionEnvironment:
         print(f"Error: {error_line}", file=stdout_buffer)
         if line is not None:
             print(f"At: run_code line {line}", file=stdout_buffer)
-            lines = code.splitlines()
-            if 0 < line <= len(lines) and not isinstance(exc, ValidationError):
-                source = lines[line - 1].strip()
-                # Allow field lookups, but omit comments, free string literals
-                # and long expressions that can contain credentials or payloads.
-                other = re.sub(r"""\[(["'])[\w .-]{1,60}\1\]""", "[]", source)
-                if len(source) <= 180 and not re.search(r"""["'#]""", other):
-                    print(f"Code: {source}", file=stdout_buffer)
+            if not isinstance(exc, ValidationError) and (
+                source := _safe_source_line(code, line)
+            ):
+                print(f"Code: {source}", file=stdout_buffer)
         if columns is not None:
-            labels = [str(c)[:40] for c in columns[:12] if type(c) in (str, int)]
+            labels = [
+                str(c)[:40] for c in columns[:12] if type(c) is str or type(c) is int
+            ]
             if labels:
                 preview = json.dumps(labels, ensure_ascii=False)
                 suffix = " …" if len(labels) < len(columns) else ""
@@ -446,6 +465,38 @@ class ExecutionEnvironment:
         if last_machine_line in trimmed.splitlines():
             return trimmed
         return f"{trimmed}\n{last_machine_line}"
+
+
+def _safe_source_line(code: str, line: int) -> str | None:
+    """Echo short expressions only when all quoted strings are field lookups."""
+    lines = code.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if not 0 < line <= len(lines):
+        return None
+    raw = lines[line - 1]
+    source = raw.strip()
+    if len(source) > 180 or "#" in source:
+        return None
+    if not re.search(r"""["']""", source):
+        return source
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    # AST offsets count UTF-8 bytes. Mask only simple string subscripts,
+    # leaving quotes in lists, arguments and assignments to veto the line.
+    remaining = bytearray(raw, "utf-8")
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Subscript) or not isinstance(
+            node.slice, ast.Constant
+        ):
+            continue
+        key = node.slice
+        if key.lineno == key.end_lineno == line and key.end_col_offset is not None:
+            span = slice(key.col_offset, key.end_col_offset)
+            literal = remaining[span].decode("utf-8")
+            if re.fullmatch(r"""(["'])[\w .-]{1,60}\1""", literal):
+                remaining[span] = b" " * len(remaining[span])
+    return None if b'"' in remaining or b"'" in remaining else source
 
 
 def _last_machine_readable_stdout_line(stdout: str) -> str | None:

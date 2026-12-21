@@ -198,7 +198,7 @@ class SessionPool:
                 result.get("error") or "Code execution returned no status"
             )
 
-        if result.get("ok") and result.get("available_data"):
+        if result.get("available_data"):
             result["available_data_until"] = (
                 entry.last_used + self._settings.idle_timeout_seconds
             )

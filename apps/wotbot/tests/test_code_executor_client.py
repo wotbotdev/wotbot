@@ -221,7 +221,7 @@ def test_cancelled_artifact_read_closes_upstream():
     asyncio.run(run())
 
 
-def test_only_successful_nonempty_inventory_reaches_tool_result():
+def test_inventory_reaches_tool_result_on_success_or_confirmed_rollback():
     inventory = {"rows": "list[3]"}
     response = format_code_execution_result({"ok": True, "available_data": inventory})
     assert response["available_data"] == inventory
@@ -230,10 +230,18 @@ def test_only_successful_nonempty_inventory_reaches_tool_result():
         {"ok": True, "available_data": inventory, "available_data_until": 123.5}
     )
     assert response["available_data_until"] == 123.5
+    rollback = {
+        "ok": False,
+        "error": "KeyError: unknown",
+        "available_data": inventory,
+        "available_data_until": 456.0,
+    }
+    assert format_code_execution_result(rollback) == rollback
     for data in (
         {"ok": True},
         {"ok": True, "available_data": {}},
         {"ok": False, "available_data": inventory},
+        {**rollback, "execution_uncertain": True},
     ):
         assert "available_data" not in format_code_execution_result(data)
 
@@ -250,10 +258,7 @@ def _run(client: CodeExecutorClient, respond) -> list[dict]:
         "wotbot.clients.code_executor.httpx.AsyncClient",
         side_effect=lambda **kw: real_client(transport=httpx.MockTransport(execute), **kw),
     ):
-        try:
-            asyncio.run(client.execute(session_id="chat-1", code="wot.read_property('a', 'b')"))
-        except Exception:
-            pass
+        asyncio.run(client.execute(session_id="chat-1", code="wot.read_property('a', 'b')"))
     return sent
 
 
@@ -268,7 +273,7 @@ def test_code_reaches_devices_with_a_token_for_the_current_actor_only_while_it_r
 
     # Also when the execution fails.
     tokens = _RunTokens()
-    with tenant_scope("alpha"), actor_scope(member):
+    with tenant_scope("alpha"), actor_scope(member), pytest.raises(CodeExecutionUncertainError):
         _run(_client(tokens), lambda request: httpx.Response(500, json={"detail": "boom"}))
     assert tokens.revoked == ["wbr_test1"]
 

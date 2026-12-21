@@ -79,10 +79,16 @@ def format_code_execution_result(data: dict[str, Any]) -> dict[str, object]:
         result["ok"] = data["ok"]
     if data.get("error"):
         result["error"] = data["error"]
-    if data.get("ok") and data.get("available_data"):
+    deadline = data.get("available_data_until")
+    # A confirmed rollback returns the surviving inventory with a new deadline.
+    if (
+        data.get("available_data")
+        and not data.get("execution_uncertain")
+        and (data.get("ok") is True or (data.get("ok") is False and deadline is not None))
+    ):
         result["available_data"] = data["available_data"]
-        if data.get("available_data_until") is not None:
-            result["available_data_until"] = data["available_data_until"]
+        if deadline is not None:
+            result["available_data_until"] = deadline
     if stdout:
         result["stdout"] = stdout
     if artifacts:

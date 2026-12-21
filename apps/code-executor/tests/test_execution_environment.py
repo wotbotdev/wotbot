@@ -11,12 +11,12 @@ from code_executor.execution_environment import ExecutionEnvironment
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import Settings
 from code_executor.models.schemas import ExecuteResponse
-from code_executor.wot_client import SandboxWotClient
 from code_executor.worker import (
     _receive_child_result,
     _run_child_code,
     _session_response,
 )
+from code_executor.wot_client import SandboxWotClient
 
 RESULT_PREFIX = "__VIRTUAL_THING_RESULT__"
 
@@ -97,6 +97,28 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
         self.assertEqual(
             result["available_data"], {f"items{i}": "list[0]" for i in range(3, 15)}
         )
+
+    def test_inventory_does_not_compare_user_defined_types(self):
+        class Meta(type):
+            def __eq__(self, other):
+                raise AssertionError("Unexpected type comparison")
+
+        class Custom(metaclass=Meta):
+            pass
+
+        self.env.user_globals["custom"] = Custom()
+        result = self.env.execute_code("rows = [1]")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["available_data"], {"rows": "list[1]"})
+
+    def test_inventory_failure_cannot_undo_success_or_reuse_old_hints(self):
+        self.env.execute_code("rows = [1]")
+        with patch.object(self.env, "_available_data", side_effect=RuntimeError):
+            result = self.env.execute_code("del rows; print(42)")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["stdout"], "42\n")
+        self.assertEqual(result["available_data"], {})
+        self.assertEqual(self.env.available_data, {})
 
     def test_device_access_lasts_only_for_its_execution(self) -> None:
         seen = []
@@ -237,6 +259,32 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
         failed = self.env.execute_code("prev()\npassword = 'secret'")
         self.assertIn("Code: prev()", failed["stdout"])
         self.assertNotIn("secret", failed["stdout"])
+
+    def test_list_literals_are_not_field_lookups(self):
+        for code in (
+            "secret = ['private']; x = 1/0",
+            "secret = ['private']; {}['field']",
+            "secret = [['private']]; x = 1/0",
+        ):
+            with self.subTest(code=code):
+                failed = self.env.execute_code(code)
+                self.assertNotIn("private", failed["stdout"])
+                self.assertNotIn("Code:", failed["stdout"])
+
+    def test_nested_syntax_error_keeps_submitted_call_site(self):
+        failed = self.env.execute_code("import ast\nast.literal_eval('bad syntax')")
+        self.assertIn("SyntaxError", failed["error"])
+        self.assertIn("At: run_code line 2", failed["stdout"])
+        self.assertNotIn("import ast", failed["stdout"])
+        self.assertNotIn("bad syntax", failed["stdout"])
+
+    def test_missing_row_label_does_not_suggest_a_missing_column(self):
+        failed = self.env.execute_code(
+            "import pandas as pd\ndf = pd.DataFrame({'a': [1]})\ndf.loc[5, 'a']"
+        )
+        self.assertEqual(failed["error"], "KeyError: 5")
+        self.assertNotIn("Available columns", failed["stdout"])
+        self.assertNotIn("join or rename", failed["stdout"])
 
     def test_wide_frame_error_only_lists_first_columns(self):
         failed = self.env.execute_code(
