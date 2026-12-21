@@ -19,8 +19,8 @@ The downgrade keeps all Things. Only the tenant's admins manage them then.
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0017_group_admins"
-down_revision = "0016_session_checks"
+revision = "0018_group_admins"
+down_revision = "0017_session_checks"
 branch_labels = None
 depends_on = None
 

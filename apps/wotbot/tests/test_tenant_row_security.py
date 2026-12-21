@@ -165,6 +165,22 @@ class TenantRowSecurityTestCase(unittest.TestCase):
         finally:
             privileged.dispose()
 
+    def test_startup_refuses_owner_bypass_even_with_row_security_enabled(self) -> None:
+        from unittest.mock import patch
+
+        # Do the ownership change and check on one connection. Rolling back
+        # restores the original grants as well as the owner.
+        engine = get_sqlalchemy_engine()
+        with engine.connect() as connection:
+            role = connection.scalar(text("SELECT current_user"))
+            quoted = engine.dialect.identifier_preparer.quote(role)
+            connection.exec_driver_sql("RESET ROLE")
+            connection.exec_driver_sql(f"ALTER TABLE jobs OWNER TO {quoted}")
+            connection.exec_driver_sql(f"SET LOCAL ROLE {quoted}")
+            with patch.object(engine, "connect", return_value=connection):
+                with self.assertRaisesRegex(TenantIsolationError, "jobs"):
+                    verify_tenant_isolation(engine)
+
     def test_startup_check_refuses_unprotected_tables(self) -> None:
         verify_tenant_isolation(get_sqlalchemy_engine())
         with get_connection_pool().connection() as connection:

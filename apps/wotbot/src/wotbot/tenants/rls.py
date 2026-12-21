@@ -64,7 +64,7 @@ TENANT_TABLES: tuple[str, ...] = (
 )
 
 # The policies of ``0012_multi_tenancy`` as changed by ``0013_things_per_tenant``,
-# ``0014_groups`` and ``0017_group_admins``, in the form Postgres prints them.
+# ``0015_groups`` and ``0018_group_admins``, in the form Postgres prints them.
 # A migration that changes a policy must change it here as well: the service
 # does not start with any others.
 _ANY_TENANT = "(current_setting('wotbot.all_tenants'::text, true) = 'on'::text)"
@@ -405,7 +405,7 @@ def verify_tenant_isolation(engine: Engine) -> None:
                     "SELECT c.relname FROM pg_class AS c "
                     "WHERE c.relname = ANY(:tables) AND c.relkind = 'r' "
                     "AND c.relnamespace = to_regnamespace(current_schema()) "
-                    "AND c.relrowsecurity"
+                    "AND c.relrowsecurity AND row_security_active(c.oid)"
                 ),
                 {"tables": list(TENANT_TABLES)},
             ).scalars()
@@ -415,7 +415,7 @@ def verify_tenant_isolation(engine: Engine) -> None:
     unprotected = sorted(set(TENANT_TABLES) - protected)
     if unprotected:
         raise TenantIsolationError(
-            "Row-level security is not enabled on: "
+            "Row-level security is not active for the runtime role on: "
             + ", ".join(unprotected)
             + ". Run the database migrations."
         )
@@ -428,12 +428,12 @@ def verify_tenant_isolation(engine: Engine) -> None:
         raise TenantIsolationError(
             "These row-level security policies are missing or not the ones WoTBot "
             f"creates: {', '.join(different)}. Restore them as in the migrations "
-            "0012_multi_tenancy, 0013_things_per_tenant, 0014_groups and 0017_group_admins."
+            "0012_multi_tenancy, 0013_things_per_tenant, 0015_groups and 0018_group_admins."
         )
     changed = sorted(name for name, body in FUNCTIONS.items() if functions.get(name) != body)
     if changed:
         raise TenantIsolationError(
             "These functions of the row-level security policies are missing or not the ones "
             f"WoTBot creates: {', '.join(changed)}. Restore them as in the migration "
-            "0017_group_admins."
+            "0018_group_admins."
         )

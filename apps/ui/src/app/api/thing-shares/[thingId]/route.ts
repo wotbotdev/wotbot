@@ -4,7 +4,7 @@ import { wotFetch } from '@/lib/wot-api';
 type RouteContext = { params: Promise<{ thingId: string }> };
 
 function sharesPath(thingId: string): string {
-  return `/things/${encodeURIComponent(thingId)}/shares`;
+  return `/thing-shares/${encodeURIComponent(thingId)}`;
 }
 
 export async function GET(_req: NextRequest, context: RouteContext) {

@@ -16,6 +16,7 @@ from wotbot.auth.providers import get_api_key_user
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.time import utc_now
 from wotbot.tenants.binding import TENANT_HEADER
+from wotbot.tenants.context import tenant_scope
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,9 @@ class AgentAuthMiddleware:
                     status_code=403,
                 )(scope, receive, send)
             scope.setdefault("state", {})["a2a_user"] = user
+            if download:
+                with tenant_scope(user.tenant_id):
+                    return await self.app(scope, receive, send)
         await self.app(scope, receive, send)
 
 

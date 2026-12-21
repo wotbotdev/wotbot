@@ -218,7 +218,7 @@ export async function deleteThing(id: string): Promise<void> {
 }
 
 export async function fetchThingSharing(id: string): Promise<ThingSharing> {
-  return httpJson<ThingSharing>(`/things/${encodeURIComponent(id)}/shares`);
+  return httpJson<ThingSharing>(`/thing-shares/${encodeURIComponent(id)}`);
 }
 
 /**
@@ -230,7 +230,7 @@ export async function saveThingShares(
   shares: Pick<ThingShare, 'user_id' | 'group_id' | 'level'>[],
   groupId?: string | null,
 ): Promise<ThingSharing> {
-  return httpJson<ThingSharing>(`/things/${encodeURIComponent(id)}/shares`, {
+  return httpJson<ThingSharing>(`/thing-shares/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(

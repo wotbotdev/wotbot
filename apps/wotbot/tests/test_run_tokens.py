@@ -133,6 +133,19 @@ class RunTokensTestCase(unittest.TestCase):
         other = {"thing_id": "urn:beta:lamp", "action_name": "toggle"}
         self.assertEqual(self._post(admin, "invoke-action", other), 404)
 
+    def test_manager_visibility_does_not_grant_device_operations(self) -> None:
+        with tenant_scope("alpha"), self.sessions.begin() as session:
+            replace_shares(session, "urn:alpha:lamp", [], created_by=None)
+        for scope in ("things:delete", "credentials:read", "credentials:write"):
+            actor = Actor(scopes=frozenset({"agent:invoke", "things:read", scope}))
+            token = self.tokens.issue(actor, "alpha", ttl=timedelta(minutes=5))
+            with self.sessions() as session:
+                self.assertEqual(resolve_run_token(session, token).scopes, ["things:read"])
+            read = {"thing_id": "urn:alpha:lamp", "property_name": "on"}
+            invoke = {"thing_id": "urn:alpha:lamp", "action_name": "toggle"}
+            self.assertEqual(self._post(token, "read-property", read), 200)
+            self.assertEqual(self._post(token, "invoke-action", invoke), 403)
+
     def test_tokens_work_only_for_device_calls(self) -> None:
         # Code run for an admin may operate devices, not change the catalog or its sharing.
         admin = self.tokens.issue(ADMIN, "alpha", ttl=timedelta(minutes=5))
@@ -142,7 +155,7 @@ class RunTokensTestCase(unittest.TestCase):
         app.include_router(catalog_router)
         client = TestClient(app)
         shares = client.put(
-            "/api/things/urn:alpha:lamp/shares",
+            "/api/thing-shares/urn:alpha:lamp",
             headers=headers,
             json={"shares": [{"level": "use"}]},
         )

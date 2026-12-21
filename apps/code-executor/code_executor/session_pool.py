@@ -252,9 +252,10 @@ class SessionPool:
     async def shutdown(self, session_id: str) -> None:
         async with self._lock:
             entry = self._sessions.pop(session_id, None)
-            if entry:
-                logger.info("Removed session %s", session_id)
-                self._shutdown_entry(entry)
+        if entry:
+            logger.info("Removed session %s", session_id)
+            # Waiting for the worker must not block the collector that reaps it.
+            await asyncio.to_thread(self._shutdown_entry, entry)
 
     async def shutdown_by_entry(self, entry: _SessionEntry) -> None:
         async with self._lock:
@@ -262,8 +263,10 @@ class SessionPool:
                 if session_entry is entry:
                     del self._sessions[session_id]
                     logger.info("Removed session %s", session_id)
-                    self._shutdown_entry(entry)
                     break
+            else:
+                return
+        await asyncio.to_thread(self._shutdown_entry, entry)
 
     def _shutdown_entry(self, entry: _SessionEntry) -> None:
         try:
@@ -293,9 +296,12 @@ class SessionPool:
                 if not entry.execution_lock.locked()
                 and now - entry.last_used > self._settings.idle_timeout_seconds
             ]
-        for sid in to_remove:
-            logger.info("Reaping idle session %s", sid)
-            await self.shutdown(sid)
+            # Detach the checked entries together. Once the first shutdown yields,
+            # a new request can start another session with any of these IDs.
+            retired = [self._sessions.pop(sid) for sid in to_remove]
+        await asyncio.gather(
+            *(asyncio.to_thread(self._shutdown_entry, entry) for entry in retired)
+        )
 
     def cleanup_old_artifacts(self) -> None:
         self._file_store.cleanup()

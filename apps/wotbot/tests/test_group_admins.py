@@ -107,7 +107,7 @@ class GroupAdminCase(SharedThings):
 
     def _share(self, headers: dict[str, str], thing_id: str, *shares: dict, **more) -> int:
         self.response = self.client.put(
-            f"/api/things/{thing_id}/shares", headers=headers, json={"shares": shares, **more}
+            f"/api/thing-shares/{thing_id}", headers=headers, json={"shares": shares, **more}
         )
         return self.response.status_code
 
@@ -390,7 +390,7 @@ class SharingTestCase(GroupAdminCase):
         for thing_id, status in ((WEIR, 403), (LAMP, 403), (SAFE, 404)):
             share = {"group_id": self.lakeside, "level": "use"}
             self.assertEqual(self._share(self.as_lea, thing_id, share), status)
-            url = f"/api/things/{thing_id}/shares"
+            url = f"/api/thing-shares/{thing_id}"
             self.assertEqual(self.client.get(url, headers=self.as_lea).status_code, status)
         self.assertEqual(self._share(self.as_max, PUMP), 403)
         after = self._rows("SELECT thing_id, user_id, group_id, level FROM thing_shares")
@@ -415,7 +415,7 @@ class SharingTestCase(GroupAdminCase):
         self.assertNotIn(PUMP, self._things(self._signed_in(self.mia)))
 
     def test_they_learn_only_about_their_own_people(self) -> None:
-        offered = self.client.get(f"/api/things/{PUMP}/shares", headers=self.as_lea).json()
+        offered = self.client.get(f"/api/thing-shares/{PUMP}", headers=self.as_lea).json()
         self.assertEqual(
             offered["may_share_with"],
             {
@@ -429,7 +429,7 @@ class SharingTestCase(GroupAdminCase):
         )
         for url in ("/api/groups", "/api/users"):
             self.assertEqual(self.client.get(url, headers=self.as_lea).status_code, 403)
-        offered = self.client.get(f"/api/things/{PUMP}/shares", headers=self.as_ada).json()
+        offered = self.client.get(f"/api/thing-shares/{PUMP}", headers=self.as_ada).json()
         self.assertTrue(offered["may_share_with"]["everyone"])
         self.assertEqual(len(offered["may_share_with"]["groups"]), 2)
         self.assertEqual(len(offered["may_share_with"]["people"]), 4)  # all but the admin
@@ -573,7 +573,7 @@ class LimitsTestCase(GroupAdminCase):
         self.assertEqual(self._things(self.as_lea)[WEIR]["access"], "view")
         me = self.client.get("/api/me", headers=self.as_lea).json()
         self.assertEqual(me["administers"], [{"id": self.lakeside, "name": "Lakeside"}])
-        offered = self.client.get(f"/api/things/{PUMP}/shares", headers=self.as_lea).json()
+        offered = self.client.get(f"/api/thing-shares/{PUMP}", headers=self.as_lea).json()
         self.assertEqual([g["name"] for g in offered["may_share_with"]["groups"]], ["Lakeside"])
         self.assertEqual(self._share(self.as_lea, WEIR), 403)
         url = f"/api/credentials/{WEIR}"

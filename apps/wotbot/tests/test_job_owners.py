@@ -9,7 +9,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tests.tenant_helpers import reset_tenants
@@ -207,6 +207,47 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn(mine.id, response.text)
         self.assertNotIn(theirs.id, response.text)
 
+    async def test_job_stream_rechecks_a_demotion_then_deactivation(self) -> None:
+        admin, headers = self._user("ada@example.org", "admin")
+        member, _ = self._user("mia@example.org")
+        other = await self._job_of(member)
+        own = await self._job_of(admin)
+
+        async def events(*, last_event_id=None):
+            def event(job, marker):
+                return {"tenant_id": "alpha", "job": job.model_dump(mode="json"), "value": marker}
+
+            yield "1-0", event(other, "before-demotion")
+            with tenant_scope("alpha"), self.sessions.begin() as session:
+                get_account(session, admin.user_id).role = "member"
+            yield "2-0", event(other, "private-result")
+            yield "3-0", event(own, "own-result")
+            with tenant_scope("alpha"), self.sessions.begin() as session:
+                get_account(session, admin.user_id).is_active = False
+            yield "4-0", event(own, "after-deactivation")
+
+        self.service.subscribe_run_events = events
+        response = self.client.get("/jobs/events", headers=headers)
+        self.assertIn("before-demotion", response.text)
+        self.assertNotIn("private-result", response.text)
+        self.assertIn("own-result", response.text)
+        self.assertNotIn("after-deactivation", response.text)
+
+    async def test_job_routes_preserve_policy_denials(self) -> None:
+        _, headers = self._user("mia@example.org")
+        for method, url, operation, body in (
+            ("POST", "/jobs", "create_job", _REQUEST.model_dump(mode="json")),
+            ("PATCH", "/jobs/j", "update_job", {"enabled": True}),
+            ("POST", "/jobs/j/run", "trigger_job_now", None),
+            ("POST", "/jobs/j/reply", "reply_to_job", {"message": "answer"}),
+        ):
+            with (
+                self.subTest(operation),
+                patch.object(self.service, operation, side_effect=HTTPException(403, "disabled")),
+            ):
+                answer = self._request(method, url, headers, body, status=403)
+                self.assertEqual(answer["detail"], "disabled")
+
     async def test_a_job_acts_for_its_owner_with_their_current_rights(self) -> None:
         mia, _ = self._user("mia@example.org")
         job = await self._job_of(mia)
@@ -269,9 +310,49 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
         with tenant_scope("alpha"), self.sessions() as session:
             replace_shares(session, "urn:alpha:door", [], created_by=None)
             session.commit()
+        event["data"] = {"opened_by": "private-value"}
         result = await executor.run_job(job.id, event)
         self.assertIn("can no longer see the Thing 'urn:alpha:door'", result["error"])
         self.assertEqual(agent_runner.run.await_count, 1)
+        with tenant_scope("alpha"):
+            await self.store.disable_job(job.id)
+        skipped = await executor.run_job(job.id, event)
+        with tenant_scope("alpha"):
+            runs = await self.store.list_job_runs(job.id)
+            events = await self.store.list_job_run_events(job.id)
+        self.assertEqual(len(runs), 3)
+        self.assertNotIn("private-value", repr((result, skipped, runs, events)))
+
+    async def test_event_job_requires_read_scope_even_with_a_tenant_share(self) -> None:
+        runtime = self._event_jobs()
+        with self.sessions() as session:
+            key, _ = create_api_key(
+                session,
+                user_id="automation",
+                name="limited",
+                scopes=["agent:invoke"],
+                tenant_id="alpha",
+            )
+        owner = Actor(scopes=frozenset({"agent:invoke"}), api_key_id=key.id)
+        request = CreateJobRequest(name="Watch", **_watching("door"))
+        with tenant_scope("alpha"):
+            with self.sessions.begin() as session:
+                replace_shares(session, "urn:alpha:door", [Share(None, "view")], created_by=None)
+            with actor_scope(owner):
+                with self.assertRaises(HTTPException) as denied:
+                    await self.client.app.state.service.create_job(request)
+                self.assertEqual(denied.exception.status_code, 403)
+                await self.client.app.state.service.create_job(_REQUEST)
+                job = await self.store.create_job(
+                    request, next_run_at=None, subscription_id="legacy"
+                )
+            executor = JobExecutor(
+                Settings(), repo=self.store, agent_runner=AsyncMock(), event_publisher=_Publisher()
+            )
+            result = await executor.run_job(job.id, {"source": "event", "data": "private-value"})
+            self.assertIn("things:read", result["error"])
+            self.assertNotIn("private-value", repr(await self.store.list_job_runs(job.id)))
+        self.assertEqual(runtime.active, {})
 
     async def test_event_jobs_resubscribe_in_their_tenant_for_their_owner_after_a_restart(
         self,
@@ -430,12 +511,20 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unchanged["trigger"]["thing_id"], "urn:alpha:door")
 
         self._request("PATCH", path, ada_headers, {"enabled": False})
+        self._request(
+            "PATCH", path, ada_headers, {**body, "enabled": True, "name": "Moved"}, status=502
+        )
+        paused = self._request("GET", path, ada_headers)
+        self.assertFalse(paused["enabled"])
+        self.assertEqual(paused["name"], "Watch")
+        self.assertIsNone(paused["subscription_id"])
         with tenant_scope("alpha"), self.sessions() as session:
             get_account(session, mia.user_id).is_active = False
             session.commit()
         answer = self._request("PATCH", path, ada_headers, {"enabled": True}, status=400)
         self.assertIn("owner was deactivated", answer["detail"])
         self.assertEqual(runtime.active, {})
+        self.assertFalse(self._request("GET", path, ada_headers)["enabled"])
 
     async def test_a_subscription_stays_while_another_job_uses_it(self) -> None:
         runtime = self._event_jobs()
@@ -501,13 +590,17 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
         ada, ada_headers = self._user("ada@example.org", "admin")
         with self.sessions() as session:
             key, _ = create_api_key(
-                session, "integration", "integration", ["agent:invoke"], tenant_id="alpha"
+                session,
+                "integration",
+                "integration",
+                ["agent:invoke", "things:read", "things:write"],
+                tenant_id="alpha",
             )
         self._share("urn:alpha:door", mia)
         request = CreateJobRequest(name="Watch", **_watching("door"))
         with (
             tenant_scope("alpha"),
-            actor_scope(Actor(scopes=frozenset({"things:write"}), api_key_id=key.id)),
+            actor_scope(Actor(scopes=frozenset(key.scopes), api_key_id=key.id)),
         ):
             job = await self.client.app.state.service.create_job(request)
         path, take = f"/jobs/{job.id}", f"/api/tenant/jobs/{job.id}/reassign"

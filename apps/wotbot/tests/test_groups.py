@@ -280,14 +280,14 @@ class GroupApiTestCase(GroupTestCase):
             ("DELETE", url, None, 404),
             ("PUT", f"{url}/members/{self.ids['mia']}", None, 404),
             ("PUT", f"/api/groups/{self.workshop}/members/{self.beta_user}", None, 404),
-            ("PUT", f"/api/things/{SAFE}/shares", shares, 422),
+            ("PUT", f"/api/thing-shares/{SAFE}", shares, 422),
         ):
             with self.subTest(f"{method} {path}"):
                 response = self.client.request(method, path, headers=ada, json=body)
                 self.assertEqual(response.status_code, expected, response.text)
 
     def test_admins_share_things_with_groups_through_the_api(self) -> None:
-        ada, url = self._signed_in(self.ada), f"/api/things/{HEATER}/shares"
+        ada, url = self._signed_in(self.ada), f"/api/thing-shares/{HEATER}"
         body = {
             "shares": [
                 {"level": "view"},

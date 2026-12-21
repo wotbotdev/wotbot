@@ -333,9 +333,87 @@ class ThingSharingTestCase(SharedThings):
         self.assertEqual((unshared.status_code, shared.status_code), (404, 200), unshared.text)
         self.assertEqual(dispatched.await_count, 1)
 
+    def test_share_replacement_locks_the_parent_even_when_initially_empty(self) -> None:
+        with tenant_scope("alpha"), self.sessions() as first, self.sessions() as second:
+            replace_shares(first, SAFE, [Share(self.mia.user_id, "view")], created_by=None)
+            second.execute(text("SET LOCAL lock_timeout = '250ms'"))
+            with self.assertRaises(DBAPIError) as blocked:
+                replace_shares(second, SAFE, [Share(self.max.user_id, "use")], created_by=None)
+            self.assertEqual(blocked.exception.orig.sqlstate, "55P03")
+            second.rollback()
+            first.commit()
+            rows = replace_shares(second, SAFE, [Share(self.max.user_id, "use")], created_by=None)
+            self.assertEqual([row.user_id for row in rows], [self.max.user_id])
+
+    def test_thing_url_ending_in_shares_still_round_trips(self) -> None:
+        from urllib.parse import quote
+
+        ada = self._signed_in(self.ada)
+        thing_id = "https://example.org/devices/shares"
+        path = "/api/things/" + quote(thing_id, safe="")
+        response = self.client.post("/api/things", headers=ada, json=_td(thing_id))
+        self.assertEqual(response.status_code, 201, response.text)
+        updated = self.client.put(path, headers=ada, json={**_td(thing_id), "title": "Changed"})
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(self.client.get(path, headers=ada).json()["document"]["title"], "Changed")
+        shares = self.client.get("/api/thing-shares/" + quote(thing_id, safe=""), headers=ada)
+        self.assertEqual(shares.json()["shares"], [])
+
+    def test_stream_filters_revoked_targets_in_flight_and_on_reconnect(self) -> None:
+        headers = self._signed_in(self.mia)
+        fake = AsyncMock()
+        reads = 0
+
+        async def read(*args, **kwargs):
+            nonlocal reads
+            reads += 1
+            self.assertLessEqual(reads, 2)
+            if reads == 1:
+                with tenant_scope("alpha"), actor_scope(self.ada), self.sessions.begin() as session:
+                    replace_shares(session, LAMP, [], created_by=None)
+            else:
+                with tenant_scope("alpha"), actor_scope(self.ada), self.sessions.begin() as session:
+                    replace_shares(session, HEATER, [], created_by=None)
+            return [
+                (
+                    "stream",
+                    [
+                        (
+                            f"{reads}-{i}",
+                            {
+                                "thing_id": thing,
+                                "subscription_id": thing,
+                                "event_type": "event_received",
+                                "payload_base64": "MQ==",
+                            },
+                        )
+                        for i, thing in enumerate((LAMP, HEATER))
+                    ],
+                )
+            ]
+
+        async def status(_, identifier):
+            return {
+                "exists": True,
+                "thingId": identifier,
+                "namespace": f"user:alpha:{self.mia.user_id}",
+            }
+
+        fake.xread.side_effect = read
+        with (
+            patch.object(WotRuntimeClient, "subscription_status", status),
+            patch("wotbot.api.wot_runtime.redis.from_url", return_value=fake),
+        ):
+            path = f"/api/wot/runtime/events?subscriptions={LAMP},{HEATER}"
+            result = self.client.get(path, headers=headers)
+            self.assertNotIn(LAMP, result.text)
+            self.assertIn(HEATER, result.text)
+            self.assertNotIn("data:", self.client.get(path, headers=headers).text)
+            self.assertEqual(reads, 2)
+
     def test_admins_share_things_through_the_api(self) -> None:
         ada, max_ = self._signed_in(self.ada), self._signed_in(self.max)
-        url = f"/api/things/{SAFE}/shares"
+        url = f"/api/thing-shares/{SAFE}"
         body = {"shares": [{"user_id": self.ids["max"], "level": "use"}, {"level": "view"}]}
 
         self.assertEqual(self.client.put(url, headers=max_, json=body).status_code, 403)
@@ -364,7 +442,7 @@ class ThingSharingTestCase(SharedThings):
                     self.client.put(url, headers=ada, json=refused_body).status_code, 422
                 )
         self.assertEqual(
-            self.client.get("/api/things/urn:beta:lamp/shares", headers=ada).status_code, 404
+            self.client.get("/api/thing-shares/urn:beta:lamp", headers=ada).status_code, 404
         )
 
         # An empty list takes the Thing back from everyone.

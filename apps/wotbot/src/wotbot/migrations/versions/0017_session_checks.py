@@ -11,8 +11,8 @@ API keys and jobs of accounts that joined by the tenant's rule depend on it.
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0016_session_checks"
-down_revision = "0015_login_groups"
+revision = "0017_session_checks"
+down_revision = "0016_login_groups"
 branch_labels = None
 depends_on = None
 

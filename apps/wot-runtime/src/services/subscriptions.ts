@@ -669,9 +669,15 @@ export function subscriptionStatus(subscriptionId: string): {
   exists: boolean;
   status?: string;
   namespace?: string;
+  thingId?: string;
 } {
   const subscription = subscriptionsById.get(subscriptionId);
   return subscription
-    ? { exists: true, status: subscription.status, namespace: subscription.namespace }
+    ? {
+        exists: true,
+        status: subscription.status,
+        namespace: subscription.namespace,
+        thingId: subscription.thingId,
+      }
     : { exists: false };
 }

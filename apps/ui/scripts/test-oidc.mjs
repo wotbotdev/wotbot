@@ -39,7 +39,9 @@ async function login(page, account) {
 }
 try {
   const page = await open('/');
-  await page.getByRole('link', { name: 'Platform sign-in' }).click();
+  await page.getByLabel('Tenant ID').waitFor();
+  assert.equal(await page.locator('a[href="/platform/login"]').count(), 0);
+  await page.goto(origin + '/platform/login');
   await login(page, 'admin');
   await page.getByRole('link', { name: 'New tenant' }).click();
   await page.locator('input[name=id]').fill(id);

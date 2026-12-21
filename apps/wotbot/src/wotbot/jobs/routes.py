@@ -40,6 +40,8 @@ async def create_job(payload: CreateJobRequest, request: Request):
         job = await service.create_job(payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return job.model_dump(mode="json", by_alias=True)
@@ -62,7 +64,6 @@ async def stream_job_events(request: Request):
     service = request.app.state.service
     last_event_id = request.headers.get("last-event-id")
     tenant_id, every_tenant = current_tenant_id(), all_tenants_active()
-    actor = current_actor()
     allowed = stream_guard(request)
 
     async def event_stream():
@@ -70,9 +71,15 @@ async def stream_job_events(request: Request):
         async for event_id, event in service.subscribe_run_events(last_event_id=last_event_id):
             if await request.is_disconnected() or not await allowed():
                 break
+            try:
+                await _authorize(request)
+            except HTTPException:
+                break
+            if current_tenant_id() != tenant_id or all_tenants_active() != every_tenant:
+                break
             if not every_tenant and event.get("tenant_id") != tenant_id:
                 continue
-            if not may_see_job(event.get("job") or {}, actor):
+            if not may_see_job(event.get("job") or {}, current_actor()):
                 continue
             payload = json.dumps(event, ensure_ascii=True)
             yield f"id: {event_id}\ndata: {payload}\n\n"
@@ -182,6 +189,8 @@ async def reply_to_job(job_id: str, payload: ReplyJobRequest, request: Request):
         raise HTTPException(409, str(exc)) from exc
     except JobNotWaitingForInput as exc:
         raise HTTPException(status_code=409, detail="job is not waiting for input") from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -207,6 +216,8 @@ async def update_job(job_id: str, payload: UpdateJobRequest, request: Request):
         raise HTTPException(status_code=404, detail="job not found")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return job.model_dump(mode="json", by_alias=True)
@@ -222,6 +233,8 @@ async def cancel_job(job_id: str, request: Request):
         raise HTTPException(status_code=404, detail="job not found")
     except JobRunNotCancellable as exc:
         raise HTTPException(status_code=409, detail="job has no active run to cancel") from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"ok": True, "job": job.model_dump(mode="json", by_alias=True)}
@@ -235,6 +248,8 @@ async def delete_job(job_id: str, request: Request):
         job = await service.delete_job(job_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="job not found")
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"ok": True, "job": job.model_dump(mode="json", by_alias=True)}
@@ -250,6 +265,8 @@ async def run_job(job_id: str, request: Request):
         raise HTTPException(409, str(exc)) from exc
     except KeyError:
         raise HTTPException(status_code=404, detail="job not found")
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return result

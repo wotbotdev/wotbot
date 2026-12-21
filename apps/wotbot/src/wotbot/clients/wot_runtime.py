@@ -10,8 +10,13 @@ from wotbot.core.config import Settings
 from wotbot.auth.actor import OPERATOR, current_actor
 from wotbot.catalog.sharing import require_usable_thing
 from wotbot.tenants.context import current_tenant_id
-from wotbot.tenants.thing_ids import internal_thing_id, plain_thing_id, without_internal_ids
-from wotbot.tenants.visibility import require_visible_thing
+from wotbot.tenants.thing_ids import (
+    internal_thing_id,
+    parse_internal_thing_id,
+    plain_thing_id,
+    without_internal_ids,
+)
+from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 
 
 def subscriber() -> str:
@@ -118,16 +123,32 @@ class WotRuntimeClient:
             "POST", "/runtime/subscription-status", {"subscription_id": subscription_id}
         )
 
-    async def owns_subscription(self, subscription_id: str) -> bool:
-        """Whether the caller started this subscription (the operator owns all)."""
+    @staticmethod
+    def _owns_status(status: dict[str, Any]) -> bool:
         owner = subscriber()
-        if not owner:
-            return True
-        status = await self.subscription_status(subscription_id)
         if not isinstance(status, dict) or not status.get("exists"):
             return False
         namespace = str(status.get("namespace") or "")
-        return namespace == owner or namespace.startswith(owner + "|")
+        return not owner or namespace == owner or namespace.startswith(owner + "|")
+
+    async def owns_subscription(self, subscription_id: str) -> bool:
+        # Cancellation must remain possible after losing access to the Thing.
+        return not subscriber() or self._owns_status(
+            await self.subscription_status(subscription_id)
+        )
+
+    async def readable_subscription(self, subscription_id: str) -> str | None:
+        status = await self.subscription_status(subscription_id)
+        if not self._owns_status(status):
+            return None
+        thing_id = status.get("thingId")
+        if not isinstance(thing_id, str) or not thing_id:
+            return None
+        try:
+            await self._require_visible(thing_id)
+        except ThingNotVisibleError:
+            return None
+        return thing_id
 
     async def describe_endpoint(self, *, url: str) -> dict[str, Any]:
         return await self._request("POST", "/runtime/describe-endpoint", {"url": url})
@@ -314,4 +335,11 @@ class WotRuntimeClient:
                 )
             if not isinstance(data, dict):
                 raise TypeError("wot_runtime returned a non-object response")
+            if path == "/runtime/subscription-status" and isinstance(data.get("thingId"), str):
+                # Check the tenant before discarding the internal prefix. An
+                # identically named Thing may be visible in another tenant.
+                target = parse_internal_thing_id(data["thingId"])
+                if target and target[0] != current_tenant_id():
+                    # Keep the handle available for operator cleanup.
+                    data.pop("thingId")
             return _with_plain_ids(data)

@@ -4,7 +4,9 @@ import asyncio
 import logging
 from contextlib import nullcontext
 
-from wotbot.auth.actor import OPERATOR, Actor, actor_scope
+from fastapi import HTTPException
+
+from wotbot.auth.actor import OPERATOR, Actor, actor_scope, current_actor
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.jobs.access import job_actor, why_nobody
 from wotbot.jobs.resources.constants import RESOURCE_EVENT_SUBSCRIPTION
@@ -150,6 +152,9 @@ class EventSubscriptionReconciler:
         if not isinstance(trigger, EventTrigger):
             raise ValueError("event subscription requires event trigger")
         with actor_scope(actor) if actor else nullcontext():
+            owner = current_actor()
+            if owner is None or not owner.can("things:read"):
+                raise HTTPException(403, "Event jobs require things:read")
             return await self._runtime_client.subscribe_event(
                 thing_id=trigger.thing_id,
                 event_name=trigger.event_name,

@@ -18,12 +18,13 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import DateTime, ForeignKey, Text, delete, select
+from sqlalchemy import Boolean, DateTime, ForeignKey, Text, delete, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from wotbot.auth.actor import Actor
 from wotbot.auth.models import User
+from wotbot.catalog.sharing import manages_things
 from wotbot.core.orm import Base
 from wotbot.core.scopes import GROUP_ADMIN_SCOPE
 from wotbot.core.time import utc_now
@@ -44,6 +45,7 @@ class RunToken(Base):
     tenant_id: Mapped[str] = mapped_column(
         Text, ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
     )
+    thing_manager: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     scopes: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
     user_id: Mapped[str | None] = mapped_column(Text)
     api_key_id: Mapped[str | None] = mapped_column(Text)
@@ -64,6 +66,7 @@ def issue_run_token(session: Session, actor: Actor, tenant_id: str, *, ttl: time
         RunToken(
             token_hash=_hash(token),
             tenant_id=tenant_id,
+            thing_manager=manages_things(actor),
             scopes=sorted(actor.scopes & RUN_TOKEN_SCOPES),
             user_id=actor.user_id,
             api_key_id=actor.api_key_id,
@@ -91,6 +94,7 @@ def resolve_run_token(session: Session, token: str) -> User | None:
     return User(
         user_id=f"run:{row.user_id or row.api_key_id or 'operator'}",
         scopes=list(row.scopes),
+        thing_manager=row.thing_manager,
         auth_type="run_token",
         tenant_id=row.tenant_id,
         account_id=row.user_id,

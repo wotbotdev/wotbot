@@ -928,11 +928,15 @@ class JobExecutorTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repo.finished_runs[0]["error"], "ValueError: after write")
         self.assertEqual(repo.finished_runs[0]["result"]["wot_calls"], calls)
 
+    @patch("wotbot.jobs.executor.require_visible_thing", new=lambda _: None)
     async def test_event_analysis_job_injects_decoded_event_payload(self) -> None:
         repo = _FakeRepo(
             _job(
                 action_kind=JobActionKind.ANALYSIS,
                 prompt=None,
+                trigger_kind=JobTriggerKind.EVENT,
+                thing_id="virtual:things:counter",
+                event_name="tick",
                 analysis_code="print({'counter': event_payload['counter']})",
             )
         )
@@ -1395,7 +1399,7 @@ class _FakeRecordStore:
         self.delete_error = delete_error
         self.existing = set(existing or set())
 
-    def thing_exists(self, thing_id: str) -> bool:
+    def thing_exists(self, thing_id: str, *, source_job_id: str) -> bool:
         return thing_id in self.existing
 
     def create_or_update_thing(self, **kwargs):
@@ -1405,7 +1409,7 @@ class _FakeRecordStore:
         self.existing.add(kwargs["thing_id"])
         return {"thing_id": kwargs["thing_id"]}
 
-    def delete_thing(self, thing_id: str) -> None:
+    def delete_thing(self, thing_id: str, *, source_job_id: str) -> None:
         self.deleted.append(thing_id)
         if self.delete_error is not None:
             raise self.delete_error
@@ -2184,7 +2188,8 @@ class JobServiceTaskiqTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime_client.subscribed[0]["thing_id"], "thing-1")
         self.assertEqual(runtime_client.subscribed[0]["event_name"], "changed")
         self.assertEqual(runtime_client.subscribed[0]["subscription_input"], {"threshold": 3})
-        self.assertEqual(repo.subscription_updates, [("job-1", "sub-1")])
+        self.assertEqual(repo.updated, [("job-1", {"enabled": True, "subscription_id": "sub-1"})])
+        self.assertEqual(repo.subscription_updates, [])
         self.assertEqual(
             repo.resource_health_updates,
             [("job-1", "event_subscription", "healthy", None)],

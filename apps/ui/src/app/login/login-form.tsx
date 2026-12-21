@@ -81,7 +81,7 @@ function SignIn({ fixed }: { fixed: boolean }) {
         </CardDescription>
       </CardHeader>
       <SignInFailure error={error} />
-      <CardFooter className="flex-col gap-4">
+      <CardFooter>
         <form
           action="/api/auth/login"
           method="get"
@@ -106,14 +106,6 @@ function SignIn({ fixed }: { fixed: boolean }) {
             Continue
           </Button>
         </form>
-        {!fixed && (
-          <a
-            className="text-sm text-muted-foreground hover:underline"
-            href="/platform/login"
-          >
-            Platform sign-in
-          </a>
-        )}
       </CardFooter>
     </Card>
   );

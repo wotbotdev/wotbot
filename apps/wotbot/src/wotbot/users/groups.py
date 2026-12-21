@@ -2,7 +2,7 @@
 
 Postgres decides by these rows who sees a Thing, so it also guards them: only
 whoever manages Things may change them, and everyone else sees just the
-memberships of their own (migration ``0014_groups``).
+memberships of their own (migration ``0015_groups``).
 
 A group may be linked to a group of the sign-in provider (``login_group``). It
 then has exactly the members whom the provider last reported in that group, and

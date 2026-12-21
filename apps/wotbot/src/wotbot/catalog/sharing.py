@@ -15,7 +15,7 @@ A group being shared with says nothing about who manages the Thing. Its members
 get what the share grants, its admins as well, unless the Thing belongs to it.
 
 Postgres enforces who sees what (migrations ``0012_multi_tenancy`` to
-``0017_group_admins``): the
+``0018_group_admins``): the
 policies on ``things``, the search index and credentials admit only Things
 shared with the person in ``wotbot.user_id``, with a group of theirs or with the
 tenant, unless ``wotbot.thing_access`` is ``all``. With ``groups``, they admit those
@@ -135,7 +135,9 @@ def _for_person(user_id: str):
 
 def manages_things(actor: object) -> bool:
     scopes = getattr(actor, "scopes", ())
-    return any(scope in scopes for scope in THING_MANAGER_SCOPES)
+    return getattr(actor, "thing_manager", False) or any(
+        scope in scopes for scope in THING_MANAGER_SCOPES
+    )
 
 
 class ThingNotUsableError(PermissionError):
@@ -416,8 +418,14 @@ def replace_shares(
     """Make ``shares`` the Thing's complete list of shares (caller commits).
 
     Shares that stay as they are keep their row: group admins may not be allowed
-    to make them again.
+    to make them again. Raises ``KeyError`` for a Thing the caller cannot see.
     """
+    from wotbot.catalog.models import Thing
+
+    # Even an empty share list needs a stable row to serialize replacements.
+    parent = session.scalar(select(Thing.id).where(Thing.id == thing_id).with_for_update())
+    if parent is None:
+        raise KeyError(thing_id)
     wanted = {(share.user_id, share.group_id): share for share in shares}
     unchanged = set()
     for current in list_shares(session, thing_id):

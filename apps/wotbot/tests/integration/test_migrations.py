@@ -79,8 +79,13 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0017_group_admins"]
-    assert script.get_revision("head").down_revision == "0016_session_checks"
+    assert script.get_heads() == ["0018_group_admins"]
+    assert script.get_revision("head").down_revision == "0017_session_checks"
+    assert script.get_revision("0015_groups").down_revision == "0014_run_token_visibility"
+    assert script.get_revision("0014_run_token_visibility").down_revision == (
+        "0013_things_per_tenant"
+    )
+    assert script.get_revision("0013_things_per_tenant").down_revision == "0012_multi_tenancy"
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
 
@@ -851,7 +856,7 @@ def test_downgrade_names_the_ids_that_tenants_share(two_tenants) -> None:
 
 def test_groups_migration_keeps_existing_shares_both_ways(two_tenants) -> None:
     config = _alembic_config()
-    command.downgrade(config, "0013_things_per_tenant")
+    command.downgrade(config, "0014_run_token_visibility")
     try:
         _register(two_tenants, "default", "urn:test:lamp")
         _register(two_tenants, "beta", "urn:test:lamp")
@@ -862,7 +867,7 @@ def test_groups_migration_keeps_existing_shares_both_ways(two_tenants) -> None:
             "SELECT tenant_id, user_id, group_id, level FROM thing_shares ORDER BY tenant_id"
         ).fetchall()
         assert shares == [("beta", None, None, "view"), ("default", None, None, "view")]
-        command.downgrade(config, "0013_things_per_tenant")
+        command.downgrade(config, "0014_run_token_visibility")
         assert _rows(two_tenants) == before
     finally:
         command.upgrade(config, "head")
@@ -876,20 +881,20 @@ def test_downgrade_never_turns_a_group_share_into_one_for_everyone(two_tenants) 
     before = _rows(two_tenants)
 
     with pytest.raises(RuntimeError, match=r"to everyone.*Lab \(beta\)"):
-        command.downgrade(config, "0013_things_per_tenant")
+        command.downgrade(config, "0014_run_token_visibility")
     assert _rows(two_tenants) == before
     command.check(config)
 
     two_tenants.execute("DELETE FROM user_groups")
     assert two_tenants.execute("SELECT count(*) FROM thing_shares").fetchone() == (0,)
-    command.downgrade(config, "0013_things_per_tenant")
+    command.downgrade(config, "0014_run_token_visibility")
     command.upgrade(config, "head")
 
 
 def test_login_groups_migration_changes_nothing_by_itself(two_tenants) -> None:
     config = _alembic_config()
     two_tenants.execute("DELETE FROM users")
-    command.downgrade(config, "0014_groups")
+    command.downgrade(config, "0015_groups")
     try:
         two_tenants.execute(
             "INSERT INTO users (tenant_id, id, email, role) VALUES ('beta', 'u', 'u@x.org', 'admin')"
@@ -909,7 +914,7 @@ def test_login_groups_migration_changes_nothing_by_itself(two_tenants) -> None:
             "JOIN group_members m ON m.group_id = g.id WHERE t.id = 'beta'"
         ).fetchone()
         assert row == (None, False, None, "u")
-        command.downgrade(config, "0014_groups")
+        command.downgrade(config, "0015_groups")
         assert two_tenants.execute("SELECT count(*) FROM group_members").fetchone() == (1,)
     finally:
         command.upgrade(config, "head")
@@ -920,7 +925,7 @@ def test_login_groups_migration_changes_nothing_by_itself(two_tenants) -> None:
 def test_session_checks_migration_keeps_sessions_and_starts_the_clock(two_tenants) -> None:
     config = _alembic_config()
     two_tenants.execute("DELETE FROM users")
-    command.downgrade(config, "0015_login_groups")
+    command.downgrade(config, "0016_login_groups")
     try:
         two_tenants.execute(
             "INSERT INTO users (tenant_id, id, email, role, joined_automatically, last_login_at) "
@@ -942,7 +947,7 @@ def test_session_checks_migration_keeps_sessions_and_starts_the_clock(two_tenant
         assert two_tenants.execute(
             "SELECT refresh_token, checked_at, next_check_at FROM user_sessions"
         ).fetchall() == [(None, None, None)]
-        command.downgrade(config, "0015_login_groups")
+        command.downgrade(config, "0016_login_groups")
         assert two_tenants.execute("SELECT count(*) FROM user_sessions").fetchone() == (1,)
     finally:
         command.upgrade(config, "head")
@@ -952,7 +957,7 @@ def test_session_checks_migration_keeps_sessions_and_starts_the_clock(two_tenant
 def test_group_admins_migration_keeps_things_and_drops_lost_credentials(two_tenants) -> None:
     config = _alembic_config()
     two_tenants.execute("DELETE FROM users")
-    command.downgrade(config, "0016_session_checks")
+    command.downgrade(config, "0017_session_checks")
     try:
         _register(two_tenants, "beta", "urn:test:lamp")
         # Left behind by a Thing that is gone, as older versions could.
@@ -971,7 +976,7 @@ def test_group_admins_migration_keeps_things_and_drops_lost_credentials(two_tena
         assert two_tenants.execute("SELECT group_id FROM things").fetchall() == [(None,)]
         before = _rows(two_tenants)
         two_tenants.execute("UPDATE things SET group_id = 'g'")
-        command.downgrade(config, "0016_session_checks")
+        command.downgrade(config, "0017_session_checks")
         assert two_tenants.execute("SELECT count(*) FROM things").fetchone() == (1,)
         assert two_tenants.execute(
             "SELECT count(*) FROM pg_proc WHERE proname LIKE 'wotbot_administers_%'"

@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0015_login_groups"
-down_revision = "0014_groups"
+revision = "0016_login_groups"
+down_revision = "0015_groups"
 branch_labels = None
 depends_on = None
 

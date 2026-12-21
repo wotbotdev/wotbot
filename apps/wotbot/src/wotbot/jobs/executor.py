@@ -203,11 +203,33 @@ class JobExecutor:
             revision = trigger.pop("queue_revision", 0)
             try:
                 with policy_scope(policy):
-                    return await self._run_job(job_id, trigger, revision)
+                    return await self._run_job(job, trigger, revision)
             except StaleJobRevision:
                 return {"ok": False, "error": "Job queued before a tenant policy change."}
 
-    async def _run_job(self, job_id: str, trigger: dict[str, Any], revision: int) -> dict[str, Any]:
+    async def _run_job(self, job: Job, trigger: dict[str, Any], revision: int) -> dict[str, Any]:
+        job_id = job.id
+        # Both started and skipped runs persist their input immediately. Decide
+        # what may enter history before handing the trigger to either path.
+        actor = await asyncio.to_thread(job_actor, job)
+        denial = None
+        if actor is None:
+            denial = f"The job did not run: {await asyncio.to_thread(why_nobody, job)}"
+        if _run_source_from_trigger(trigger) == JobRunSource.EVENT and (
+            not isinstance(job.trigger, EventTrigger)
+            or trigger.get("thing_id", job.trigger.thing_id) != job.trigger.thing_id
+            or trigger.get("event_name", job.trigger.event_name) != job.trigger.event_name
+        ):
+            return {"ok": False, "error": "Event no longer matches the job trigger."}
+        if actor is not None and isinstance(job.trigger, EventTrigger):
+            with actor_scope(actor):
+                if not actor.can("things:read"):
+                    denial = "Event jobs require things:read"
+                elif not await _owner_sees_trigger(job):
+                    denial = _trigger_hidden(job.trigger.thing_id)
+        if denial and trigger.get("source") == "user_reply":
+            return {"ok": False, "error": denial}
+
         now = utc_now()
         run: JobRun | None
         if trigger.get("source") == "user_reply":
@@ -226,7 +248,7 @@ class JobExecutor:
                 job_id=job_id,
                 expected_revision=revision,
                 source=run_source,
-                trigger_payload=trigger,
+                trigger_payload={} if denial else trigger,
                 now=now,
             )
 
@@ -248,28 +270,12 @@ class JobExecutor:
             await self._event_publisher.publish_job_run(job_id, run_id=run.id)
             return _duplicate_reply_result(run)
 
-        job = await self._repo.get_job(job_id)
-
-        # The run acts for the job's owner, with the rights they have now.
         result: dict[str, Any]
-        actor = await asyncio.to_thread(job_actor, job)
-        if actor is None:
-            reason = await asyncio.to_thread(why_nobody, job)
-            result = {
-                "ok": False,
-                "error": f"The job did not run: {reason}",
-                "metadata": {"trigger": trigger},
-            }
+        if denial or actor is None:
+            result = {"ok": False, "error": denial}
         else:
             with actor_scope(actor):
-                if isinstance(job.trigger, EventTrigger) and not await _owner_sees_trigger(job):
-                    # The event's data would reach someone no longer allowed to see it.
-                    result = {
-                        "ok": False,
-                        "error": _trigger_hidden(job.trigger.thing_id),
-                        "metadata": {"trigger": trigger},
-                    }
-                elif isinstance(job.action, AnalysisAction):
+                if isinstance(job.action, AnalysisAction):
                     result = await self._run_analysis_job(job, run=run, trigger=trigger)
                 else:
                     result = await self._run_prompt_job(job, run=run, trigger=trigger)

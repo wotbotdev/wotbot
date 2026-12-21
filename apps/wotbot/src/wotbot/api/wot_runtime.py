@@ -15,11 +15,13 @@ calls these routes.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
 import logging
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, TypeVar
 
 import redis.asyncio as redis
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -27,8 +29,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from wotbot.auth import User, require_scopes
-from wotbot.auth.dependencies import stream_guard
+from wotbot.auth.dependencies import require_identity, stream_guard
+from wotbot.auth.providers import get_current_user
 from wotbot.clients.wot_runtime import WotRuntimeClient
+from wotbot.tenants.context import current_tenant_id
+from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 from wotbot.core.settings import Settings
 from wotbot.jobs.stream import parse_runtime_stream_fields
 
@@ -98,7 +103,10 @@ class RemoveSubscriptionBody(BaseModel):
     cancellation_input_base64: str | None = None
 
 
-async def _call(coro) -> dict[str, Any]:
+_T = TypeVar("_T")
+
+
+async def _call(coro: Awaitable[_T]) -> _T:
     try:
         return await coro
     except LookupError as exc:  # Thing not visible in the caller's tenant
@@ -299,7 +307,7 @@ async def _event_stream(
     *,
     redis_url: str,
     stream: str,
-    subscription_ids: set[str],
+    subscription_ids: dict[str, str],
 ):
     client = redis.from_url(redis_url, decode_responses=True)
     allowed = stream_guard(request)
@@ -307,7 +315,8 @@ async def _event_stream(
     try:
         # Prime the SSE so the browser's EventSource opens promptly.
         yield ": connected\n\n"
-        while not await request.is_disconnected():
+        tenant = current_tenant_id()
+        while subscription_ids and not await request.is_disconnected():
             records = await client.xread({stream: last_id}, block=_SSE_BLOCK_MS, count=20)
             if not await allowed():
                 break
@@ -319,7 +328,23 @@ async def _event_stream(
                     event = parse_runtime_stream_fields(fields)
                     if event["event_type"] not in _RELAYED_EVENT_TYPES:
                         continue
-                    if event["subscription_id"] not in subscription_ids:
+                    identifier = event["subscription_id"]
+                    thing_id = subscription_ids.get(identifier)
+                    if not thing_id or event["thing_id"] != thing_id:
+                        continue
+                    try:
+                        user = await require_identity(
+                            request, await asyncio.to_thread(get_current_user, request)
+                        )
+                        if current_tenant_id() != tenant or "things:read" not in (
+                            user.scopes or ()
+                        ):
+                            return
+                        await asyncio.to_thread(require_visible_thing, thing_id)
+                    except HTTPException:
+                        return
+                    except ThingNotVisibleError:
+                        del subscription_ids[identifier]
                         continue
                     message = {
                         "eventType": event["event_type"],
@@ -345,18 +370,18 @@ async def events(
         raise HTTPException(status_code=400, detail="No subscription ids provided")
     # Only the caller's own; others' are skipped as if they had ended.
     client = _runtime_client(request)
-    subscription_ids = {
-        subscription_id
-        for subscription_id in subscription_ids
-        if await _call(client.owns_subscription(subscription_id))
-    }
+    readable = {}
+    for subscription_id in subscription_ids:
+        thing_id = await _call(client.readable_subscription(subscription_id))
+        if thing_id:
+            readable[subscription_id] = thing_id
 
     settings = getattr(request.app.state, "settings", None) or Settings()
     generator = _event_stream(
         request,
         redis_url=settings.redis_url,
         stream=settings.wot_runtime_stream,
-        subscription_ids=subscription_ids,
+        subscription_ids=readable,
     )
     return StreamingResponse(
         generator,

@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -13,6 +14,39 @@ class SessionConcurrencyTest(unittest.IsolatedAsyncioTestCase):
         self.pool = SessionPool(Settings(_env_file=None, artifacts_dir=root))
         self.entry = _SessionEntry(worker_pid=11, parent_conn=Mock())
         self.pool._sessions["shared"] = self.entry
+
+    async def test_worker_shutdown_allows_collection_and_other_requests(self):
+        collecting = threading.Event()
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        def wait_for_collection(entry):
+            loop.call_soon_threadsafe(started.set)
+            self.assertTrue(collecting.wait(2))
+
+        with patch.object(
+            self.pool, "_shutdown_entry", side_effect=wait_for_collection
+        ):
+            shutdown = asyncio.create_task(self.pool.shutdown("shared"))
+            await started.wait()
+            self.assertFalse(self.pool._lock.locked())
+            self.assertNotIn("shared", self.pool._sessions)
+            collecting.set()
+            await shutdown
+
+    async def test_idle_workers_are_detached_before_shutdown_yields(self):
+        second = _SessionEntry(worker_pid=12, parent_conn=Mock())
+        self.pool._sessions["second"] = second
+        self.entry.last_used = second.last_used = 0
+        retired = []
+
+        def shutdown(entry):
+            self.assertEqual(self.pool.active_count, 0)
+            retired.append(entry.worker_pid)
+
+        with patch.object(self.pool, "_shutdown_entry", side_effect=shutdown):
+            await self.pool.cleanup_idle()
+        self.assertCountEqual(retired, [11, 12])
 
     async def test_request_during_worker_handoff_keeps_the_same_session(self):
         started, release = asyncio.Event(), asyncio.Event()

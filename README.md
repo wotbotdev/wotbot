@@ -124,7 +124,7 @@ PLATFORM_ADMIN_EMAILS=admin@example.org
 docker compose --profile login up -d
 ```
 
-Open **Platform sign-in** and log in as `admin@example.org`. In **Tenants → Manage → Authentication**, assign `legacy` to the default tenant if needed. Open **Administrators** and invite
+Open [`/platform/login`](http://localhost:3000/platform/login) and log in as `admin@example.org`. In **Tenants → Manage → Authentication**, assign `legacy` to the default tenant if needed. Open **Administrators** and invite
 `ada@example.org` to an existing tenant. In a separate browser session, open `/t/default/login` as Ada and invite
 `mia@example.org` through **Settings → Users**. The Dex accounts and client
 secret are public. Keep this setup on your machine.

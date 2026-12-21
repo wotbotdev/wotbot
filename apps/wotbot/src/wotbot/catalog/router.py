@@ -192,8 +192,7 @@ def list_owned_things(
     )
 
 
-# Declared before /things/{thing_id:path}, which would otherwise match.
-@router.get("/things/{thing_id:path}/shares")
+@router.get("/thing-shares/{thing_id:path}")
 def get_thing_shares(
     thing_id: ThingInPath,
     session: SessionDep,
@@ -204,7 +203,7 @@ def get_thing_shares(
     return _sharing_view(session, thing_id, user)
 
 
-@router.put("/things/{thing_id:path}/shares")
+@router.put("/thing-shares/{thing_id:path}")
 def put_thing_shares(
     thing_id: ThingInPath,
     body: SharesBody,
@@ -242,12 +241,16 @@ def put_thing_shares(
             )
     if "group_id" in body.model_fields_set:
         move_thing(session, thing_id, body.group_id)
-    replace_shares(
-        session,
-        thing_id,
-        [Share(share.user_id, share.level, share.group_id) for share in body.shares],
-        created_by=user.account_id or user.user_id,
-    )
+    try:
+        replace_shares(
+            session,
+            thing_id,
+            [Share(share.user_id, share.level, share.group_id) for share in body.shares],
+            created_by=user.account_id or user.user_id,
+        )
+    except KeyError as exc:
+        # Deleted meanwhile.
+        raise HTTPException(status_code=404, detail=f"Thing '{thing_id}' was not found") from exc
     session.commit()
     return _sharing_view(session, thing_id, user)
 

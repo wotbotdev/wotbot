@@ -10,8 +10,8 @@ For the same reason the downgrade refuses while groups exist.
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0014_groups"
-down_revision = "0013_things_per_tenant"
+revision = "0015_groups"
+down_revision = "0014_run_token_visibility"
 branch_labels = None
 depends_on = None
 

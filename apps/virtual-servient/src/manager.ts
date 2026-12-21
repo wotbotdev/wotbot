@@ -39,6 +39,7 @@ type ActiveThing = {
 };
 
 const activeThings = new Map<string, ActiveThing>();
+const pending = new Map<string, Promise<void>>();
 
 export { errorDetail };
 
@@ -69,36 +70,28 @@ export function bindingsShapeEqual(
   return left.every((key, index) => key === right[index]);
 }
 
-async function stopActiveThing(
-  thingId: string,
-  { keepCatalog = false }: { keepCatalog?: boolean } = {},
-): Promise<void> {
+async function disposeThing(active: ActiveThing): Promise<void> {
+  for (const timer of active.timers) {
+    clearInterval(timer);
+  }
+  await Promise.allSettled(
+    active.subscriptions.map(async (subscription) => subscription?.stop?.()),
+  );
+  await Promise.resolve()
+    .then(() => active.thing.destroy?.())
+    .catch(() => undefined);
+  await Promise.resolve()
+    .then(() => active.thing.unexpose?.())
+    .catch(() => undefined);
+}
+
+// Stopping a producer is temporary. Deleting its catalog TD also deletes shares.
+async function stopActiveThing(thingId: string): Promise<void> {
   const active = activeThings.get(thingId);
   if (active) {
     activeThings.delete(thingId);
-    for (const timer of active.timers) {
-      clearInterval(timer);
-    }
-    await Promise.all(
-      active.subscriptions.map((subscription) =>
-        Promise.resolve(subscription?.stop?.()).catch(() => undefined),
-      ),
-    );
-    await Promise.resolve(active.thing?.destroy?.()).catch(() => undefined);
-    await Promise.resolve(active.thing?.unexpose?.()).catch(() => undefined);
+    await disposeThing(active);
   }
-  // Removing the catalog TD is skipped when the caller is about to re-produce the
-  // Thing (keepCatalog): leaving the old TD in place until the new one is
-  // upserted avoids a window where consumers see no Thing at all.
-  if (keepCatalog) {
-    return;
-  }
-  // Otherwise always remove the catalog TD, even when this instance is not
-  // tracking the produced Thing (e.g. after a restart). A deleted definition
-  // would otherwise leave an orphan TD in the catalog that keeps reappearing.
-  await deleteCatalogThing(thingId).catch((error) =>
-    log.warn(`Failed to delete catalog TD for ${thingId}: ${error}`),
-  );
 }
 
 /** Reconciles one stored definition with the active produced Thing. */
@@ -106,10 +99,33 @@ export async function reconcileDefinition(
   definition: VirtualThingDefinition | null,
   thingId?: string,
 ): Promise<void> {
-  if (!definition) {
-    if (thingId) {
-      await stopActiveThing(thingId);
+  const id = definition?.id ?? thingId;
+  if (!id) {
+    return;
+  }
+  // Periodic reconciliation and change events can overlap. A provisional
+  // producer must finish or roll back before another starts for this ID.
+  const previous = pending.get(id) ?? Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(() => applyDefinition(id, definition));
+  pending.set(id, next);
+  try {
+    await next;
+  } finally {
+    if (pending.get(id) === next) {
+      pending.delete(id);
     }
+  }
+}
+
+async function applyDefinition(
+  id: string,
+  definition: VirtualThingDefinition | null,
+): Promise<void> {
+  if (!definition) {
+    await stopActiveThing(id);
+    await deleteCatalogThing(id);
     return;
   }
   const current = activeThings.get(definition.id);
@@ -157,7 +173,7 @@ async function applyMetadataOnlyChange(
 async function reproduceThing(
   definition: VirtualThingDefinition,
 ): Promise<void> {
-  await stopActiveThing(definition.id, { keepCatalog: true });
+  await stopActiveThing(definition.id);
 
   const wot = await getWot();
   const td = tdForProduce({
@@ -169,56 +185,48 @@ async function reproduceThing(
     ...td,
     title: thingPath(definition.id),
   });
-  tolerateEndedSubscriptions(exposedThing);
-
-  for (const binding of definition.bindings.filter(
-    (binding) => binding.affordance_type === "property",
-  )) {
-    exposedThing.setPropertyReadHandler(binding.affordance_name, async () =>
-      readVirtualProperty(definition.id, binding.affordance_name),
-    );
-  }
-  for (const binding of definition.bindings.filter(
-    (binding) => binding.affordance_type === "action",
-  )) {
-    exposedThing.setActionHandler(
-      binding.affordance_name,
-      async (input: unknown) =>
-        invokeVirtualAction(
-          definition.id,
-          binding.affordance_name,
-          await decodeInteractionValue(input),
-        ),
-    );
-  }
-
-  try {
-    await canaryEventBindings(definition);
-  } catch (error) {
-    await Promise.resolve(exposedThing?.destroy?.()).catch(() => undefined);
-    await Promise.resolve(exposedThing?.unexpose?.()).catch(() => undefined);
-    await deleteCatalogThing(definition.id).catch(() => undefined);
-    log.warn(
-      `Virtual Thing canary failed for ${definition.id}; not exposing: ${errorDetail(error)}`,
-    );
-    return;
-  }
-
-  await exposedThing.expose();
-  const catalogTd = await concreteCatalogTd(exposedThing, td, definition.id);
   const active: ActiveThing = {
     thing: exposedThing,
     timers: [],
     subscriptions: [],
     version: definition.version,
     definition,
-    catalogTd,
+    catalogTd: {},
   };
+  try {
+    tolerateEndedSubscriptions(exposedThing);
+
+    for (const binding of definition.bindings.filter(
+      (binding) => binding.affordance_type === "property",
+    )) {
+      exposedThing.setPropertyReadHandler(binding.affordance_name, async () =>
+        readVirtualProperty(definition.id, binding.affordance_name),
+      );
+    }
+    for (const binding of definition.bindings.filter(
+      (binding) => binding.affordance_type === "action",
+    )) {
+      exposedThing.setActionHandler(
+        binding.affordance_name,
+        async (input: unknown) =>
+          invokeVirtualAction(
+            definition.id,
+            binding.affordance_name,
+            await decodeInteractionValue(input),
+          ),
+      );
+    }
+
+    await canaryEventBindings(definition);
+    await exposedThing.expose();
+    active.catalogTd = await concreteCatalogTd(exposedThing, td, definition.id);
+    await startEventTriggers(definition, active);
+    await upsertCatalogThing(active.catalogTd);
+  } catch (error) {
+    await disposeThing(active);
+    throw error;
+  }
   activeThings.set(definition.id, active);
-
-  await startEventTriggers(definition, active);
-
-  await upsertCatalogThing(catalogTd);
   log.info(`Produced virtual Thing ${definition.id} v${definition.version}`);
 }
 
@@ -307,6 +315,7 @@ export function emitVirtualThingEvent(
 
 /** Stops every active produced virtual Thing. */
 export async function stopAll(): Promise<void> {
+  await Promise.allSettled(pending.values());
   await Promise.all(
     [...activeThings.keys()].map((thingId) => stopActiveThing(thingId)),
   );

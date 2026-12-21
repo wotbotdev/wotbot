@@ -36,15 +36,19 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(1)
             reap_children()
 
-    tasks = [
-        asyncio.create_task(_reaper()),
-        asyncio.create_task(_collect_exited_workers()),
-    ]
-    yield
-    for task in tasks:
-        task.cancel()
-    await pool.shutdown_all()
-    reap_children()
+    reaper = asyncio.create_task(_reaper())
+    collector = asyncio.create_task(_collect_exited_workers())
+    try:
+        yield
+    finally:
+        reaper.cancel()
+        await asyncio.gather(reaper, return_exceptions=True)
+        try:
+            await pool.shutdown_all()
+        finally:
+            collector.cancel()
+            await asyncio.gather(collector, return_exceptions=True)
+            reap_children()
 
 
 app = FastAPI(lifespan=lifespan)

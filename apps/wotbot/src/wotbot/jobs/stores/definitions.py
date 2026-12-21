@@ -5,13 +5,14 @@ from datetime import datetime
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from wotbot.auth.actor import current_actor
 from wotbot.tenants.context import all_tenants_scope
 
 from wotbot.jobs.db import JobRecord
 from wotbot.jobs.enums import JobTriggerKind
-from wotbot.jobs.schemas import CreateJobRequest, Job, JobDefinition
+from wotbot.jobs.schemas import CreateJobRequest, Job, JobDefinition, StructuredRecordOutput
 from wotbot.jobs.stores.base import (
     _UNSET,
     _JobStoreBase,
@@ -24,6 +25,13 @@ from wotbot.jobs.stores.base import (
     utc_now,
 )
 from wotbot.threads.models import DEFAULT_THREAD_TITLE, Thread, ThreadKind
+
+
+def _check_record_target(session: Session, definition: JobDefinition, job_id: str) -> None:
+    if isinstance(definition.output, StructuredRecordOutput):
+        from wotbot.virtual_things.store import VirtualThingStore
+
+        VirtualThingStore.record_target(session, definition.output.virtual_thing_id or "", job_id)
 
 
 class JobDefinitionStore(_JobStoreBase):
@@ -53,6 +61,7 @@ class JobDefinitionStore(_JobStoreBase):
         job_thread_id = job_thread_id_for_job(job_id)
         created_from_thread_id = _source_thread_id_for_job(request, job_id)
         with self._session_factory() as session:
+            _check_record_target(session, request, job_id)
             row = JobRecord(
                 id=job_id,
                 name=request.name,
@@ -289,12 +298,14 @@ class JobDefinitionStore(_JobStoreBase):
         *,
         name: object = _UNSET,
         enabled: object = _UNSET,
+        subscription_id: object = _UNSET,
     ) -> Job:
         return await asyncio.to_thread(
             self._update_job_metadata_sync,
             job_id,
             name,
             enabled,
+            subscription_id,
         )
 
     def _update_job_metadata_sync(
@@ -302,6 +313,7 @@ class JobDefinitionStore(_JobStoreBase):
         job_id: str,
         name: object,
         enabled: object,
+        subscription_id: object,
     ) -> Job:
         now = utc_now()
         with self._session_factory() as session:
@@ -315,6 +327,8 @@ class JobDefinitionStore(_JobStoreBase):
             if enabled is not _UNSET:
                 row.enabled = bool(enabled)
 
+            if subscription_id is not _UNSET:
+                row.subscription_id = subscription_id  # type: ignore[assignment]
             row.next_run_at = self._compute_next_run_at(row, now)
             row.updated_at = now
             session.commit()
@@ -327,6 +341,8 @@ class JobDefinitionStore(_JobStoreBase):
         *,
         next_run_at: datetime | None,
         subscription_id: str | None,
+        name: str | None = None,
+        enabled: bool | None = None,
     ) -> Job:
         return await asyncio.to_thread(
             self._replace_job_definition_sync,
@@ -334,6 +350,8 @@ class JobDefinitionStore(_JobStoreBase):
             definition,
             next_run_at,
             subscription_id,
+            name,
+            enabled,
         )
 
     def _replace_job_definition_sync(
@@ -342,6 +360,8 @@ class JobDefinitionStore(_JobStoreBase):
         definition: JobDefinition,
         next_run_at: datetime | None,
         subscription_id: str | None,
+        name: str | None = None,
+        enabled: bool | None = None,
     ) -> Job:
         now = utc_now()
         with self._session_factory() as session:
@@ -350,6 +370,11 @@ class JobDefinitionStore(_JobStoreBase):
             if row is None:
                 raise KeyError(job_id)
 
+            _check_record_target(session, definition, job_id)
+            if name is not None:
+                row.name = name
+            if enabled is not None:
+                row.enabled = enabled
             row.interaction_mode = definition.interaction_mode.value
             row.action_kind = definition.action_kind.value
             row.trigger_kind = definition.trigger_kind.value
