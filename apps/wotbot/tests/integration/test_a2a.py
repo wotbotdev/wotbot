@@ -6,6 +6,7 @@ import warnings
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Annotated, TypedDict
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -423,8 +424,12 @@ async def test_revocation_stops_running_execution_and_blocks_retrieval(environme
         assert not runtime.registry.is_running(a.thread_id)
 
 
-async def test_artifacts_stream_from_the_executor_and_expire_with_owner_isolation(environment):
+async def test_artifacts_stream_from_the_executor_and_expire_with_owner_isolation(
+    environment, monkeypatch
+):
     owner, token, _other, token2, _ = environment
+    # No browser draws the chart's picture here.
+    monkeypatch.setattr("wotbot.agent_api.outputs.plotly_preview", AsyncMock(return_value=None))
 
     async def node(state):
         return {

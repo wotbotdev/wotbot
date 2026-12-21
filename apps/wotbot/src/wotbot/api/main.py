@@ -34,6 +34,7 @@ from wotbot.tenants.router import router as tenants_router
 from wotbot.users.auth_router import router as auth_router
 from wotbot.users.group_router import router as groups_router
 from wotbot.users.router import router as users_router
+from wotbot.views.router import router as views_router
 from wotbot.virtual_things.routes import router as virtual_things_router
 
 logger = logging.getLogger(__name__)
@@ -203,6 +204,7 @@ app.include_router(users_router)
 app.include_router(groups_router)
 app.include_router(artifacts_router)
 app.include_router(auth_router)
+app.include_router(views_router)
 
 
 @app.get("/health")

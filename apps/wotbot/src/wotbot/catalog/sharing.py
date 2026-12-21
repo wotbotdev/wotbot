@@ -336,12 +336,14 @@ def caller_level(session: Session, thing_id: str) -> str | None:
 
 def require_usable_thing(thing_id: str) -> None:
     """Refuse to operate a Thing the caller may only view (or not see at all)."""
+    from wotbot.auth.actor import current_actor
     from wotbot.core.database import get_session_factory
     from wotbot.tenants.visibility import ThingNotVisibleError
 
+    actor = current_actor()
     with get_session_factory()() as session:
         level = caller_level(session, thing_id)
-    if level is None:
+    if level is None or (actor is not None and not actor.reaches(thing_id)):
         raise ThingNotVisibleError(f"Thing '{thing_id}' was not found")
     if level == "view":
         raise ThingNotUsableError(

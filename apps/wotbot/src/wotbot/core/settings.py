@@ -235,6 +235,9 @@ class Settings(BaseSettings):
     a2a_artifact_retention_days: int = Field(default=7, ge=1)
     a2a_download_url_ttl_seconds: int = Field(default=3600, ge=1, le=86400)
     a2a_max_artifact_bytes: int = Field(default=25 * 1024 * 1024, ge=1)
+    # Signs the view links of agent results (panels, charts, images). Empty:
+    # derived from INTERNAL_API_KEY. Changing it invalidates every view link.
+    view_signing_key: str = ""
 
     # External discovery candidates and downloads are short-lived capabilities.
     discovery_candidate_ttl_seconds: int = Field(default=1800, ge=60, le=86400)

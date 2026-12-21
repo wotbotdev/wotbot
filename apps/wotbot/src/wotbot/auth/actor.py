@@ -36,9 +36,14 @@ class Actor:
     service: bool = False
     # Visibility inherited by sandboxed code independently of operation scopes.
     thing_manager: bool = False
+    # A view link reaches only the Things of the panel it shows; None: no limit.
+    things: frozenset[str] | None = None
 
     def can(self, *scopes: str) -> bool:
         return all(scope in self.scopes for scope in scopes)
+
+    def reaches(self, thing_id: str) -> bool:
+        return self.things is None or thing_id in self.things
 
 
 # The operator: the UI server's own internal key (no-login mode) and work that
@@ -59,6 +64,7 @@ def actor_for(principal: User) -> Actor:
         api_key_id=principal.api_key_id,
         service=principal.auth_type == "service",
         thing_manager=principal.thing_manager,
+        things=principal.things,
     )
 
 

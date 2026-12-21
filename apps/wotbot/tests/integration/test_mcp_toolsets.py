@@ -1,6 +1,7 @@
 """The MCP assistant profile over the real shared database, graph lifecycle and SDK."""
 
 import asyncio
+import base64
 import json
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -278,8 +279,27 @@ async def test_official_mcp_client_and_auth(environment):
                 Client(streamable_http_client(base + endpoint, http_client=http)) as client,
             ):
                 assert client.server_capabilities.resources is not None
-                assert (await client.list_resources()).resources == []
+                # MCP Apps: one fixed view page, framing only the WoTBot UI.
+                assert "io.modelcontextprotocol/ui" in (client.server_capabilities.extensions or {})
+                [view] = (await client.list_resources()).resources
+                assert view.uri == "ui://wotbot/view"
+                assert view.mime_type == "text/html;profile=mcp-app"
+                shell = (await client.read_resource("ui://wotbot/view")).contents[0]
+                assert shell.mime_type == "text/html;profile=mcp-app"
+                assert shell.meta == {
+                    "ui": {
+                        "csp": {"frameDomains": ["http://localhost:3000"]},
+                        "prefersBorder": False,
+                    }
+                }
+                assert "ui/notifications/tool-result" in shell.text
                 listing = await client.list_tools()
+                linked = {
+                    t.name for t in listing.tools if (t.meta or {}).get("ui", {}).get("resourceUri")
+                }
+                assert linked == {"ask_wotbot", "task_get", "task_resume", "artifact_get"} & {
+                    t.name for t in listing.tools
+                }
                 names = {t.name for t in listing.tools}
                 from wotbot.agent.tool_access import TOOL_SCOPES
 
@@ -397,9 +417,14 @@ async def test_mcp_image_file_links_and_expiry(environment, monkeypatch):
         {
             "chart": ("chart.png", b"png-bytes", "image/png"),
             "file": ("data.csv", b"value\n42", "text/csv"),
+            "plot": ("plot.json", b'{"data": [{"y": [1, 2]}]}', "application/json"),
         }
     ) as executor:
-        settings = Settings(code_executor_url=executor)
+        settings = Settings(code_executor_url=executor, view_signing_key="views")
+        # The panel validator's browser draws the chart's picture.
+        monkeypatch.setattr(
+            "wotbot.agent_api.outputs.plotly_preview", AsyncMock(return_value=b"chart-picture")
+        )
         async with running(graph_for(node), settings=settings) as runtime:
             runtime.owner = owner
             admitted = await runtime.admit(owner, request())
@@ -413,7 +438,13 @@ async def test_mcp_image_file_links_and_expiry(environment, monkeypatch):
             outputs = await collector.record_tool_result(
                 "run_code",
                 {"code": "pass"},
-                {"artifacts": [{"id": "chart", "kind": "image"}, {"id": "file", "kind": "file"}]},
+                {
+                    "artifacts": [
+                        {"id": "chart", "kind": "image"},
+                        {"id": "file", "kind": "file"},
+                        {"id": "plot", "kind": "plotly"},
+                    ]
+                },
                 "export",
             )
             assistant = install_assistant(runtime, monkeypatch, owner)
@@ -422,6 +453,17 @@ async def test_mcp_image_file_links_and_expiry(environment, monkeypatch):
             image_result = await call(assistant, "artifact_get", artifactId=outputs[0].artifact_id)
             assert any(part.type == "image" for part in image_result.content), image_result
             assert artifact_get.await_count == 1  # The inline preview reuses the loaded record.
+            assert image_result.structured_content["viewUrl"].startswith(
+                "http://localhost:3000/v/wbv_"
+            )
+            chart = await call(assistant, "artifact_get", artifactId=outputs[2].artifact_id)
+            assert "viewUrl" in chart.structured_content
+            assert "previewPng" not in chart.structured_content
+            assert [
+                base64.b64decode(part.data) for part in chart.content if part.type == "image"
+            ] == [b"chart-picture"]
+            csv = await call(assistant, "artifact_get", artifactId=outputs[1].artifact_id)
+            assert "viewUrl" not in csv.structured_content
             first = image_result.structured_content["downloadUrl"]
             second = (
                 await call(assistant, "artifact_get", artifactId=outputs[0].artifact_id)

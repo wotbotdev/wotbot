@@ -63,6 +63,33 @@ to the LangGraph assistant, whose router picks the branch and tools; external
 agents never call WoTBot's tools directly. Generated panels use the existing
 panel service and are returned as links to the UI.
 
+### View links and MCP Apps
+
+Panels, Plotly charts and pictures in a result carry a `viewUrl`
+(`<PUBLIC_UI_ORIGIN>/v/<token>`). It shows the result on a page of its own,
+without signing in, so it also works inside other sites and chat clients.
+The token is signed, names the artifact and the API key it was made for, and
+does not expire: it works while the key is active, the artifact is retained and
+the key's owner may still see it, all checked on every request. Revoking the
+key revokes its views. Changing `VIEW_SIGNING_KEY` (by default derived from
+`INTERNAL_API_KEY`) revokes every view.
+
+A panel view acts with the key's rights, limited to the Things the panel
+declares. It may write properties and invoke actions only if the panel declares
+those operations and the key has `things:operate`; Thing shares apply as
+usual. Charts and pictures reach no devices. Charts are drawn on their own
+panel host, like panels, and the panel validator's browser also draws a PNG of
+each chart for clients that cannot show interactive results.
+
+`/mcp/assistant` implements [MCP Apps](https://modelcontextprotocol.io/extensions/apps):
+`ask_wotbot`, `task_get`, `task_resume` and `artifact_get` point at one fixed
+`ui://wotbot/view` page. Hosts that support MCP Apps show it with the tool
+result, and it frames the result's view links. Its only permission is framing
+`PUBLIC_UI_ORIGIN`; the views load their libraries, map tiles and device data
+under WoTBot's own policy. Other hosts get the text and pictures as before.
+View pages may be framed by any site; restrict that with
+`VIEW_FRAME_ANCESTORS` on the UI (a CSP `frame-ancestors` source list).
+
 ## Data attachments for generated panels
 
 `create_web_interface` accepts an optional `data` mapping from attachment names

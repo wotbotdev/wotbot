@@ -12,8 +12,10 @@ from mcp.types import (
     INVALID_PARAMS,
     CallToolResult,
     ImageContent,
+    ListResourcesResult,
     ListToolsResult,
     ReadResourceResult,
+    Resource,
     ResourceLink,
     TextContent,
     TextResourceContents,
@@ -30,6 +32,14 @@ from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.cursors import decode_cursor, encode_cursor
 from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS, WHEN_TO_ASK
 from wotbot.mcp.runtime import MCPServerRuntime, request_user, tool_error
+from wotbot.mcp.view_shell import (
+    APP_MIME_TYPE,
+    EXTENSION_ID,
+    VIEW_TOOLS,
+    VIEW_URI,
+    view_resource_meta,
+    view_shell,
+)
 from wotbot.tenants.binding import bind_principal_tenant
 from wotbot.tenants.policy import activate, current_policy
 
@@ -191,6 +201,13 @@ def assistant_tools():
         Tool(name=name, description=description, input_schema=definition)
         for name, description, definition in utilities
     ]
+    # MCP Apps hosts show the panels, charts and pictures of these results.
+    tools = [
+        tool.model_copy(update={"meta": {"ui": {"resourceUri": VIEW_URI}}})
+        if tool.name in VIEW_TOOLS
+        else tool
+        for tool in tools
+    ]
     return {tool.name: tool for tool in tools}
 
 
@@ -208,6 +225,7 @@ class MCPToolRuntime(MCPServerRuntime):
             **kwargs,
         )
         self.downloads = ArtifactDownloadLinks(self.settings, artifact_store=self.artifact_store)
+        self.server.extensions[EXTENSION_ID] = {}
 
     @property
     def runtime(self):
@@ -440,6 +458,14 @@ class MCPToolRuntime(MCPServerRuntime):
                 )
         preview_budget = 1024 * 1024
         for artifact in artifacts:
+            record = (records or {}).get(artifact.get("artifactId"))
+            picture = record.artifact_metadata.get("previewPng") if record else None
+            if isinstance(picture, str) and not artifact.get("error"):
+                # A chart's picture, for hosts that cannot show the chart itself.
+                if len(picture) * 3 // 4 <= preview_budget:
+                    content.append(ImageContent(type="image", data=picture, mime_type="image/png"))
+                    preview_budget -= len(picture) * 3 // 4
+                continue
             if not artifact.get("mimeType", "").startswith("image/") or artifact.get("error"):
                 continue
             size = artifact.get("sizeBytes")
@@ -472,7 +498,34 @@ class MCPToolRuntime(MCPServerRuntime):
                 )
         return CallToolResult(content=content, structured_content=data, is_error=error)
 
+    async def _list_resources(self, ctx, params):
+        return ListResourcesResult(
+            resources=[
+                Resource(
+                    uri=VIEW_URI,
+                    name="wotbot-view",
+                    title="WoTBot views",
+                    description="Shows the panels, charts and pictures of a WoTBot result.",
+                    mime_type=APP_MIME_TYPE,
+                    meta=view_resource_meta(self.settings.public_ui_origin),
+                )
+            ],
+            cache_scope="private",
+            ttl_ms=0,
+        )
+
     async def _read_resource(self, ctx, params):
+        if str(params.uri) == VIEW_URI:
+            return ReadResourceResult(
+                contents=[
+                    TextResourceContents(
+                        uri=params.uri,
+                        mime_type=APP_MIME_TYPE,
+                        text=view_shell(self.settings.public_ui_origin),
+                        meta=view_resource_meta(self.settings.public_ui_origin),
+                    )
+                ]
+            )
         prefix = "wotbot://artifacts/"
         if str(params.uri).startswith(prefix):
             owner = request_user().api_key_id

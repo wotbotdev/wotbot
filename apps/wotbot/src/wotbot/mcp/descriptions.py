@@ -15,8 +15,9 @@ ASSISTANT_RESULT = (
 SERVER_INSTRUCTIONS = (
     "ask_wotbot and task tools return task snapshots in structuredContent and as JSON text. "
     "Assistant replies are in messages/statusMessage; "
-    "generated outputs are in artifacts. Image artifacts under 1 MB are also returned "
-    "inline as image content; render those blocks directly and never link an artifact by "
+    "generated outputs are in artifacts. Image artifacts under 1 MB, and a picture of each "
+    "chart, are also returned inline as image content; render those blocks directly and "
+    "never link an artifact by "
     "filename, because artifact files are reachable only through their resource link or "
     "artifact_get. A successful MCP call does not mean execution "
     "has finished: inspect status. For submitted or working, use task_get. For input_required "
@@ -30,5 +31,9 @@ SERVER_INSTRUCTIONS = (
     "one running or paused task at a time. Each API key owns its tasks and contexts. A2A and "
     "MCP share conversations. Artifact downloads "
     "expire: use artifact_get for a fresh link while the file is retained. Generated panels "
-    "are saved automatically; their panelUrl opens the WoTBot UI under its existing access controls."
+    "are saved automatically; their panelUrl opens the WoTBot UI under its existing access controls. "
+    "Panels, charts and pictures also have a viewUrl: a link that shows them interactively "
+    "without signing in, for as long as this API key is active. Give it to the user when they "
+    "cannot see the result otherwise, and treat it like a credential: whoever has it can use "
+    "the panel's devices with this key's rights."
 )
