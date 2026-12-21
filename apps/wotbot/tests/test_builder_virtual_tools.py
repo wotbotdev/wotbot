@@ -22,24 +22,18 @@ class BuilderVirtualToolsTestCase(unittest.TestCase):
     ) -> None:
         captured: dict[str, list[str]] = {}
 
-        def fake_make_control_node(_llm, tools, _max_tokens, **_kwargs):
-            captured["control"] = [tool.name for tool in tools]
+        def fake_make_things_node(_llm, tools, _max_tokens, **_kwargs):
+            captured["things"] = [tool.name for tool in tools]
             return lambda state: state
 
         def fake_make_virtual_things_node(_llm, tools, _max_tokens, **_kwargs):
             captured["virtual_things"] = [tool.name for tool in tools]
             return lambda state: state
 
-        def fake_make_discovery_node(_llm, tools, _max_tokens, **_kwargs):
-            captured["discovery"] = [tool.name for tool in tools]
-            return lambda state: state
-
         with (
             patch("wotbot.agent.builder.make_router_node", return_value=lambda state: state),
-            patch("wotbot.agent.builder.make_respond_node", return_value=lambda state: state),
             patch("wotbot.agent.builder.make_analysis_node", return_value=lambda state: state),
-            patch("wotbot.agent.builder.make_control_node", side_effect=fake_make_control_node),
-            patch("wotbot.agent.builder.make_discovery_node", side_effect=fake_make_discovery_node),
+            patch("wotbot.agent.builder.make_things_node", side_effect=fake_make_things_node),
             patch(
                 "wotbot.agent.builder.make_virtual_things_node",
                 side_effect=fake_make_virtual_things_node,
@@ -76,8 +70,8 @@ class BuilderVirtualToolsTestCase(unittest.TestCase):
                 max_tokens=1000,
             )
 
-        self.assertNotIn("create_virtual_thing", captured["control"])
-        self.assertNotIn("delete_virtual_thing", captured["control"])
+        self.assertNotIn("create_virtual_thing", captured["things"])
+        self.assertNotIn("delete_virtual_thing", captured["things"])
         self.assertEqual(
             captured["virtual_things"],
             [
@@ -101,14 +95,23 @@ class BuilderVirtualToolsTestCase(unittest.TestCase):
         self.assertNotIn("things_upsert", captured["virtual_things"])
         self.assertNotIn("things_delete", captured["virtual_things"])
         self.assertNotIn("wot_write_property", captured["virtual_things"])
-        self.assertIn("discover_external", captured["discovery"])
-        self.assertIn("onboard_candidate", captured["discovery"])
-        self.assertNotIn("run_code", captured["discovery"])
+        # The things branch both operates Things and onboards new ones.
+        for name in (
+            "discover_external",
+            "onboard_candidate",
+            "things_upsert",
+            "wot_invoke_action",
+            "wot_write_property",
+        ):
+            self.assertIn(name, captured["things"])
+        self.assertNotIn("run_code", captured["things"])
+        self.assertEqual(len(captured["things"]), len(set(captured["things"])))
 
         # The action branches carry no Current Time block in their prompt, so the
         # only way they can learn the date is by calling for it. A branch without
         # this tool silently invents one instead.
         self.assertIn("get_current_time", captured["virtual_things"])
+        self.assertIn("get_current_time", captured["things"])
 
 
 if __name__ == "__main__":

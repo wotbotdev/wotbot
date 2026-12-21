@@ -11,13 +11,10 @@ from wotbot.agent.intents import INTENTS
 from wotbot.agent.nodes import (
     WotbotState,
     make_analysis_node,
-    make_control_node,
-    make_discovery_node,
     make_dispatch_node,
-    make_respond_node,
     make_router_node,
+    make_things_node,
     make_virtual_things_node,
-    respond_should_continue,
 )
 from wotbot.agent.prompts import HANDOFF_PROMPT
 from wotbot.agent.tool_groups import group_local_tools, partition_registry_tools
@@ -114,10 +111,11 @@ def build_graph(
     web_interface_tools = (
         [local_tool_groups.create_web_interface] if local_tool_groups.create_web_interface else []
     )
-    respond_tools = [local_tool_groups.get_current_time]
-    control_tools = (
+    things_tools = (
         registry_tool_groups.discovery_and_inspect
         + registry_tool_groups.runtime
+        + local_tool_groups.external_discovery_tools
+        + [local_tool_groups.get_current_time]
         + web_interface_tools
     )
     analysis_tools = (
@@ -132,46 +130,24 @@ def build_graph(
         + [local_tool_groups.get_current_time]
         + local_tool_groups.virtual_thing_tools
     )
-    discovery_tools = (
-        registry_tool_groups.discovery
-        + registry_tool_groups.discovery_authoring
-        + registry_tool_groups.runtime
-        + local_tool_groups.external_discovery_tools
-    )
 
-    # When handoff is enabled, give the action branches the route_to tool so they
+    # When handoff is enabled, give the branches the route_to tool so they
     # can continue the turn in another branch, and a system-prompt note telling
     # them how. Off by default: the tool lists, prompts, and edges below stay
     # exactly as the single-branch graph.
     handoff_note = ""
     if handoff_enabled:
-        control_tools = control_tools + [make_route_to_tool("control")]
+        things_tools = things_tools + [make_route_to_tool("things")]
         analysis_tools = analysis_tools + [make_route_to_tool("analysis")]
         virtual_things_tools = virtual_things_tools + [make_route_to_tool("virtual_things")]
-        discovery_tools = discovery_tools + [make_route_to_tool("discovery")]
         handoff_note = HANDOFF_PROMPT
 
     graph = StateGraph(WotbotState)
 
     graph.add_node("router", make_router_node(llm, max_tokens))
-    graph.add_node(
-        "respond",
-        make_respond_node(
-            llm,
-            respond_tools,
-            max_tokens,
-            parallel_tool_calls=parallel_tool_calls,
-            reasoning_effort=reasoning_effort,
-            response_instructions=response_instructions,
-        ),
-    )
-    graph.add_node(
-        "respond_tools",
-        ToolNode(respond_tools, handle_tool_errors=_tool_error_message),
-    )
     graph.add_node("device_summary", make_device_interaction_summary_node())
 
-    # Action branches end at "dispatch" (which either continues into another
+    # Branches end at "dispatch" (which either continues into another
     # branch or falls through to device_summary) when handoff is enabled,
     # otherwise straight at "device_summary" as in the single-branch graph.
     action_branch_end = "device_summary"
@@ -183,10 +159,9 @@ def build_graph(
             "dispatch",
             make_dispatch_node(
                 {
-                    "control": "control_llm",
+                    "things": "things_llm",
                     "analysis": "analysis_llm",
                     "virtual_things": "virtual_things_llm",
-                    "discovery": "discovery_llm",
                 },
                 finish_node="device_summary",
             ),
@@ -202,16 +177,10 @@ def build_graph(
             virtual_things_tools,
         ),
         (
-            "discovery_llm",
-            "discovery_tools",
-            make_discovery_node,
-            discovery_tools,
-        ),
-        (
-            "control_llm",
-            "control_tools",
-            make_control_node,
-            control_tools,
+            "things_llm",
+            "things_tools",
+            make_things_node,
+            things_tools,
         ),
         (
             "analysis_llm",
@@ -239,25 +208,8 @@ def build_graph(
 
     graph.add_conditional_edges(
         "router",
-        lambda state: state.get("intent", "chat"),
+        lambda state: state.get("intent", "analysis"),
         {intent.id: intent.entry for intent in INTENTS.values()},
-    )
-
-    graph.add_conditional_edges(
-        "respond",
-        respond_should_continue,
-        {
-            "tools": "respond_tools",
-            END: "device_summary",
-        },
-    )
-    graph.add_conditional_edges(
-        "respond_tools",
-        _after_tool_node("respond"),
-        {
-            "respond": "respond",
-            END: END,
-        },
     )
 
     graph.add_edge("device_summary", END)

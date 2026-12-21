@@ -19,7 +19,7 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
-from langgraph.graph import END, MessagesState
+from langgraph.graph import MessagesState
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
@@ -29,10 +29,8 @@ from wotbot.agent.device_interactions import (
 from wotbot.agent.intents import IntentId
 from wotbot.agent.prompts import (
     ANALYSIS_PROMPT,
-    CONTROL_PROMPT,
-    DISCOVERY_PROMPT,
-    RESPOND_PROMPT,
     ROUTER_PROMPT,
+    THINGS_PROMPT,
     VIRTUAL_THINGS_PROMPT,
 )
 from wotbot.agent.tool_access import rights_note, tool_allowed
@@ -558,8 +556,7 @@ def _prepare_branch_runnable(
     """Resolve active tools + reasoning effort for one node invocation, log
 
     the branch entry, and return the bound runnable. Shared by every
-    LLM-calling node body (respond/control/analysis/virtual_things/
-    discovery).
+    LLM-calling node body (things/analysis/virtual_things).
     """
     active_tools = _active_tools_for_config(tools, config)
     resolved_effort = _resolve_reasoning_effort(state, reasoning_effort)
@@ -618,27 +615,7 @@ def _make_llm_node(
     return node
 
 
-def make_respond_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    reasoning_effort: ReasoningEffortSettings | None = None,
-    response_instructions: str = "",
-):
-    return _make_llm_node(
-        llm,
-        tools=tools,
-        system_text=RESPOND_PROMPT + response_instructions,
-        max_tokens=max_tokens,
-        parallel_tool_calls=parallel_tool_calls,
-        branch_name="respond",
-        reasoning_effort=reasoning_effort,
-    )
-
-
-def make_control_node(
+def make_things_node(
     llm: ChatOpenAI,
     tools: list[Any],
     max_tokens: int,
@@ -648,13 +625,16 @@ def make_control_node(
     reasoning_effort: ReasoningEffortSettings | None = None,
     response_instructions: str = "",
 ):
+    # The current time is deliberately not inlined into the system text; it
+    # comes from the get_current_time tool so the prompt prefix stays
+    # byte-identical and eligible for provider prefix caching.
     return _make_llm_node(
         llm,
         tools=tools,
-        system_text=CONTROL_PROMPT + handoff_note + response_instructions,
+        system_text=THINGS_PROMPT + handoff_note + response_instructions,
         max_tokens=max_tokens,
         parallel_tool_calls=parallel_tool_calls,
-        branch_name="control",
+        branch_name="things",
         reasoning_effort=reasoning_effort,
     )
 
@@ -719,37 +699,6 @@ def make_virtual_things_node(
         return {"messages": [response]}
 
     return node
-
-
-def make_discovery_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
-    response_instructions: str = "",
-):
-    # The current time is deliberately not inlined into the system text; it
-    # comes from the get_current_time tool so the prompt prefix stays
-    # byte-identical and eligible for provider prefix caching.
-    return _make_llm_node(
-        llm,
-        tools=tools,
-        system_text=DISCOVERY_PROMPT + handoff_note + response_instructions,
-        max_tokens=max_tokens,
-        parallel_tool_calls=parallel_tool_calls,
-        branch_name="discovery",
-        reasoning_effort=reasoning_effort,
-    )
-
-
-def respond_should_continue(state: WotbotState) -> str:
-    last_message = state["messages"][-1]
-    if hasattr(last_message, "tool_calls") and last_message.tool_calls:
-        return "tools"
-    return END
 
 
 def make_dispatch_node(targets: dict[str, str], *, finish_node: str):

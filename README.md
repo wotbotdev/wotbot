@@ -52,7 +52,7 @@ and its vocabulary is used throughout the code without further explanation.
 | **Source** | An external catalog to search for new Things (a data portal, an MCP registry, a dataspace connector). Stored separately from the Thing catalog; a source is *not* a TD. |
 | **Onboarding** | Turning one search result from a source into a real Thing in the catalog. The search result is a temporary **candidate** until onboarded. |
 | **Panel** | A small web interface the agent generates, saved and served on its own isolated origin. |
-| **Intent** | Which branch of the agent graph handles a turn — `chat`, `control`, `analysis`, `virtual_things`, or `discovery`. A router picks one per turn. |
+| **Intent** | Which branch of the agent graph handles a turn — `things`, `analysis`, or `virtual_things`. A router picks one per turn; general questions go to `analysis`. |
 
 **External protocols referenced in the discovery code:** [A2A](https://a2a-protocol.org/)
 and [MCP](https://modelcontextprotocol.io/) are agent-to-agent and agent-to-tool
@@ -224,7 +224,7 @@ change requires no database migration.
 
 ## A2A and MCP
 
-External agents can use WoTBot to discover, control, analyze, and automate Things.
+External agents can use WoTBot to find, operate, onboard, and analyze Things.
 Enable either connection type in `.env`, then recreate the API service with
 `docker compose up -d --no-deps wotbot`:
 
@@ -249,7 +249,9 @@ and [sharing Things](apps/wotbot/README.md#sharing-things)).
 | A2A 1.0 HTTP+JSON | `/.well-known/agent-card.json` | Discover WoTBot and connect with an A2A client |
 | MCP Streamable HTTP | `/mcp/assistant` | Ask WoTBot to handle a request with `ask_wotbot` |
 
-A2A requests use the `A2A-Version: 1.0` header. MCP clients discover tools and
+A2A requests use the `A2A-Version: 1.0` header. The Agent Card lists three
+skills, `things`, `analysis` and `virtual_things`; WoTBot routes each message
+itself, whatever skill a client has in mind. MCP clients discover tools and
 their arguments through `tools/list`: `ask_wotbot` hands a request to the
 assistant, which picks the capabilities it needs; the task and artifact tools
 follow the work it started. WoTBot's own tools are not offered to MCP clients

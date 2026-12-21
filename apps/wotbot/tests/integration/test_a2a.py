@@ -161,7 +161,7 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
     from wotbot.agent.nodes import IntentClassification
 
     class Model:
-        intent = "chat"
+        intent = "analysis"
 
         def with_structured_output(self, schema):
             class Classifier:
@@ -199,11 +199,9 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
             card = await http.get("/.well-known/agent-card.json", headers={"Authorization": ""})
             assert card.status_code == 200
             assert {s["id"] for s in card.json()["skills"]} == {
-                "chat",
-                "control",
+                "things",
                 "analysis",
                 "virtual_things",
-                "discovery",
             }
             client = ClientFactory(
                 ClientConfig(
@@ -219,7 +217,7 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
                 assert task.history[-1].parts[0].text == f"{skill['id']} completed"
             assert ThreadStore().list() == []
             hidden = ThreadStore().list(include_hidden=True)
-            assert len(hidden) == 5 and all(t["kind"] == "a2a" and not t["visible"] for t in hidden)
+            assert len(hidden) == 3 and all(t["kind"] == "a2a" and not t["visible"] for t in hidden)
             result = await http.get(f"/a2a/v1/tasks/{task.id}")
             assert result.status_code == 200
             assert (

@@ -14,9 +14,9 @@ sources or build virtual Things.
 
 from __future__ import annotations
 
-from wotbot.tenants.policy import current_policy
 from wotbot.auth.actor import Actor, current_actor
 from wotbot.core.scopes import GROUP_ADMIN_SCOPE
+from wotbot.tenants.policy import current_policy
 
 TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     # Always available: they reach no data the person could not see anyway.

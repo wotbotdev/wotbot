@@ -70,8 +70,8 @@ class ToolGroupsTestCase(unittest.TestCase):
             ],
         )
 
-    def test_discovery_branch_sends_no_tool_to_the_model_twice(self) -> None:
-        # The discovery branch is built from discovery + discovery_authoring + runtime.
+    def test_things_branch_sends_no_tool_to_the_model_twice(self) -> None:
+        # The things branch is built from discovery_and_inspect + runtime.
         # A name listed in two of those groups reaches bind_tools twice, which some
         # providers reject outright as a duplicate function name.
         grouped = partition_registry_tools(
@@ -87,9 +87,7 @@ class ToolGroupsTestCase(unittest.TestCase):
             ]
         )
 
-        names = [
-            tool.name for tool in grouped.discovery + grouped.discovery_authoring + grouped.runtime
-        ]
+        names = [tool.name for tool in grouped.discovery_and_inspect + grouped.runtime]
 
         self.assertCountEqual(names, set(names))
 

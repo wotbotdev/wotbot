@@ -21,10 +21,8 @@ from wotbot.agent.nodes import (
     _strip_ui_tool_data,
     _trim_conversation,
     make_analysis_node,
-    make_control_node,
-    make_discovery_node,
-    make_respond_node,
     make_router_node,
+    make_things_node,
     make_virtual_things_node,
 )
 from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle, Settings
@@ -89,15 +87,15 @@ class _FakeRouterLLM:
 
 
 class NodeMessageSanitizationTestCase(unittest.TestCase):
-    def test_router_schema_rejects_the_retired_jobs_intent(self) -> None:
-        with self.assertRaises(ValidationError):
-            IntentClassification(intent="jobs")
+    def test_router_schema_rejects_retired_intents(self) -> None:
+        for retired in ("jobs", "chat", "control", "discovery"):
+            with self.subTest(intent=retired), self.assertRaises(ValidationError):
+                IntentClassification(intent=retired)
 
-    def test_router_schema_accepts_virtual_things_intent(self) -> None:
-        self.assertEqual(
-            IntentClassification(intent="virtual_things").intent,
-            "virtual_things",
-        )
+    def test_router_schema_accepts_the_three_intents(self) -> None:
+        for intent in ("things", "analysis", "virtual_things"):
+            with self.subTest(intent=intent):
+                self.assertEqual(IntentClassification(intent=intent).intent, intent)
 
     def test_sanitize_message_sequence_drops_orphan_tool_messages(self) -> None:
         messages = [
@@ -375,7 +373,7 @@ class DynamicToolBindingTestCase(unittest.IsolatedAsyncioTestCase):
             tools=[_tool("get_current_time")],
             system_text="system",
             max_tokens=4000,
-            branch_name="respond",
+            branch_name="things",
         )
 
         with self.assertLogs("wotbot.agent.nodes", level="DEBUG") as logs:
@@ -385,7 +383,7 @@ class DynamicToolBindingTestCase(unittest.IsolatedAsyncioTestCase):
             )
 
         output = "\n".join(logs.output)
-        self.assertIn("Agent branch entered branch=respond", output)
+        self.assertIn("Agent branch entered branch=things", output)
         self.assertIn("thread_id=thread-1", output)
         self.assertIn("tool_count=1", output)
         self.assertIn("get_current_time", output)
@@ -698,11 +696,9 @@ class SystemPromptExtensionTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_response_instructions_reach_every_user_facing_branch(self) -> None:
         marker = "SYSTEM PROMPT EXTRA MARKER"
         factories = (
-            make_respond_node,
-            make_control_node,
+            make_things_node,
             make_analysis_node,
             make_virtual_things_node,
-            make_discovery_node,
         )
 
         for factory in factories:
@@ -736,8 +732,7 @@ class StableSystemPromptTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_system_prompt_is_identical_across_calls(self) -> None:
         factories = (
-            make_respond_node,
-            make_control_node,
+            make_things_node,
             make_analysis_node,
             make_virtual_things_node,
         )

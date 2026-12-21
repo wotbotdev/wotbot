@@ -14,7 +14,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command
 
-from wotbot.agent.prompts.discovery import DISCOVERY_PROMPT
+from wotbot.agent.prompts.things import THINGS_PROMPT
 from wotbot.agent.tools.external_discovery import (
     discover_external,
     onboard_candidate,
@@ -1224,12 +1224,12 @@ class DownloadRouteTestCase(unittest.IsolatedAsyncioTestCase):
 
 class PromptBoundaryTestCase(unittest.TestCase):
     def test_prompt_uses_source_registry_and_contains_no_provider_workflow(self) -> None:
-        self.assertIn("sources_search", DISCOVERY_PROMPT)
-        self.assertIn("discover_external", DISCOVERY_PROMPT)
-        self.assertNotIn("wotbot:DiscoverySource", DISCOVERY_PROMPT)
-        self.assertNotIn("Source Thing", DISCOVERY_PROMPT)
+        self.assertIn("sources_search", THINGS_PROMPT)
+        self.assertIn("discover_external", THINGS_PROMPT)
+        self.assertNotIn("wotbot:DiscoverySource", THINGS_PROMPT)
+        self.assertNotIn("Source Thing", THINGS_PROMPT)
         for term in ("ToolHive", "EDC", "reported_host", "runtime_host"):
-            self.assertNotIn(term, DISCOVERY_PROMPT)
+            self.assertNotIn(term, THINGS_PROMPT)
 
     def test_gateway_seed_is_absent(self) -> None:
         repository = Path(__file__).resolve().parents[3]

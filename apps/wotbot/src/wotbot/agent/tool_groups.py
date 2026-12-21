@@ -9,7 +9,7 @@ The graph is handed two flat lists of LangChain tools (see ``agent.tools``):
   (in-process), ``run_code`` (code-executor), ``create_web_interface``, the
   external discovery tools and the virtual Thing authoring tools.
 
-Each graph node only gets a subset of these (e.g. the chat ``respond`` node has
+Each graph node only gets a subset of these (e.g. the analysis node has
 no device-write tools). This module is the single place that maps tool *names*
 to those functional groups, so the routing policy lives in one spot instead of
 being scattered across ``builder``.
@@ -57,14 +57,6 @@ _VIRTUAL_AUTHORING_RUNTIME_NAMES = {
     "wot_subscribe_event",
     "wot_remove_subscription",
 }
-# Tools the discovery branch needs on top of the runtime group it already receives.
-# ``things_upsert`` and ``things_delete`` are deliberately absent: they live in
-# _RUNTIME_WRITE_NAMES, and listing them here too would send each to the model twice.
-_DISCOVERY_AUTHORING_NAMES = {
-    "things_validate",
-    "things_get",
-}
-
 # Local tools that are referenced individually by the graph.
 _GET_CURRENT_TIME = "get_current_time"
 _RUN_CODE = "run_code"
@@ -93,7 +85,6 @@ class RegistryToolGroups:
     runtime: list[Any]
     runtime_read: list[Any]
     virtual_authoring_runtime: list[Any]
-    discovery_authoring: list[Any]
 
     @property
     def discovery_and_inspect(self) -> list[Any]:
@@ -116,7 +107,6 @@ def partition_registry_tools(registry_tools: list[Any]) -> RegistryToolGroups:
     runtime: list[Any] = []
     runtime_read: list[Any] = []
     virtual_authoring_runtime: list[Any] = []
-    discovery_authoring: list[Any] = []
 
     for tool in registry_tools:
         name = tool.name
@@ -130,14 +120,10 @@ def partition_registry_tools(registry_tools: list[Any]) -> RegistryToolGroups:
                 runtime_read.append(tool)
             if name in _VIRTUAL_AUTHORING_RUNTIME_NAMES:
                 virtual_authoring_runtime.append(tool)
-        if name in _DISCOVERY_AUTHORING_NAMES:
-            discovery_authoring.append(tool)
-            # If already in runtime, also pull into discovery_authoring
         if (
             name not in _DISCOVERY_NAMES
             and name not in _INSPECT_NAMES
             and name not in _RUNTIME_NAMES
-            and name not in _DISCOVERY_AUTHORING_NAMES
         ):
             logger.debug("Registry tool %r not assigned to any partition group", name)
 
@@ -147,7 +133,6 @@ def partition_registry_tools(registry_tools: list[Any]) -> RegistryToolGroups:
         runtime=runtime,
         runtime_read=runtime_read,
         virtual_authoring_runtime=virtual_authoring_runtime,
-        discovery_authoring=discovery_authoring,
     )
 
 
