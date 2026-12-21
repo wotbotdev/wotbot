@@ -28,7 +28,6 @@ from wotbot.agent.device_interactions import (
     without_device_interaction_summary_messages,
 )
 from wotbot.agent.intents import IntentId
-from wotbot.agent.tool_access import rights_note, tool_allowed
 from wotbot.agent.prompts import (
     ANALYSIS_PROMPT,
     CONTROL_PROMPT,
@@ -38,12 +37,13 @@ from wotbot.agent.prompts import (
     ROUTER_PROMPT,
     VIRTUAL_THINGS_PROMPT,
 )
+from wotbot.agent.tool_access import rights_note, tool_allowed
 from wotbot.core.reasoning_effort import reasoning_effort_kwargs
 from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle
 from wotbot.core.time import utc_now
 from wotbot.jobs.enums import JobOutputKind
-from wotbot.tenants.prompting import tenant_guidance
 from wotbot.tenants.policy import refresh as refresh_policy
+from wotbot.tenants.prompting import tenant_guidance
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +90,34 @@ class IntentClassification(BaseModel):
     intent: IntentId = Field(description="The classified intent")
 
 
-def _strip_ui_tool_data(message: BaseMessage) -> BaseMessage:
+def _current_inventory(result: dict[str, Any]) -> dict[str, str]:
+    inventory = result.get("available_data")
+    if not isinstance(inventory, dict) or result.get("execution_uncertain"):
+        return {}
+    if "available_data_until" in result:
+        deadline = result["available_data_until"]
+        if type(deadline) not in (int, float) or not deadline > utc_now().timestamp():
+            return {}
+    elif result.get("ok") is not True:
+        # Legacy failures carry no confirmation of the surviving session state.
+        return {}
+    if type(result.get("ok")) is not bool:
+        return {}
+    public = {}
+    for name, shape in inventory.items():
+        if (
+            len(name) <= 48
+            and name.isidentifier()
+            and not name.startswith("_")
+            and isinstance(shape, str)
+        ):
+            public[name] = shape
+            if len(public) == 12:
+                break
+    return public
+
+
+def _strip_ui_tool_data(message: BaseMessage, *, latest_run: bool = True) -> BaseMessage:
     """Remove UI-only tool data from the copy sent to the LLM.
 
     ``wot_calls`` are only needed by the UI to render device-interaction
@@ -110,6 +137,13 @@ def _strip_ui_tool_data(message: BaseMessage) -> BaseMessage:
     if not isinstance(parsed, dict):
         return message
     stripped = {k: v for k, v in parsed.items() if k != "wot_calls"}
+    if message.name == "run_code":
+        # Only the newest run describes the current session, even when it
+        # reports a rollback, an empty inventory or an uncertain outcome.
+        stripped.pop("available_data_until", None)
+        stripped.pop("available_data", None)
+        if latest_run and (inventory := _current_inventory(parsed)):
+            stripped["available_data"] = inventory
     if message.name == "run_code" and isinstance(parsed.get("artifacts"), list):
         stripped["artifacts"] = [
             {k: v for k, v in artifact.items() if k not in {"uri", "content_uri"}}
@@ -216,10 +250,16 @@ def _trim_conversation(messages: Sequence[BaseMessage], max_tokens: int) -> list
     # payloads are removed from the prompt anyway, but a single run_code result
     # can carry megabytes of them. Trimming on the un-stripped messages let that
     # invisible data consume the whole budget and evict the real conversation.
-    prepared = [
-        _strip_ui_tool_data(message)
-        for message in without_device_interaction_summary_messages(messages)
-    ]
+    history = without_device_interaction_summary_messages(messages)
+    latest_run = next(
+        (
+            msg
+            for msg in reversed(history)
+            if isinstance(msg, ToolMessage) and msg.name == "run_code"
+        ),
+        None,
+    )
+    prepared = [_strip_ui_tool_data(msg, latest_run=msg is latest_run) for msg in history]
     # Repair tool_call/ToolMessage pairing BEFORE grouping into eviction units
     # (below), so every unit is already internally valid going in -- trimming
     # can then only ever drop or keep a whole unit, never cut through one.
@@ -690,35 +730,16 @@ def make_analysis_node(
     camera_frames_enabled: bool = False,
     response_instructions: str = "",
 ):
-    # Built once: a system prompt that is byte-identical on every call keeps the
-    # whole prompt prefix -- history and any attached camera frame included --
-    # eligible for provider prefix caching. The current time is deliberately NOT
-    # inlined here; it comes from the get_current_time tool, whose result lands
-    # in history as an append-only message instead of rewriting the prefix.
-    system_message = SystemMessage(content=ANALYSIS_PROMPT + handoff_note + response_instructions)
-
-    # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
-    async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
-        await refresh_policy()
-        trimmed = _trim_conversation(state["messages"], max_tokens)
-        messages = await _with_camera_context(
-            [system_message, *trimmed],
-            config=config,
-            camera_frames_enabled=camera_frames_enabled,
-        )
-        runnable = _prepare_branch_runnable(
-            llm,
-            tools,
-            state=state,
-            config=config,
-            parallel_tool_calls=parallel_tool_calls,
-            branch_name="analysis",
-            reasoning_effort=reasoning_effort,
-        )
-        response = await runnable.ainvoke(messages)
-        return {"messages": [response]}
-
-    return node
+    return _make_llm_node(
+        llm,
+        tools=tools,
+        system_text=ANALYSIS_PROMPT + handoff_note + response_instructions,
+        max_tokens=max_tokens,
+        parallel_tool_calls=parallel_tool_calls,
+        branch_name="analysis",
+        reasoning_effort=reasoning_effort,
+        camera_frames_enabled=camera_frames_enabled,
+    )
 
 
 def make_jobs_node(

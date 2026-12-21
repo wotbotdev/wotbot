@@ -11,12 +11,12 @@ from code_executor.execution_environment import ExecutionEnvironment
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import Settings
 from code_executor.models.schemas import ExecuteResponse
-from code_executor.wot_client import SandboxWotClient
 from code_executor.worker import (
     _receive_child_result,
     _run_child_code,
     _session_response,
 )
+from code_executor.wot_client import SandboxWotClient
 
 RESULT_PREFIX = "__VIRTUAL_THING_RESULT__"
 
@@ -52,6 +52,73 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def test_session_inventory_exposes_shapes_but_no_values(self) -> None:
+        import pandas as pd
+
+        self.env.pd = pd
+        self.env.user_globals["pd"] = pd
+        result = self.env.execute_code(
+            "rows = [{'value': 'private'}]\n"
+            "table = pd.DataFrame(rows)\n"
+            "column = table['value']\n"
+            "record = rows[0]\n"
+            "pair = (record, record)\n"
+            "_hidden = []\n"
+            "text = 'private'"
+        )
+        response = ExecuteResponse(**_session_response(result))
+        self.assertEqual(
+            response.available_data,
+            {
+                "table": "DataFrame(1, 1)",
+                "column": "Series(1,)",
+                "rows": "list[1]",
+                "record": "dict[1]",
+                "pair": "tuple[2]",
+            },
+        )
+        failed = self.env.execute_code("raise ValueError('failed')")
+        self.assertEqual(failed["available_data"], {})
+        failed["available_data"] = response.available_data
+        self.assertEqual(_session_response(failed)["available_data"], {})
+
+    def test_session_inventory_is_bounded_and_skips_custom_types(self) -> None:
+        class Unsafe(list):
+            def __len__(self):
+                raise AssertionError("Unexpected call to user code")
+
+        for i in range(15):
+            self.env.user_globals[f"items{i}"] = []
+        self.env.user_globals.update(
+            {"custom": Unsafe(), "x" * 49: [], "invalid name": []}
+        )
+        result = self.env.execute_code("pass")
+        self.assertEqual(
+            result["available_data"], {f"items{i}": "list[0]" for i in range(3, 15)}
+        )
+
+    def test_inventory_does_not_compare_user_defined_types(self):
+        class Meta(type):
+            def __eq__(self, other):
+                raise AssertionError("Unexpected type comparison")
+
+        class Custom(metaclass=Meta):
+            pass
+
+        self.env.user_globals["custom"] = Custom()
+        result = self.env.execute_code("rows = [1]")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["available_data"], {"rows": "list[1]"})
+
+    def test_inventory_failure_cannot_undo_success_or_reuse_old_hints(self):
+        self.env.execute_code("rows = [1]")
+        with patch.object(self.env, "_available_data", side_effect=RuntimeError):
+            result = self.env.execute_code("del rows; print(42)")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["stdout"], "42\n")
+        self.assertEqual(result["available_data"], {})
+        self.assertEqual(self.env.available_data, {})
 
     def test_device_access_lasts_only_for_its_execution(self) -> None:
         seen = []
@@ -168,6 +235,89 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
         self.assertEqual(wire["wot_calls"][0]["thing_id"], "urn:test:device")
         for key in ("images", "plotly", "records", "reports"):
             self.assertEqual(wire[key], [])
+
+    def test_key_error_reports_columns_from_the_actual_merged_frame(self):
+        line = 'delta = joined["expected"] - joined["days"]'
+        failed = self.env.execute_code(
+            "import pandas as pd\n"
+            "left = pd.DataFrame({'id':[1], 'expected':[987654]})\n"
+            "right = pd.DataFrame({'id':[1], 'days':[31]})\n"
+            "joined = left.merge(right[['id']], on='id')\n" + line
+        )
+        self.assertEqual(failed["error"], "KeyError: 'days'")
+        self.assertIn("run_code line 5", failed["stdout"])
+        self.assertIn("Code: " + line, failed["stdout"])
+        self.assertIn('Available columns: ["id", "expected"]', failed["stdout"])
+        self.assertNotIn("987654", failed["stdout"])
+        self.assertIn("selected before a join", failed["stdout"])
+
+    def test_error_context_omits_free_literals_and_unrelated_frames(self):
+        failed = self.env.execute_code("auth = 'secret'; {}['missing']")
+        self.assertNotIn("secret", failed["stdout"])
+        self.assertNotIn("Available columns", failed["stdout"])
+        self.env.execute_code("def prev():\n    return 1/0")
+        failed = self.env.execute_code("prev()\npassword = 'secret'")
+        self.assertIn("Code: prev()", failed["stdout"])
+        self.assertNotIn("secret", failed["stdout"])
+
+    def test_list_literals_are_not_field_lookups(self):
+        for code in (
+            "secret = ['private']; x = 1/0",
+            "secret = ['private']; {}['field']",
+            "secret = [['private']]; x = 1/0",
+        ):
+            with self.subTest(code=code):
+                failed = self.env.execute_code(code)
+                self.assertNotIn("private", failed["stdout"])
+                self.assertNotIn("Code:", failed["stdout"])
+
+    def test_nested_syntax_error_keeps_submitted_call_site(self):
+        failed = self.env.execute_code("import ast\nast.literal_eval('bad syntax')")
+        self.assertIn("SyntaxError", failed["error"])
+        self.assertIn("At: run_code line 2", failed["stdout"])
+        self.assertNotIn("import ast", failed["stdout"])
+        self.assertNotIn("bad syntax", failed["stdout"])
+
+    def test_missing_row_label_does_not_suggest_a_missing_column(self):
+        failed = self.env.execute_code(
+            "import pandas as pd\ndf = pd.DataFrame({'a': [1]})\ndf.loc[5, 'a']"
+        )
+        self.assertEqual(failed["error"], "KeyError: 5")
+        self.assertNotIn("Available columns", failed["stdout"])
+        self.assertNotIn("join or rename", failed["stdout"])
+
+    def test_wide_frame_error_only_lists_first_columns(self):
+        failed = self.env.execute_code(
+            "import pandas as pd\n"
+            "wide = pd.DataFrame(columns=['field'+str(n) for n in range(100)])\n"
+            "wide['missing']"
+        )
+        self.assertIn('"field11"', failed["stdout"])
+        self.assertNotIn('"field12"', failed["stdout"])
+
+    def test_multiline_plotly_error_preserves_reason_and_user_line(self):
+        failed = self.env.execute_code(
+            "import plotly.graph_objects as go\n"
+            "go.Bar(x=[1], y=[2], invalid_field=True)"
+        )
+        self.assertFalse(failed["ok"])
+        self.assertIn("Invalid property", failed["error"])
+        self.assertIn("invalid", failed["error"])
+        self.assertIn("run_code line 2", failed["stdout"])
+        self.assertNotIn("Valid properties", failed["error"])
+        self.assertNotIn("site-packages", failed["stdout"])
+        self.assertLess(len(failed["error"]), 500)
+
+    def test_multiline_diagnostic_stays_bounded_and_syntax_error_keeps_line(self):
+        failed = self.env.execute_code(
+            "raise ValueError('bad type\\nexpected float\\ncheck field\\n' + 'x'*5000 + '\\n^^^')"
+        )
+        self.assertEqual(
+            failed["error"], "ValueError: bad type expected float check field"
+        )
+        syntax = self.env.execute_code("x=2\nprint(")
+        self.assertIn("SyntaxError", syntax["error"])
+        self.assertIn("run_code line 2", syntax["stdout"])
 
     def test_successful_output_containing_error_text_stays_successful(self) -> None:
         result = self.env.execute_code("print('Error: an example, not an exception')")

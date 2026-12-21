@@ -15,6 +15,13 @@ class SessionConcurrencyTest(unittest.IsolatedAsyncioTestCase):
         self.entry = _SessionEntry(worker_pid=11, parent_conn=Mock())
         self.pool._sessions["shared"] = self.entry
 
+    async def test_variable_hint_expires_at_the_session_idle_deadline(self):
+        result = {"ok": True, "stdout": "", "available_data": {"rows": "list[2]"}}
+        self.pool._settings.idle_timeout_seconds = 42
+        with patch.object(self.pool, "_communicate", return_value=result):
+            reply = await self.pool._execute_entry(self.entry, "rows = [1, 2]")
+        self.assertEqual(reply["available_data_until"], self.entry.last_used + 42)
+
     async def test_worker_shutdown_allows_collection_and_other_requests(self):
         collecting = threading.Event()
         loop = asyncio.get_running_loop()

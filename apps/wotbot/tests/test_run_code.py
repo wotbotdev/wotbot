@@ -45,6 +45,7 @@ def test_uncertain_execution_returns_guidance_without_replaying():
     ) as execute:
         result = asyncio.run(run_code.ainvoke({"code": "toggle()"}))
     assert result["ok"] is False
+    assert result["execution_uncertain"] is True
     assert "may already have applied" in result["error"]
     assert "Inspect current device state" in result["error"]
     execute.assert_awaited_once()

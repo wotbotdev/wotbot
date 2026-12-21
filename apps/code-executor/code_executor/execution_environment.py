@@ -6,6 +6,7 @@ import ast
 import io
 import json
 import os
+import re
 import sys
 import traceback
 import types
@@ -41,6 +42,7 @@ class ExecutionEnvironment:
         self.wot_calls: list[dict[str, Any]] = []
         self.records: list[dict[str, Any]] = []
         self.reports: list[str] = []
+        self.available_data: dict[str, str] = {}
 
         self._prepare_process_environment()
         self.file_store = FileArtifacts(
@@ -95,6 +97,7 @@ class ExecutionEnvironment:
 
         success = True
         error = None
+        compiled_code = None
         try:
             with redirect_stdout(stdout_buffer):
                 self.user_globals.pop(_LAST_EXPR_GLOBAL, None)
@@ -106,7 +109,7 @@ class ExecutionEnvironment:
             # SystemExit/KeyboardInterrupt in user code are failed executions
             # too; retain stdout and run the same artifact cleanup.
             success = False
-            error = self._print_short_traceback(stdout_buffer)
+            error = self._print_short_traceback(stdout_buffer, code, compiled_code)
         finally:
             self.plt.show = original_plt_show
             self.pio.show = original_pio_show
@@ -129,6 +132,14 @@ class ExecutionEnvironment:
             finally:
                 self.file_store.discard(self.execution_id)
 
+        if success:
+            # Inventory is optional. Even a broken pandas object must not undo
+            # an otherwise successful execution or leave stale hints behind.
+            try:
+                self.available_data = self._available_data()
+            except BaseException:
+                self.available_data = {}
+
         return {
             "ok": success,
             "error": error,
@@ -138,6 +149,7 @@ class ExecutionEnvironment:
             "files": self.files.copy(),
             "wot_calls": self.wot_calls.copy(),
             "records": records,
+            "available_data": self.available_data if success else {},
             "reports": reports,
         }
 
@@ -220,6 +232,27 @@ class ExecutionEnvironment:
         wot_module.write_property = self.wot.write_property
         wot_module.invoke_action = self.wot.invoke_action
         sys.modules["wot"] = wot_module
+
+    def _available_data(self) -> dict[str, str]:
+        """List reusable session variables without printing records or object reprs."""
+        inventory = {}
+        pd = getattr(self, "pd", None)
+        for name, obj in reversed(self.user_globals.items()):
+            if (
+                type(name) is not str
+                or name.startswith("_")
+                or len(name) > 48
+                or not name.isidentifier()
+            ):
+                continue
+            kind = type(obj)
+            if kind is dict or kind is list or kind is tuple:
+                inventory[name] = f"{kind.__name__}[{len(obj)}]"
+            elif pd is not None and (kind is pd.DataFrame or kind is pd.Series):
+                inventory[name] = f"{kind.__name__}{obj.shape}"
+            if len(inventory) == 12:
+                break
+        return inventory
 
     def _build_user_globals(self) -> dict[str, Any]:
         return {
@@ -339,20 +372,81 @@ class ExecutionEnvironment:
         return str(stage / filename)
 
     @staticmethod
-    def _print_short_traceback(stdout_buffer: io.StringIO) -> str:
-        with redirect_stdout(stdout_buffer):
-            tb = traceback.format_exc()
-            lines = tb.strip().splitlines()
-            error_line = lines[-1] if lines else "Unknown error"
-            source_line = ""
-            for i, line in enumerate(lines):
-                if 'File "<string>"' in line and i + 1 < len(lines):
-                    source_line = lines[i + 1].strip()
-            if source_line:
-                print(f"Error: {error_line}\nAt: {source_line}")
-            else:
-                print(f"Error: {error_line}")
-            return error_line[:MAX_STDOUT_CHARS]
+    def _print_short_traceback(
+        stdout_buffer: io.StringIO, code: str, compiled_code: types.CodeType | None
+    ) -> str:
+        exc = sys.exception()
+        if exc is None:
+            return "Unknown error"
+        line = None
+        columns = None
+        table = None
+        for frame, number in traceback.walk_tb(exc.__traceback__):
+            if frame.f_code is compiled_code:
+                # A function defined in a previous call can have unrelated line
+                # numbers. Show the call site in the submitted block.
+                line = number
+            if not isinstance(exc, KeyError):
+                continue
+            if frame.f_globals.get("__name__") == "pandas.core.frame":
+                candidate = frame.f_locals.get("self")
+                if type(candidate) is frame.f_globals.get("DataFrame"):
+                    table = candidate
+            elif table is not None and frame.f_code.co_name in (
+                "get_loc",
+                "_raise_if_missing",
+            ):
+                # Both axes use Index lookups. Only diagnose the actual columns.
+                if (
+                    frame.f_locals.get("self") is table.columns
+                    and table.columns is not table.index
+                ):
+                    columns = table.columns
+        if isinstance(exc, ValidationError):
+            # Keep validation input, raw data and documentation URLs private.
+            errors = exc.errors(
+                include_url=False, include_input=False, include_context=False
+            )
+            error_line = "ValidationError"
+            if errors:
+                issue = errors[0]
+                field = ".".join(map(str, issue["loc"])) or exc.title
+                error_line = f"ValidationError: {field}: {issue['msg']}"
+        elif isinstance(exc, SyntaxError):
+            if compiled_code is None:
+                line = exc.lineno
+            error_line = f"{type(exc).__name__}: {exc.msg}"
+        else:
+            # Plotly can end a long diagnostic with just a caret. Keep the
+            # exception heading and first details, never the whole property list.
+            lines = "".join(traceback.format_exception_only(exc)).splitlines()
+            details = [part.strip() for part in lines if part.strip()]
+            brief = details[:3]
+            if len(brief) == 3 and brief[-1].endswith(":"):
+                brief.pop()
+            error_line = " ".join(brief)
+        error_line = error_line[:MAX_STDOUT_CHARS]
+        print(f"Error: {error_line}", file=stdout_buffer)
+        if line is not None:
+            print(f"At: run_code line {line}", file=stdout_buffer)
+            if not isinstance(exc, ValidationError) and (
+                source := _safe_source_line(code, line)
+            ):
+                print(f"Code: {source}", file=stdout_buffer)
+        if columns is not None:
+            labels = [
+                str(c)[:40] for c in columns[:12] if type(c) is str or type(c) is int
+            ]
+            if labels:
+                preview = json.dumps(labels, ensure_ascii=False)
+                suffix = " …" if len(labels) < len(columns) else ""
+                print(f"Available columns: {preview}{suffix}", file=stdout_buffer)
+                print(
+                    "Check which columns were selected before a join or rename. "
+                    "A derived column must be carried into the result.",
+                    file=stdout_buffer,
+                )
+        return error_line
 
     @staticmethod
     def _trim_stdout(stdout: str) -> str:
@@ -371,6 +465,38 @@ class ExecutionEnvironment:
         if last_machine_line in trimmed.splitlines():
             return trimmed
         return f"{trimmed}\n{last_machine_line}"
+
+
+def _safe_source_line(code: str, line: int) -> str | None:
+    """Echo short expressions only when all quoted strings are field lookups."""
+    lines = code.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if not 0 < line <= len(lines):
+        return None
+    raw = lines[line - 1]
+    source = raw.strip()
+    if len(source) > 180 or "#" in source:
+        return None
+    if not re.search(r"""["']""", source):
+        return source
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    # AST offsets count UTF-8 bytes. Mask only simple string subscripts,
+    # leaving quotes in lists, arguments and assignments to veto the line.
+    remaining = bytearray(raw, "utf-8")
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Subscript) or not isinstance(
+            node.slice, ast.Constant
+        ):
+            continue
+        key = node.slice
+        if key.lineno == key.end_lineno == line and key.end_col_offset is not None:
+            span = slice(key.col_offset, key.end_col_offset)
+            literal = remaining[span].decode("utf-8")
+            if re.fullmatch(r"""(["'])[\w .-]{1,60}\1""", literal):
+                remaining[span] = b" " * len(remaining[span])
+    return None if b'"' in remaining or b"'" in remaining else source
 
 
 def _last_machine_readable_stdout_line(stdout: str) -> str | None:

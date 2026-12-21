@@ -51,6 +51,10 @@ def worker_loop(
                 continue
 
             response, promoted_child = outcome
+            if not promoted_child and response.get("ok") is False:
+                # The failed child exited. Only the surviving parent's
+                # inventory describes the state available to the next call.
+                response["available_data"] = environment.available_data
             _send(conn, response)
             if promoted_child:
                 # The successful fork now owns the live session, including
@@ -234,6 +238,7 @@ def _session_response(result: dict[str, Any]) -> dict[str, Any]:
         "files": result.get("files", []) if result["ok"] else [],
         "wot_calls": result.get("wot_calls", []),
         "records": result.get("records", []) if result["ok"] else [],
+        "available_data": result.get("available_data", {}) if result["ok"] else {},
         "reports": result.get("reports", []) if result["ok"] else [],
     }
 
