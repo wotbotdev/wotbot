@@ -441,7 +441,7 @@ The model is only offered the tools the person may use and is told what they may
 
 Code the agent runs (`run_code`) reaches devices with the same rights: each execution gets a short-lived token for the person and tenant it runs for, limited to reading and operating Things, which the code executor presents to `/api/wot/runtime` ([`auth/run_tokens.py`](./src/wotbot/auth/run_tokens.py)). The token works for those device routes only and is revoked when the execution returns. Virtual Thing handlers act for their virtual Thing: they read and operate Things of its own tenant.
 
-Live subscriptions (observing a property, subscribing to an event) belong to whoever started them, the user or key in the tenant they act in. Only they can stop one or stream its events; for anyone else its ID behaves like one that does not exist.
+Live subscriptions (observing a property, subscribing to an event) belong to whoever started them, the user or key in the tenant they act in. Only they can stop one or stream its events; for anyone else its ID behaves like one that does not exist. A subscription nobody renews stops after an hour; see the [Thing API](../../README.md#thing-api).
 
 So a member can ask about, search and read the Things shared with them through the agent and operate those shared for use, but not change the catalog or use discovery sources. An API key that only has `agent:invoke` can no longer use the agent's Thing tools: give it the scopes it needs, such as `things:read` and `search:read`.
 

@@ -8,7 +8,7 @@
 - Thing Description lookup through the wotbot registry service.
 - Credential retrieval through the internal service boundary.
 - Runtime event publication to a Redis stream, which `wotbot` relays to subscribers.
-- Subscription management and runtime health reporting.
+- Subscription management and runtime health reporting. Each subscription has an idle lease (`WOT_SUBSCRIPTION_IDLE_TTL_SECONDS`, an hour by default): ensuring it again or `POST /runtime/renew-subscription` extends it, and a sweep stops it once it lapses.
 
 It does not own Thing registry persistence. `wotbot` remains the source of truth for Things, credentials, search, and API keys. Virtual Things arrive as normal catalog Thing Descriptions produced by `virtual-servient`.
 

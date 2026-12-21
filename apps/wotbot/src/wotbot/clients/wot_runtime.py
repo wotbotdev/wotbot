@@ -5,10 +5,10 @@ from typing import Any
 
 import aiohttp
 
-from wotbot.clients._base import setting_value as _setting_value
-from wotbot.core.config import Settings
 from wotbot.auth.actor import OPERATOR, current_actor
 from wotbot.catalog.sharing import require_usable_thing
+from wotbot.clients._base import setting_value as _setting_value
+from wotbot.core.config import Settings
 from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.thing_ids import (
     internal_thing_id,
@@ -301,6 +301,17 @@ class WotRuntimeClient:
                 "cancellation_input_base64": cancellation_input_base64,
             },
             timeout=self._subscription_timeout,
+        )
+
+    async def renew_subscription(self, *, subscription_id: str) -> dict[str, Any]:
+        """Extend the idle lease of one of the caller's subscriptions.
+
+        Only while the caller may still read its Thing: otherwise it lapses.
+        """
+        if not await self.readable_subscription(subscription_id):
+            return {"renewed": False}
+        return await self._request(
+            "POST", "/runtime/renew-subscription", {"subscription_id": subscription_id}
         )
 
     async def _request(

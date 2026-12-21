@@ -33,6 +33,8 @@ type SubscriptionRecordBase = {
   name: string;
   interactionType: InteractionType;
   operationName: OperationName;
+  /** Epoch milliseconds after which the sweep stops it, unless renewed. */
+  expiresAt: number;
 };
 
 /**
@@ -274,6 +276,16 @@ async function publishInteractionUpdate(
 const subscriptionsById = new Map<string, SubscriptionRecord>();
 const subscriptionsByKey = new Map<string, string>();
 
+/** When a subscription ensured or renewed now lapses. */
+function leaseUntil(now = Date.now()): number {
+  const ttlSeconds = config.subscriptionIdleTtlSeconds;
+  return ttlSeconds > 0 ? now + ttlSeconds * 1000 : Number.POSITIVE_INFINITY;
+}
+
+function expiresAtIso(subscription: SubscriptionRecordBase): string | null {
+  return Number.isFinite(subscription.expiresAt) ? new Date(subscription.expiresAt).toISOString() : null;
+}
+
 /**
  * Builds a public-facing handle for a subscription.
  */
@@ -283,6 +295,7 @@ function buildSubscriptionHandle(subscription: SubscriptionRecordBase): {
   name: string;
   operation: string;
   streamName: string;
+  expiresAt: string | null;
 } {
   return {
     subscriptionId: subscription.subscriptionId,
@@ -293,6 +306,7 @@ function buildSubscriptionHandle(subscription: SubscriptionRecordBase): {
         ? 'OPERATION_TYPE_OBSERVE_PROPERTY'
         : 'OPERATION_TYPE_SUBSCRIBE_EVENT',
     streamName: config.streamName,
+    expiresAt: expiresAtIso(subscription),
   };
 }
 
@@ -539,6 +553,7 @@ export async function ensurePropertyObservation(request: any): Promise<any> {
 
   const existing = getExistingSubscription(request, 'observeproperty');
   if (existing) {
+    existing.expiresAt = leaseUntil();
     return buildEnsureSubscriptionResponse(existing, false);
   }
 
@@ -553,6 +568,7 @@ export async function ensurePropertyObservation(request: any): Promise<any> {
     operationName: 'observeproperty',
     status: 'pending',
     cancelled: false,
+    expiresAt: leaseUntil(),
   };
 
   rememberSubscription(pending);
@@ -584,6 +600,7 @@ export async function ensureEventSubscription(request: any): Promise<any> {
   const subscriptionInput = decodePayloadEnvelope(request?.subscriptionInput);
   const existing = getExistingSubscription(request, 'subscribeevent', subscriptionInput);
   if (existing) {
+    existing.expiresAt = leaseUntil();
     return buildEnsureSubscriptionResponse(existing, false);
   }
 
@@ -598,6 +615,7 @@ export async function ensureEventSubscription(request: any): Promise<any> {
     operationName: 'subscribeevent',
     status: 'pending',
     cancelled: false,
+    expiresAt: leaseUntil(),
   };
 
   rememberSubscription(pending);
@@ -624,22 +642,75 @@ export async function removeSubscription(request: any): Promise<any> {
     return { removed: false };
   }
 
-  if (subscription.status === 'pending') {
-    subscription.cancelled = true;
-    return { removed: true };
-  }
-
   const cancellationInput = decodePayloadEnvelope(request?.cancellationInput);
   const options = cancellationInput === undefined ? undefined : { data: cancellationInput };
 
   try {
-    await subscription.subscription.stop(options);
+    await stopForgottenSubscription(subscription, options);
   } catch (error) {
     throw createRuntimeError('unknown', formatError(error));
   }
-
-  await publishSubscriptionLifecycle(subscription, 'subscription_stopped');
   return { removed: true };
+}
+
+/** Stops a subscription that is no longer tracked; a pending one is cancelled. */
+async function stopForgottenSubscription(
+  subscription: SubscriptionRecord,
+  options?: Record<string, unknown>,
+  detail?: string,
+): Promise<void> {
+  if (subscription.status === 'pending') {
+    subscription.cancelled = true;
+    return;
+  }
+  await subscription.subscription.stop(options);
+  await publishSubscriptionLifecycle(subscription, 'subscription_stopped', detail);
+}
+
+/**
+ * Extends a subscription's lease, as ensuring it again would.
+ *
+ * Long-lived consumers (an open event stream, a polling integration) call this
+ * so their subscription outlives the idle TTL.
+ */
+export function renewSubscription(subscriptionId: string): { renewed: boolean; expiresAt?: string | null } {
+  const subscription = subscriptionsById.get(subscriptionId);
+  if (!subscription) {
+    return { renewed: false };
+  }
+  subscription.expiresAt = leaseUntil();
+  return { renewed: true, expiresAt: expiresAtIso(subscription) };
+}
+
+/** Stops every subscription whose lease lapsed before `now`. Returns how many. */
+export async function stopExpiredSubscriptions(now = Date.now()): Promise<number> {
+  const expired = [...subscriptionsById.values()].filter((subscription) => subscription.expiresAt <= now);
+  await Promise.all(
+    expired.map(async (subscription) => {
+      if (forgetSubscription(subscription.subscriptionId) !== subscription) {
+        return;
+      }
+      log.info(`Stopping idle subscription ${subscription.subscriptionId} for '${subscription.thingId}'`);
+      await stopForgottenSubscription(subscription, undefined, 'expired').catch((error) => {
+        log.warn(`Failed to stop idle subscription ${subscription.subscriptionId}: ${formatError(error)}`);
+      });
+    }),
+  );
+  return expired.length;
+}
+
+/**
+ * Periodically stops idle subscriptions. Returns a function that ends the sweep.
+ */
+export function startSubscriptionSweeper(intervalMs = 60_000): () => void {
+  if (config.subscriptionIdleTtlSeconds <= 0) {
+    return () => undefined;
+  }
+  const timer = setInterval(() => {
+    void stopExpiredSubscriptions().catch(() => undefined);
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 /**
@@ -670,6 +741,7 @@ export function subscriptionStatus(subscriptionId: string): {
   status?: string;
   namespace?: string;
   thingId?: string;
+  expiresAt?: string | null;
 } {
   const subscription = subscriptionsById.get(subscriptionId);
   return subscription
@@ -678,6 +750,7 @@ export function subscriptionStatus(subscriptionId: string): {
         status: subscription.status,
         namespace: subscription.namespace,
         thingId: subscription.thingId,
+        expiresAt: expiresAtIso(subscription),
       }
     : { exists: false };
 }

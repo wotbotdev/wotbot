@@ -282,6 +282,42 @@ a `panelUrl` that opens the normal WoTBot UI under its existing access controls.
 Run one API execution process per database. Additional origin and retention
 settings are listed in [`.env.example`](./.env.example).
 
+### Thing API
+
+Software that only needs devices, not the agent, can use them directly: a
+workflow tool such as n8n, a script or a dashboard. The routes are under
+`/api/wot/runtime` on the backend and take a tenant API key as
+`Authorization: Bearer <api-key>`. A key acts like its owner: it reaches the
+Things shared with them, reads those shared to view and operates those shared to
+use. An unknown or unshared Thing answers `404`, one shared only to view `403`
+for writes and actions.
+
+| Route | Scope | Body |
+| --- | --- | --- |
+| `POST /read-property` | `things:read` | `thing_id`, `property_name`, optional `uri_variables` |
+| `POST /write-property` | `things:operate` | `thing_id`, `property_name`, `value` |
+| `POST /invoke-action` | `things:operate` | `thing_id`, `action_name`, `input`, optional `idempotency_key` |
+| `POST /observe-property` | `things:read` | `thing_id`, `property_name` |
+| `POST /subscribe-event` | `things:read` | `thing_id`, `event_name`, optional `subscription_input` |
+| `GET /events?subscriptions=<id>,<id>` | `things:read` | Server-sent events for your subscriptions |
+| `POST /renew-subscription` | `things:read` | `subscription_id` |
+| `POST /remove-subscription` | `things:read` | `subscription_id` |
+
+```bash
+curl -X POST http://localhost:8123/api/wot/runtime/read-property \
+  -H "Authorization: Bearer $WOTBOT_API_KEY" -H "Content-Type: application/json" \
+  -d '{"thing_id": "urn:example:meter", "property_name": "power"}'
+```
+
+Reads and actions answer with `result.payload`: `{"kind": "inline", "data": ...}`
+for JSON and text, or `{"kind": "binary", "body_base64": ...}`. Observing or
+subscribing returns a `subscription` with its `subscriptionId` and `expiresAt`.
+A subscription belongs to the key that started it; for every other caller its
+ID behaves like one that does not exist. It stops after an hour without use
+(`WOT_SUBSCRIPTION_IDLE_TTL_SECONDS`). Subscribing again, `/renew-subscription`
+or an open `/events` stream keep it running. Writing properties and invoking
+actions also need the tenant's `thing_operations` feature.
+
 ## External discovery
 
 External catalogs live in a dedicated persistent source registry, separate from

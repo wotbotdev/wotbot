@@ -282,14 +282,6 @@ async def test_assistant_replays_pre_upgrade_intent_resume(environment, monkeypa
         assert executions == [True]
 
 
-@pytest.fixture(autouse=True)
-async def close_stream_clients():
-    yield
-    from wotbot.clients.runtime_stream import close_runtime_stream_clients
-
-    await close_runtime_stream_clients()
-
-
 @asynccontextmanager
 async def serve(app):
     import uvicorn
