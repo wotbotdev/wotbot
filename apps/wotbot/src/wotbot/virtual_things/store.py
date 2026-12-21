@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wotbot.catalog.events.outbox import enqueue_thing_event
 from wotbot.catalog.events.payloads import TENANT_EVENT_KEY
-from wotbot.catalog.models import ThingConflictError
+from wotbot.catalog.models import Thing, ThingConflictError
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
 from wotbot.jobs.records.db import VirtualRecordThing
@@ -92,6 +92,8 @@ class VirtualThingStore:
             except IntegrityError as exc:
                 # Another request defined it since the lookup above.
                 raise ThingConflictError(f"Thing ID '{thing_id}' is already in use") from exc
+            # It may take the place of a Thing. It is not for the group's admins.
+            session.execute(update(Thing).where(Thing.id == thing_id).values(group_id=None))
         else:
             existing.title = request.title
             existing.description = request.description

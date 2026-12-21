@@ -4,7 +4,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { Copy, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 
+import { useSession } from '@/components/session-provider';
 import { httpClient, httpJson } from '@/lib/http-client';
+import { pauseNotice, type Pausing } from '@/lib/pausing';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -37,7 +39,7 @@ const DEFAULT_SCOPES = [
   'keys:manage',
 ] as const;
 
-interface ApiKey {
+interface ApiKey extends Pausing {
   id: string;
   key_prefix: string;
   name: string;
@@ -64,6 +66,7 @@ function formatDate(iso: string | null): string {
 }
 
 export function ApiKeysPanel() {
+  const { user } = useSession();
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [loading, setLoading] = useState(true);
   const [availableScopes, setAvailableScopes] = useState<string[]>([
@@ -162,6 +165,9 @@ export function ApiKeysPanel() {
             <p className="text-sm text-muted-foreground">
               Create API keys for programmatic access, and revoke any key of
               this tenant.
+              {user?.pause_after_days
+                ? ` Your keys pause when you have not signed in for ${user.pause_after_days} days, and work again once you do.`
+                : ''}
             </p>
           </div>
           <Button onClick={() => setCreateOpen(true)}>
@@ -220,6 +226,11 @@ export function ApiKeysPanel() {
                       <span>Expires {formatDate(k.expires_at)}</span>
                     )}
                   </div>
+                  {pauseNotice(k) && (
+                    <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+                      Key {pauseNotice(k)} of {k.owner_email}
+                    </p>
+                  )}
                 </CardContent>
               </Card>
             ))}

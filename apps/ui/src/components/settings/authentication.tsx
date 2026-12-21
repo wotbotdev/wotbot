@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Copy, ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -12,8 +12,9 @@ import {
   CardDescription,
 } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/confirm-dialog';
+import { Input } from '@/components/ui/input';
 import { platformRequest, usePlatformData } from './platform-api';
-import type { Tenant } from './tenant-types';
+import type { JoinRule, Tenant } from './tenant-types';
 
 type Provider = {
   id: string;
@@ -31,8 +32,14 @@ function ProviderDetails({ provider }: { provider: Provider }) {
   async function test() {
     setStatus('Checking…');
     try {
-      await platformRequest(path, 'POST');
-      setStatus('Discovery and signing keys verified');
+      const { missing_scopes: missing } = await platformRequest<{
+        missing_scopes: string[];
+      }>(path, 'POST');
+      setStatus(
+        missing.length === 0
+          ? 'Discovery and signing keys verified'
+          : `Discovery and signing keys verified, but the provider does not offer the ${missing.length === 1 ? 'scope' : 'scopes'} ${missing.join(', ')}. It may refuse every sign-in until it does, or until the provider's "scopes" setting leaves ${missing.length === 1 ? 'it' : 'them'} out.`,
+      );
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Connection failed');
     }
@@ -238,13 +245,14 @@ export function TenantAuthentication({
           </div>
         </CardContent>
       </Card>
+      <JoiningCard tenant={tenant} />
       {chosen && (
         <Card className="min-w-0">
           <CardHeader>
             <CardTitle className="break-all">{chosen.id}</CardTitle>
             <CardDescription>
-              Test sign-in opens the provider in a new tab and preserves your
-              platform session.
+              Test sign-in opens the provider in a new tab and shows the groups
+              and claims it sends. Your platform session stays.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -253,5 +261,128 @@ export function TenantAuthentication({
         </Card>
       )}
     </div>
+  );
+}
+
+type JoinMode = 'invited' | 'group' | 'claim';
+
+function joinMode(rule: JoinRule | null): JoinMode {
+  if (!rule) return 'invited';
+  return 'group' in rule ? 'group' : 'claim';
+}
+
+/** Who gets an account at their first sign-in, besides invited people. */
+function JoiningCard({ tenant }: { tenant: Tenant }) {
+  const [saved, setSaved] = useState<JoinRule | null>(tenant.join_rule ?? null);
+  const [mode, setMode] = useState<JoinMode>(joinMode(saved));
+  const [group, setGroup] = useState(
+    saved && 'group' in saved ? saved.group : '',
+  );
+  const [claim, setClaim] = useState(
+    saved && 'claim' in saved ? saved.claim : '',
+  );
+  const [value, setValue] = useState(
+    saved && 'claim' in saved ? saved.value : '',
+  );
+  const [saving, setSaving] = useState(false);
+
+  const rule: JoinRule | null =
+    mode === 'group'
+      ? { group: group.trim() }
+      : mode === 'claim'
+        ? { claim: claim.trim(), value: value.trim() }
+        : null;
+  const complete = rule === null || Object.values(rule).every(Boolean);
+  const changed = JSON.stringify(rule) !== JSON.stringify(saved);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      const updated = await platformRequest<Tenant>(
+        'tenants?id=' + tenant.id,
+        'PATCH',
+        { join_rule: rule },
+      );
+      setSaved(updated.join_rule);
+      toast.success('Joining saved');
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : 'Could not save joining',
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Card className="min-w-0">
+      <CardHeader>
+        <CardTitle>Who can join</CardTitle>
+        <CardDescription>
+          Invited people can always sign in. You can also let people in by what
+          the provider says about them.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form className="space-y-4 text-sm" onSubmit={save}>
+          <label className="block space-y-1.5">
+            New accounts
+            <select
+              className="block h-9 w-full rounded-md border bg-background px-2"
+              value={mode}
+              onChange={(event) => setMode(event.target.value as JoinMode)}
+            >
+              <option value="invited">Only for invited people</option>
+              <option value="group">For everyone in a login group</option>
+              <option value="claim">For everyone with a certain claim</option>
+            </select>
+          </label>
+          {mode === 'group' && (
+            <label className="block space-y-1.5">
+              Login group
+              <Input
+                required
+                maxLength={512}
+                placeholder="/region"
+                value={group}
+                onChange={(event) => setGroup(event.target.value)}
+              />
+            </label>
+          )}
+          {mode === 'claim' && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block space-y-1.5">
+                Claim
+                <Input
+                  required
+                  maxLength={512}
+                  placeholder="tenant_id"
+                  value={claim}
+                  onChange={(event) => setClaim(event.target.value)}
+                />
+              </label>
+              <label className="block space-y-1.5">
+                Value
+                <Input
+                  required
+                  maxLength={512}
+                  value={value}
+                  onChange={(event) => setValue(event.target.value)}
+                />
+              </label>
+            </div>
+          )}
+          <p className="text-muted-foreground">
+            {mode === 'invited'
+              ? 'People who already joined by themselves keep their accounts until a tenant administrator removes them.'
+              : 'They need a verified email address and join as members. Whoever no longer matches cannot sign in any more. Write the group or claim exactly as Test sign-in shows it.'}
+          </p>
+          <Button type="submit" disabled={!changed || !complete || saving}>
+            {saving ? 'Saving…' : 'Save'}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
   );
 }

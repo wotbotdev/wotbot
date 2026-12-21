@@ -5,11 +5,16 @@ providers:
     internal_issuer_url: http://dex-persistent:5556/dex
     client_id: wotbot-ui
     client_secret_file: /run/oidc/dex-client
+    # Dex issues refresh tokens only with offline_access. They let WoTBot ask
+    # during a session whether the person may still work. Keycloak needs no extra scope.
+    scopes: openid email profile offline_access
   customer:
     issuer: https://sso.example.org/realms/customer
     client_id: wotbot
     client_secret_file: /run/oidc/customer-client
     scopes: openid email profile
     trust_email: false
+    # ID token claim that lists a person's groups; nested ones as a.b.
+    groups_claim: groups
     # If discovery uses a separate host for signing keys, list its origin.
     # additional_origins: [https://keys.example.org]

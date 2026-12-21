@@ -38,6 +38,7 @@ from wotbot.tenants.store import (
 )
 
 from wotbot.tenants import administration
+from wotbot.users.claims import JoinRule
 from wotbot.users.providers import ProviderId, registry
 
 router = APIRouter(prefix="/api", tags=["tenants"])
@@ -77,6 +78,8 @@ def _branding(value: TenantBranding | None) -> dict[str, Any] | None:
 class AdminSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     oidc_provider: ProviderId | None = None
+    # Who gets an account at their first sign-in; null for invited people only.
+    join_rule: JoinRule | None = None
     inference_profile: str | None = None
     features: dict[Feature, StrictBool] = Field(default_factory=dict)
 
@@ -86,6 +89,10 @@ class AdminSettings(BaseModel):
         if name is not None and name not in profiles():
             raise ValueError("Unknown inference profile")
         return name
+
+
+def _join_rule(value: JoinRule | None) -> dict[str, str] | None:
+    return None if value is None else value.model_dump()
 
 
 class CreateTenantRequest(AdminSettings):
@@ -130,6 +137,7 @@ def _serialize(record: TenantRecord, *, admin: bool = True) -> dict[str, Any]:
         **(
             {
                 "oidc_provider": record.oidc_provider,
+                "join_rule": record.join_rule,
                 "sync_pending": record.sync_pending,
                 "inference_profile": record.inference_profile,
                 "index_status": record.index_status,
@@ -166,6 +174,7 @@ def create_tenant_record(
             session,
             tenant_id=body.id,
             oidc_provider=body.oidc_provider,
+            join_rule=_join_rule(body.join_rule),
             features=body.features,
             inference_profile=body.inference_profile,
             title=body.title,
@@ -176,6 +185,8 @@ def create_tenant_record(
         audit(session, request, _user, "tenant.create", record.id)
         if body.oidc_provider:
             audit(session, request, _user, "tenant.provider", record.id, body.oidc_provider)
+        if body.join_rule:
+            audit(session, request, _user, "tenant.join_rule", record.id)
         if body.administrator:
             administration.invite(session, record.id, body.administrator, request, _user)
         session.commit()
@@ -218,6 +229,8 @@ def update_tenant_record(
         features=body.features,
         inference_profile=body.inference_profile,
         assign_profile="inference_profile" in body.model_fields_set,
+        join_rule=_join_rule(body.join_rule),
+        assign_join_rule="join_rule" in body.model_fields_set,
         title=body.title,
         description=body.description,
         prompt_extra=body.prompt_extra,
@@ -227,6 +240,8 @@ def update_tenant_record(
         raise HTTPException(status_code=404, detail="Tenant not found")
     if body.oidc_provider:
         audit(session, request, _user, "tenant.provider", tenant_id, body.oidc_provider)
+    if "join_rule" in body.model_fields_set:
+        audit(session, request, _user, "tenant.join_rule", tenant_id)
     if body.status:
         audit(
             session,

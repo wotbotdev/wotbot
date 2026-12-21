@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 
 import wotCoap from '@node-wot/binding-coap';
-import wotFile from '@node-wot/binding-file';
 import wotHttp from '@node-wot/binding-http';
 import wotMBus from '@node-wot/binding-mbus';
 import wotModbus from '@node-wot/binding-modbus';
@@ -20,20 +19,21 @@ import { applyRuntimeSecrets, installClientCredentialPatch } from './credentials
 const { Servient, ContentSerdes } = wotCore as any;
 const { HttpClient, HttpClientFactory, HttpsClientFactory } = wotHttp as any;
 const { CoapClientFactory, CoapsClient, CoapsClientFactory } = wotCoap as any;
-const { FileClientFactory } = wotFile as any;
 const { MBusClientFactory } = wotMBus as any;
 const { ModbusClientFactory } = wotModbus as any;
 const { MqttClient, MqttClientFactory, MqttsClientFactory } = wotMqtt as any;
 
 /**
  * List of protocols supported by the wot_runtime.
+ *
+ * Not "file": the admins of every tenant write Things, and such a form would give
+ * them the files of this process, with the token for everyone's credentials.
  */
-const supportedProtocols = [
+export const supportedProtocols = [
   'http',
   'https',
   'coap',
   'coaps',
-  'file',
   'mbus+tcp',
   'modbus+tcp',
   'mqtt',
@@ -170,7 +170,6 @@ function registerClientFactories(servient: any): void {
   servient.addClientFactory(new HttpsClientFactory());
   servient.addClientFactory(new CoapClientFactory());
   servient.addClientFactory(new CoapsClientFactory());
-  servient.addClientFactory(new FileClientFactory());
   servient.addClientFactory(new MBusClientFactory());
   servient.addClientFactory(new ModbusClientFactory());
   servient.addClientFactory(new MqttClientFactory());
@@ -183,6 +182,15 @@ function registerClientFactories(servient: any): void {
 }
 
 /**
+ * Creates a servient that speaks the supported protocols.
+ */
+export function createServient(): any {
+  const servient = new Servient();
+  registerClientFactories(servient);
+  return servient;
+}
+
+/**
  * Initializes and starts the node-wot servient.
  */
 async function startWot(): Promise<any> {
@@ -191,8 +199,7 @@ async function startWot(): Promise<any> {
 
   installCredentialPatches();
 
-  const servient = new Servient();
-  registerClientFactories(servient);
+  const servient = createServient();
 
   await loadAndApplySecrets(servient);
 

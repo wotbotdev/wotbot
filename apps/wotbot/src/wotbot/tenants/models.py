@@ -29,6 +29,9 @@ class Tenant(Base):
     )
     reconcile_id: Mapped[str | None] = mapped_column(Text)
     oidc_provider: Mapped[str | None] = mapped_column(Text)
+    # Who gets an account at their first sign-in (``users.claims.JoinRule``).
+    # None: only invited people.
+    join_rule: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))
     inference_profile: Mapped[str | None] = mapped_column(Text)
     embedding_signature: Mapped[str | None] = mapped_column(Text)
     index_status: Mapped[str] = mapped_column(
@@ -63,5 +66,6 @@ class TenantRecord:
     status: str = "active"
     sync_pending: bool = False
     oidc_provider: str | None = None
+    join_rule: dict[str, str] | None = None
     inference_profile: str | None = None
     index_status: str = "ready"

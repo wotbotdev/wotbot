@@ -10,7 +10,8 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const body = await req.text();
-  const res = await wotFetch('/things', {
+  const query = req.nextUrl.searchParams.toString();
+  const res = await wotFetch(`/things${query ? `?${query}` : ''}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body,

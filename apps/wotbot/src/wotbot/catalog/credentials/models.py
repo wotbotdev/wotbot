@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, Text, UniqueConstraint, text
+from sqlalchemy import DateTime, ForeignKeyConstraint, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -14,6 +14,13 @@ class ThingCredential(TenantScoped, Base):
     __tablename__ = "thing_credentials"
     __table_args__ = (
         UniqueConstraint("tenant_id", "thing_id", "security_name", name="uq_thing_security"),
+        # Gone with the Thing: the next one with its ID must not inherit them.
+        ForeignKeyConstraint(
+            ["tenant_id", "thing_id"],
+            ["things.tenant_id", "things.id"],
+            ondelete="CASCADE",
+            name="fk_thing_credentials_thing",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)

@@ -322,7 +322,7 @@ Several organizations can share one deployment, each in its own tenant. Tenancy 
 - Jobs (with their runs, events and records), panels and virtual Things belong to a tenant too. A job runs in its tenant, whichever worker picks it up; the scheduler and event triggers serve every tenant, and after a restart each event job subscribes again in its tenant, for its owner. Job events reach only subscribers in the same tenant. Panel hosts render a panel by its unguessable ID through the UI server, in any tenant. Voice sessions run in the tenant of their chat thread. The virtual servient writes each virtual Thing into the tenant that owns it.
 - Active API keys, Things, virtual Things, discovery sources, users, jobs and panels block deletion. Deletion waits for tracked local runs to stop and closes the Python sessions for all remaining threads. If the executor is unavailable, both chat and tenant deletion return HTTP 503 and retain the thread records for a retry. Cleanup removes revoked keys, chats, hidden MCP and A2A threads, checkpoints, run tokens, temporary panel data and remaining search chunks. The default tenant cannot be suspended or deleted.
 
-Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users, jobs, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to a role of this database, `wotbot_app_<database name>`, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. The application alone protects API keys, login sessions and run tokens (looked up before the tenant is known), chat threads, the tasks, messages, artifacts and subscriptions of the agent API, the Thing event outbox, and the LangGraph checkpoints with the content of every chat. Code that reads those tables must check the tenant or owner itself.
+Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users and their groups, jobs, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to a role of this database, `wotbot_app_<database name>`, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. The application alone protects API keys, login sessions and run tokens (looked up before the tenant is known), chat threads, the tasks, messages, artifacts and subscriptions of the agent API, the Thing event outbox, and the LangGraph checkpoints with the content of every chat. Code that reads those tables must check the tenant or owner itself.
 
 Migration `0012_multi_tenancy` adds tenant foreign keys so that concurrent writes cannot leave orphaned data when a tenant is deleted. `0013_things_per_tenant` makes tenant and ID together the key of Things, virtual Things, record Things and search entries. Code that looks one up by ID must do so within a tenant, with `tenant_key(thing_id)`; across all tenants that fails instead of finding somebody's. Routes about a Thing take its ID as `ThingInPath` ([`catalog/addressing.py`](./src/wotbot/catalog/addressing.py)), which also accepts the internal ID from the services.
 
@@ -337,6 +337,18 @@ The service refuses to start if its connections would bypass row-level security 
 Migration `0013_things_per_tenant` keeps all data. Stop WoTBot, the WoT runtime and the virtual servient and update them together: the services have to use the internal IDs from then on, and older versions do not know them. On its first start the RDF service builds the knowledge graph anew, with one graph per tenant and Thing. The search index stays.
 
 A downgrade is refused once two tenants share an ID, because the version before allows each only once. The message names the IDs; delete all but one Thing of each first.
+
+### Upgrading to groups
+
+Migration `0015_groups` keeps all data. Stop every WoTBot process and update them together with the UI: before groups, a share that names no person was for everyone, so an older version would show a Thing shared with a group to the whole tenant.
+
+A downgrade is refused for the same reason while groups exist. The message names them; delete them first.
+
+Migration `0016_login_groups` adds groups and accounts that come from the sign-in provider. It changes nothing until a tenant gets a rule for joining or a group is linked. Everyone signs in once more after the update, because the provider settings now include the claim for groups.
+
+Migration `0017_session_checks` adds the checks during a session. Nobody's keys or jobs pause because of it: the 30 days count from the last sign-in before the update.
+
+Migration `0018_group_admins` adds [group admins](#group-admins) and the group a Thing belongs to. Existing Things belong to no group, so nothing changes until a group gets admins. The migration deletes stored credentials whose Thing no longer exists, which older versions could leave behind; from then on credentials go with their Thing. Update the WoT runtime and the virtual servient as well: they no longer reach `file:` URLs, which gave whoever may write Things the files of these services.
 
 ### Upgrading platform accounts and keys
 
@@ -430,6 +442,8 @@ Members and tenant admins belong to one tenant. Platform admins have a separate 
 | `admin` | every scope except `platform:manage` |
 | `platform_admin` | `platform:manage` only |
 
+A member who [administers a group](#group-admins) also has `group-things:manage` for as long as they do. It is not a role, and no API key ever has it.
+
 Keys with `users:manage` add, change and remove the users of their tenant through `/api/users` (`email`, `role` of `member` or `admin`, `display_name`, `is_active`). Email addresses are unique within each tenant. Platform administrator addresses are reserved. Nobody can change their own role, deactivate or delete themselves. Platform accounts never appear in tenant user lists. Deactivating or deleting a user ends their sessions.
 
 ### What the agent may do for someone
@@ -443,6 +457,7 @@ The agent acts with the rights of whoever it works for: the signed-in user in a 
 | Search the catalog (`things_search`, SPARQL) | `search:read` |
 | Add or change Things, virtual Things | `things:write` |
 | Delete Things or virtual Things | `things:delete` |
+| Add, change or delete Things of one's groups | `group-things:manage` |
 | Search external sources and onboard from them | `sources:manage` (onboarding also `things:write`) |
 
 The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whichever way it arrives (chat, a job, raw MCP). Raw MCP lists only the tools the key may call. A run that has nobody to act for may use no tools at all.
@@ -457,18 +472,38 @@ So a member can ask about, search and read the Things shared with them through t
 
 ### Sharing Things
 
-Things (devices, datasets, APIs, dataspace assets, MCP tools) are managed by the tenant's admins. Whoever may change or delete Things or their credentials (`things:write`, `things:delete`, `credentials:read`, `credentials:write`), sees and operates every Thing of the tenant. Everyone else, members and keys without those scopes, sees a Thing only once it is shared with them or with the whole tenant, at one of two levels:
+Things (devices, datasets, APIs, dataspace assets, MCP tools) are managed by the tenant's admins, and those that belong to a group also by [its admins](#group-admins). Whoever may change or delete Things or their credentials (`things:write`, `things:delete`, `credentials:read`, `credentials:write`), sees and operates every Thing of the tenant. Everyone else, members and keys without those scopes, sees a Thing only once it is shared with them, with a group they are in or with the whole tenant, at one of two levels:
 
 | Level | May |
 | --- | --- |
 | `view` | see the Thing, find it in search, read its properties, observe and subscribe |
 | `use` | also write its properties and invoke its actions, with the credentials stored for it, which they never see |
 
-A new Thing is shared with nobody. Admins share it from the Thing's page in the UI (**Share**), with everyone in the tenant, with particular members, or both. `GET /api/thing-shares/{id}` lists a Thing's shares and `PUT /api/thing-shares/{id}` replaces them (both need `things:write`), with a body like `{"shares": [{"user_id": "<user id>", "level": "use"}, {"level": "view"}]}`; a share without `user_id` is for everyone in the tenant. Shares go away with their Thing or user. When the migration introduced sharing, every existing Thing was shared with its whole tenant to view.
+A new Thing is shared with nobody. Admins share it from the Thing's page in the UI (**Share**), with everyone in the tenant, with groups and with particular members, in any combination; the highest level counts. `GET /api/thing-shares/{id}` lists a Thing's shares and `PUT /api/thing-shares/{id}` replaces them (both need `things:write`), with a body like `{"shares": [{"user_id": "<user id>", "level": "use"}, {"level": "view"}]}`; a share with a `group_id` is for that group, and one with neither for everyone in the tenant. Shares go away with their Thing, user or group. When the migration introduced sharing, every existing Thing was shared with its whole tenant to view.
 
-Thing listings and details say what the caller may do: `access` is `manage`, `use` or `view`. Managers also get `sharing`, with the level shared with everyone in the tenant (or `null`) and how many people have a share of their own; members do not learn who else has access. Virtual Thing definitions (handler code, config, capability grants) are for those who may change Things; reading a virtual Thing's property needs the Thing to be visible.
+Thing listings and details say what the caller may do: `access` is `manage`, `use` or `view`. Managers also get `sharing`, with the level shared with everyone in the tenant (or `null`) and how many groups and people have a share of their own; members do not learn who else has access. Virtual Thing definitions (handler code, config, capability grants) are for those who may change Things; reading a virtual Thing's property needs the Thing to be visible.
 
-Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wotbot/catalog/sharing.py), migrations `0012_multi_tenancy` and `0013_things_per_tenant`): each transaction carries whether the caller manages Things and who they are, and policies on `things`, the search index and Thing credentials admit only what the caller may see. Raw SQL, search, SPARQL, agent tools and code all see the same Things. Only Thing managers can write Things, shares or credentials, and only they see credentials. Writing a property or invoking an action is checked against the share before WoTBot forwards it to the WoT runtime (`403` for a Thing shared to view). Code that acts for nobody sees only Things shared with the whole tenant; background services that need every Thing, such as the search indexer, act for the operator. An event-triggered job runs only while its owner may still see the Thing whose event triggers it.
+Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wotbot/catalog/sharing.py), migrations `0012_multi_tenancy` to `0018_group_admins`): each transaction carries whether the caller manages Things and who they are, and policies on `things`, the search index and Thing credentials admit only what the caller may see. Raw SQL, search, SPARQL, agent tools and code all see the same Things. Only Thing managers can write Things, shares, groups or credentials, and only they see credentials; group admins only those of their groups' Things. Writing a property or invoking an action is checked against the share before WoTBot forwards it to the WoT runtime (`403` for a Thing shared to view). Code that acts for nobody sees only Things shared with the whole tenant; background services that need every Thing, such as the search indexer, act for the operator. An event-triggered job runs only while its owner may still see the Thing whose event triggers it.
+
+### Groups
+
+Admins create groups under **Settings → Groups** and put members of the tenant into them. Whoever joins a group sees the Things shared with it at once, and whoever leaves it loses that access. Deleting a group takes its shares along. Groups only decide about Things: chats, jobs and panels stay with their owners, and a member's role does not change.
+
+`GET` and `POST /api/groups` list and create groups, `PATCH` and `DELETE /api/groups/{id}` rename and delete one, and `PUT` and `DELETE /api/groups/{id}/members/{user_id}` change who is in it. Being in a group gives access to Things, so all of them need both `users:manage` and `things:write`. Members cannot list groups; Postgres shows them only their own memberships.
+
+A group can take its members from a group of the sign-in provider instead: link it with `login_group`, in the group's dialog or with `PATCH /api/groups/{id}` and e.g. `{"login_group": "/lakeside"}`. At every sign-in WoTBot puts the person into exactly those linked groups that the ID token names. A name starting with `/` is a path, as Keycloak sends them, and includes the groups below it. Linking removes members added by hand, and while a group is linked nobody can be added or removed by hand (`409`). `null` unlinks it and keeps the members it has. WoTBot ignores the provider's groups that no group is linked to and creates none by itself.
+
+### Group admins
+
+A group's admins manage the Things that belong to it, besides the tenant's admins: they add, change, delete and share them and keep their credentials. Tenant settings, users, groups, sources and virtual Things stay with the tenant's admins. A tenant admin who also administers a group keeps all their rights.
+
+Admins are chosen among the group's members, in the group's dialog or with `PUT` and `DELETE /api/groups/{id}/admins/{user_id}` (`404` for someone who is not a member). A group linked to the sign-in provider can take its admins from the provider too: set `admin_login_group`, e.g. `{"admin_login_group": "/lakeside/admins"}`. Whoever is in that group becomes a member and an admin at each sign-in, even without being in `login_group`, and while it is set nobody is made admin by hand (`409`). Setting it resets the admins chosen by hand; `null` unlinks it and keeps them. It needs `login_group`, and unlinking `login_group` unlinks it as well.
+
+A Thing belongs to at most one group. A Thing a group admin adds belongs to their group and is shared with it to view. Someone who administers several groups names one with `?group_id=` on `POST /api/things` or `PUT /api/things/{id}`, and gets `422` with the choices otherwise. Tenant admins add Things to no group unless they name one. `group_id` in the body of `PUT /api/thing-shares/{id}` moves a Thing to another group, or to none with `null`; group admins move Things only among their own groups. Virtual Things belong to no group (`409`). Deleting a group leaves its Things with the tenant's admins.
+
+Group admins share their groups' Things with those groups and the people in them, and with nobody else (`403`). They see the Things' other shares, without the names of groups and people outside their own, and may stop them but not change them. `GET /api/thing-shares/{id}` names the Thing's `group` and offers them, in `may_share_with`, their groups and those groups' members; they cannot list the tenant's users or groups.
+
+Being a group admin gives a member's session `group-things:manage`; whoever stops being one loses it with their next request, and so do their running jobs and code. API keys never get it, whoever owns them. In Postgres the policies on Things, shares, credentials and groups admit an admin of the Thing's group; two functions, `wotbot_administers_group` and `wotbot_administers_thing`, answer that for them, and only WoTBot's database role may call them. A missing or changed function stops WoTBot from starting, like a missing policy.
 
 ### Jobs belong to whoever creates them
 
@@ -488,16 +523,43 @@ Use [named providers or bundled Dex](../../deploy/dex/README.md). The API loads 
 
 1. `/login` asks for a tenant ID. `/t/{tenant_id}/login` and `/platform/login` start sign-in directly. The UI sends `POST /api/auth/login` with `{"context":"tenant","tenant_id":"acme","return_to":"/settings"}` or `{"context":"platform"}`. A one-use state, PKCE verifier, nonce, destination and provider version are bound for ten minutes. The browser holds a matching HttpOnly state cookie.
 2. The UI sends the code, state, provider ID and optional response issuer to `POST /api/auth/callback`. Both routes require the UI server credential. The backend checks the intended provider before redeeming the code and validates the signed token, exact issuer, audience, expiry and nonce.
-3. Identity matching is scoped to the destination. A verified email can bind an invitation on first login. Subsequent logins require the bound issuer and subject. Only the platform login can provision an allowlisted platform account. Removing that address from the list disables platform access after restart. Each tenant has independent invitations, roles and ownership even if the same person uses one provider across several tenants.
+3. Identity matching is scoped to the destination. A verified email can bind an invitation on first login. Subsequent logins require the bound issuer and subject. If the tenant has a rule for joining, someone who meets it gets a new member account instead of being refused. Only the platform login can provision an allowlisted platform account. Removing that address from the list disables platform access after restart. Each tenant has independent invitations, roles and ownership even if the same person uses one provider across several tenants.
 4. A WoTBot session lasts up to `SESSION_TTL_HOURS`. Logout revokes it and uses the original provider’s logout endpoint if available. A provider assignment change ends tenant sessions and invalidates outstanding logins. Changing a provider’s credentials or settings invalidates existing sessions through its configuration version.
 
 #### Managing authentication
 
-Platform administrators list providers and assignments at `GET /api/platform/auth-providers` and test discovery and signing keys at `POST /api/platform/auth-providers/{id}/test`. The interactive test uses `?interactive=true` and a separate browser tab. It verifies an actual sign-in without issuing a session or binding an account. Test using an authorized account for that provider.
+Platform administrators list providers and assignments at `GET /api/platform/auth-providers` and test discovery and signing keys at `POST /api/platform/auth-providers/{id}/test`. The answer names configured scopes that the provider does not offer (`missing_scopes`); many providers then refuse every sign-in, so leave those out of `scopes`. The interactive test uses `?interactive=true` and a separate browser tab. It verifies an actual sign-in without issuing a session or binding an account, and shows the email address, groups and other claims that arrived. Test using an authorized account for that provider.
 
 Provide `oidc_provider` on `POST /api/tenants` in OIDC mode. To change it, send `PATCH /api/tenants/{id}` with e.g. `{"oidc_provider":"customer"}` or use **Tenants → Manage → Authentication**. The pre-created default tenant and development tenants without a provider remain inaccessible until assigned. No fallback provider is selected.
 
 After switching providers, verify each identity independently. Platform administrators use **Administrators → Reset identity** for tenant admins (`POST /api/tenants/{id}/admins/{user_id}/reset-identity`). Tenant admins do the same for members in **Settings → Users** (`POST /api/users/{user_id}/reset-identity`). This ends the account’s sessions and lets the next verified sign-in for that address bind the new identity. Review the audit log for assignment and reset events. Account IDs, job ownership and API keys remain unchanged. Revoke integration keys separately if ownership is changing.
+
+#### Who can join
+
+By default only people an administrator invited can sign in. With a rule for joining, others get an account at their first sign-in. Platform administrators set it under **Tenants → Manage → Authentication** or with `join_rule` on `POST /api/tenants` and `PATCH /api/tenants/{id}`:
+
+- `{"group": "/region"}` admits everyone in this group of the provider. Its claim is `groups_claim` of the provider (`OIDC_GROUPS_CLAIM` for `legacy`), `groups` by default.
+- `{"claim": "tenant_id", "value": "valley"}` admits everyone with this value in a claim of the ID token. Claims that people can often edit themselves, such as `name`, are refused.
+- `null` admits only invited people.
+
+New accounts are members and need a verified email address that no other account of the tenant has. The rule is checked again at every sign-in: whoever no longer meets it is refused, and their sessions and memberships from the login end. Invited people do not have to meet it. Removing the rule keeps the accounts that exist. Someone who was removed but still meets the rule gets a new account, so deactivate them instead. Their API keys and jobs depend on [signing in now and then](#when-people-leave). Nobody becomes an administrator this way, and WoTBot creates no tenants from a login.
+
+Only the ID token counts. A provider that leaves out the groups claim, also because there are too many groups, grants no groups.
+
+#### When people leave
+
+While someone works, WoTBot asks the sign-in provider every 10 minutes whether they still may. It redeems the refresh token that came with the sign-in:
+
+- **Accepted:** the session goes on, and groups and the rule for joining are applied as at a sign-in. A provider that sends no ID token with the answer only confirms the session.
+- **Refused:** the session ends. This also happens if the person was idle for longer than the provider allows, so it has no effect on their API keys and jobs.
+- **Rule for joining no longer met:** all sessions of that person end, and their API keys and jobs pause at once.
+- **No answer:** people can keep working for an hour after the last one. After that, requests are refused until the provider answers again.
+
+An open browser tab counts as work while it is visible. Streams of job events and device values end at most a minute after the session, with the next event.
+
+This needs a refresh token. Keycloak sends one by default. Dex and Microsoft Entra ID need `offline_access` in `scopes`. Do not add it for Keycloak: its offline tokens outlive a logout. The test sign-in shows whether a token arrives. Without one, sessions are not checked and last up to `SESSION_TTL_HOURS`. WoTBot stores the token encrypted with a key derived from the session token, which only the browser's cookie holds, so a copy of the database does not reveal it.
+
+Nobody can ask the provider about a person who is not signed in. API keys and jobs of people who joined by the rule therefore pause 30 days after the provider last confirmed them, and go on at their next sign-in. Runs that were due in between are not made up for. A paused key gets `403` with an explanation (`401` over MCP). **Settings → Users** and **API keys** warn a week before. Keys and jobs of invited people never pause; deactivate or remove these accounts when someone leaves.
 
 #### Customer domains
 

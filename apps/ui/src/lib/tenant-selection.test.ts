@@ -41,6 +41,14 @@ test('expired sessions retain deep links and select the correct sign-in page', (
     assert.equal(next.pathname, login);
     assert.equal(next.searchParams.get('returnTo'), path);
   }
+  assert.equal(
+    signInHref('/jobs?tab=all', 'alpha'),
+    '/t/alpha/login?returnTo=%2Fjobs%3Ftab%3Dall',
+  );
+  assert.equal(
+    signInHref('/platform', 'alpha'),
+    '/platform/login?returnTo=%2Fplatform',
+  );
 });
 
 test('tenant routing restricts headers to configured hosts', () => {

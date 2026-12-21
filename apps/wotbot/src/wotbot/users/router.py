@@ -1,7 +1,7 @@
 """User management for tenant admins (``users:manage``), in the active tenant.
 
 Admins add people by email; their first login with a verified matching email
-binds the account. Platform admins are not managed here: they are the
+binds the account. A join rule set by the platform can add people as well. Platform admins are not managed here: they are the
 addresses in ``PLATFORM_ADMIN_EMAILS``.
 """
 
@@ -56,9 +56,13 @@ def _serialize(record: UserRecord) -> dict[str, Any]:
         "role": record.role,
         "is_active": record.is_active,
         "signed_in": record.signed_in,
+        "joined_automatically": record.joined_automatically,
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
         "last_login_at": record.last_login_at.isoformat() if record.last_login_at else None,
+        # Their API keys and jobs: paused now, or from when on without a sign-in.
+        "is_paused": record.is_paused,
+        "pauses_at": record.pauses_at.isoformat() if record.pauses_at else None,
     }
 
 

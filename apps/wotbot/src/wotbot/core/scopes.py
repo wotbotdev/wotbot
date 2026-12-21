@@ -44,6 +44,12 @@ ROLE_SCOPES: dict[str, tuple[str, ...]] = {
 }
 ASSIGNABLE_ROLES: tuple[str, ...] = ("member", "admin")
 
+# Add, change, delete and share the Things that belong to a group one is an admin
+# of, and manage their credentials. People have it while they administer a group
+# and pass it on to what acts for them (the agent, jobs, code). API keys never do.
+# Which Things it covers is checked for each of them (wotbot.catalog.sharing).
+GROUP_ADMIN_SCOPE = "group-things:manage"
+
 SERVICE_SCOPES: dict[str, tuple[str, ...]] = {
     "wot_runtime": ("things:read",),
     "virtual_servient": ("things:read", "things:write", "things:delete"),

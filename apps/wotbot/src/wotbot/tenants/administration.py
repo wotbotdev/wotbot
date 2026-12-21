@@ -286,8 +286,8 @@ def test_provider(
         if interactive:
             url, state = start_login(session, client, tenant_id=None, probe=True)
             return {"authorization_url": url, "state": state}
-        client.test_connection()
-        return {"ok": True}
+        # Many providers refuse a sign-in that asks for a scope they lack.
+        return {"ok": True, "missing_scopes": client.test_connection()}
     except OidcError as exc:
         raise HTTPException(502, "Could not verify provider metadata or signing keys") from exc
 

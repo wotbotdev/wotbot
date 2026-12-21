@@ -49,15 +49,19 @@ const PER_PAGE = 12;
 /** Who may see a Thing (for its managers), or what the user may do with it. */
 function accessLabel(record: ThingRecord): string {
   if (managesThing(record)) {
-    return record.sharing ? describeSharing(record.sharing) : '';
+    const sharing = record.sharing ? describeSharing(record.sharing) : '';
+    return record.group
+      ? [record.group.name, sharing].filter(Boolean).join(' · ')
+      : sharing;
   }
   return record.access === 'use' ? 'Can use' : 'Can view';
 }
 
 export function ThingsList() {
   const { can } = useSession();
-  // Adding Things is for admins; members see what is shared with them.
-  const addsThings = can('things:write');
+  // Adding Things is for admins and group admins; members see what is shared
+  // with them.
+  const addsThings = can('things:write') || can('group-things:manage');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [originFilter, setOriginFilter] = useState<string>('');
@@ -177,9 +181,11 @@ export function ThingsList() {
         <div className="space-y-1">
           <h1 className="text-3xl font-semibold tracking-tight">Things</h1>
           <p className="max-w-3xl text-sm text-muted-foreground">
-            {addsThings
+            {can('things:write')
               ? 'Browse and manage Thing Descriptions. View any thing to inspect or edit the full document, or to share it.'
-              : 'The Things shared with you. View any thing to inspect it.'}
+              : addsThings
+                ? 'The Things of your groups, and those shared with you. You add, change and share those of your groups.'
+                : 'The Things shared with you. View any thing to inspect it.'}
           </p>
         </div>
         <div className="flex items-center gap-2">

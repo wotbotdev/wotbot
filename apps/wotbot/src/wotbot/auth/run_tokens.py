@@ -26,11 +26,13 @@ from wotbot.auth.actor import Actor
 from wotbot.auth.models import User
 from wotbot.catalog.sharing import manages_things
 from wotbot.core.orm import Base
+from wotbot.core.scopes import GROUP_ADMIN_SCOPE
 from wotbot.core.time import utc_now
 
 RUN_TOKEN_PREFIX = "wbr_"
-# What code may do with a token, at most: read and operate Things.
-RUN_TOKEN_SCOPES = frozenset({"things:read", "things:operate", "things:write"})
+# What code may do with a token, at most: read and operate Things. The last two are
+# what shows it every Thing of the tenant, or of a group, to those who manage them.
+RUN_TOKEN_SCOPES = frozenset({"things:read", "things:operate", "things:write", GROUP_ADMIN_SCOPE})
 # Run tokens let executed code call devices and nothing else: they are refused
 # everywhere but on these routes, whatever their scopes would allow there.
 RUN_TOKEN_ROUTES = "/api/wot/runtime/"

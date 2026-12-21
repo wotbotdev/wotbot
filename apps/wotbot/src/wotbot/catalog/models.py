@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     PrimaryKeyConstraint,
     Text,
@@ -45,6 +46,14 @@ class Thing(TenantScoped, Base):
             unique=True,
             postgresql_where=text("origin_kind = 'discovery'"),
         ),
+        # Things outlive their group. They are then the tenant's admins' alone.
+        ForeignKeyConstraint(
+            ["tenant_id", "group_id"],
+            ["user_groups.tenant_id", "user_groups.id"],
+            ondelete="SET NULL (group_id)",
+            name="fk_things_group",
+        ),
+        Index("ix_things_group_id", "tenant_id", "group_id"),
     )
 
     id: Mapped[str] = mapped_column(Text, nullable=False)
@@ -59,6 +68,9 @@ class Thing(TenantScoped, Base):
         ForeignKey("discovery_sources.id", ondelete="RESTRICT"),
         nullable=True,
     )
+    # The group whose admins manage the Thing besides those of the tenant. Not who
+    # sees it: that takes a share (``catalog.sharing``).
+    group_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     document: Mapped[ThingDocument] = mapped_column(JSONB, nullable=False)
     document_hash: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -86,3 +98,4 @@ class ThingRecord:
     document: ThingDocument
     document_hash: str
     tenant_id: str = DEFAULT_TENANT_ID
+    group_id: str | None = None

@@ -5,9 +5,14 @@ import { jobRunnerFetch } from '@/lib/job-runner-api';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
+  // Sent by the browser when it reconnects: go on after what it has seen.
+  const lastEventId = request.headers.get('last-event-id');
   const res = await jobRunnerFetch('/jobs/events', {
-    headers: { Accept: 'text/event-stream' },
+    headers: {
+      Accept: 'text/event-stream',
+      ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
+    },
     cache: 'no-store',
   });
 

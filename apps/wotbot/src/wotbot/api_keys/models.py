@@ -83,6 +83,9 @@ class ApiKeyRecord:
     tenant_id: str | None = DEFAULT_TENANT_ID
     # The account the key belongs to, where a listing shows it.
     owner_email: str | None = None
+    # Whether the key waits for its owner to sign in, and when it would.
+    is_paused: bool = False
+    pauses_at: datetime | None = None
 
 
 @dataclass(frozen=True)

@@ -6,8 +6,10 @@ with ``jobs:manage`` (tenant admins) see and manage every job of the tenant.
 
 A run acts for the job's owner with their current rights, so a job can never
 do more than its owner may do now. If the owner was deactivated or deleted, or
-the key revoked, the job no longer runs. Jobs without an owner were created by
-the operator (no sign-in, or before jobs had owners) and run as the operator.
+the key revoked, the job no longer runs. While the owner is paused (see
+``users.models.PAUSE_AFTER``), it waits for their next sign-in. Jobs without an
+owner were created by the operator (no sign-in, or before jobs had owners) and
+run as the operator.
 """
 
 from __future__ import annotations
@@ -17,6 +19,13 @@ from typing import Any
 
 from wotbot.auth.actor import OPERATOR, Actor, actor_for
 from wotbot.auth.providers import get_account_principal, get_agent_principal
+from wotbot.users.models import PAUSE_AFTER
+
+OWNER_GONE = "its owner was deactivated or deleted, or its API key was revoked."
+OWNER_PAUSED = (
+    f"its owner has not signed in for {PAUSE_AFTER.days} days, or the sign-in provider no "
+    "longer lets them in. It goes on after their next sign-in."
+)
 
 
 def _owner(job: Any) -> tuple[str | None, str | None]:
@@ -55,3 +64,20 @@ def job_actor(job: Any, *, session_factory=None) -> Actor | None:
         if principal is not None and principal.tenant_id == current_tenant_id()
         else None
     )
+
+
+def why_nobody(job: Any, *, session_factory=None) -> str:
+    """Why ``job_actor`` found nobody whom the job may act for."""
+    from wotbot.api_keys.models import ApiKey
+    from wotbot.core.database import get_session_factory
+    from wotbot.users.store import get_account
+
+    owner_user_id, owner_api_key_id = _owner(job)
+    with (session_factory or get_session_factory())() as session:
+        if owner_api_key_id is not None:
+            key = session.get(ApiKey, owner_api_key_id)
+            owner_user_id = key.owner_user_id if key is not None and key.is_active else None
+        account = get_account(session, owner_user_id) if owner_user_id else None
+        if account is not None and account.is_active and account.is_paused:
+            return OWNER_PAUSED
+    return OWNER_GONE

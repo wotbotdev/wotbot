@@ -26,7 +26,7 @@ from wotbot.core.config import get_settings as get_registry_settings
 from wotbot.core.database import init_db, psycopg_conninfo
 from wotbot.core.llm import make_llm
 from wotbot.core.settings import Settings
-from wotbot.jobs.access import job_actor
+from wotbot.jobs.access import job_actor, why_nobody
 from wotbot.jobs.enums import JobRunSource, JobRunStatus
 from wotbot.jobs.graph_results import (
     graph_config_for_run,
@@ -51,10 +51,6 @@ from wotbot.tenants.context import tenant_scope
 from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 
 logger = logging.getLogger(__name__)
-
-_OWNER_GONE = (
-    "The job did not run: its owner was deactivated or deleted, or its API key was revoked."
-)
 
 
 def _trigger_hidden(thing_id: str) -> str:
@@ -216,7 +212,9 @@ class JobExecutor:
         # Both started and skipped runs persist their input immediately. Decide
         # what may enter history before handing the trigger to either path.
         actor = await asyncio.to_thread(job_actor, job)
-        denial = _OWNER_GONE if actor is None else None
+        denial = None
+        if actor is None:
+            denial = f"The job did not run: {await asyncio.to_thread(why_nobody, job)}"
         if _run_source_from_trigger(trigger) == JobRunSource.EVENT and (
             not isinstance(job.trigger, EventTrigger)
             or trigger.get("thing_id", job.trigger.thing_id) != job.trigger.thing_id

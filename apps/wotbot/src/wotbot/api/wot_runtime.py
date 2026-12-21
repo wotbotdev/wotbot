@@ -29,7 +29,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from wotbot.auth import User, require_scopes
-from wotbot.auth.dependencies import require_identity
+from wotbot.auth.dependencies import require_identity, stream_guard
 from wotbot.auth.providers import get_current_user
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.tenants.context import current_tenant_id
@@ -310,6 +310,7 @@ async def _event_stream(
     subscription_ids: dict[str, str],
 ):
     client = redis.from_url(redis_url, decode_responses=True)
+    allowed = stream_guard(request)
     last_id = "$"
     try:
         # Prime the SSE so the browser's EventSource opens promptly.
@@ -317,6 +318,8 @@ async def _event_stream(
         tenant = current_tenant_id()
         while subscription_ids and not await request.is_disconnected():
             records = await client.xread({stream: last_id}, block=_SSE_BLOCK_MS, count=20)
+            if not await allowed():
+                break
             if not records:
                 continue
             for _stream_name, entries in records:

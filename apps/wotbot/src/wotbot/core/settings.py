@@ -267,6 +267,9 @@ class Settings(BaseSettings):
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
     oidc_scopes: str = "openid email profile"
+    # The ID token claim that lists a person's groups, for groups linked to the
+    # login and for join rules. Nested claims are written as a.b.
+    oidc_groups_claim: str = "groups"
     # Where wotbot reaches the provider when the public issuer URL does not
     # resolve inside the deployment (for example in Docker). Back-channel
     # requests to URLs under OIDC_ISSUER go here instead; tokens must still

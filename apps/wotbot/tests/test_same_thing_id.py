@@ -174,8 +174,8 @@ class SameThingIdTestCase(unittest.TestCase):
         self._call("PUT", f"/api/thing-shares/{LAMP}", self.alpha, everyone)
 
         self.assertEqual(
-            self._call("GET", f"/api/thing-shares/{LAMP}", self.beta),
-            {"thing_id": LAMP, "shares": []},
+            self._call("GET", f"/api/thing-shares/{LAMP}", self.beta)["shares"],
+            [],
         )
         self.assertEqual(self._title(self._key("alpha", ["things:read"])), "Alpha's lamp")
         self._call("GET", f"/api/things/{LAMP}", self._key("beta", ["things:read"]), status=404)

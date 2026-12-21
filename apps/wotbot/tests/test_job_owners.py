@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from datetime import timedelta
@@ -28,7 +29,9 @@ from wotbot.core.database import (
 from wotbot.core.scopes import ROLE_SCOPES
 from wotbot.core.settings import Settings
 from wotbot.clients.wot_runtime import WotRuntimeClient
-from wotbot.jobs.executor import _OWNER_GONE, JobExecutor
+from wotbot.core.time import utc_now
+from wotbot.jobs.access import OWNER_GONE, OWNER_PAUSED
+from wotbot.jobs.executor import JobExecutor
 from wotbot.jobs.resources.event_subscriptions import EventSubscriptionReconciler
 from wotbot.jobs.routes import router as jobs_router
 from wotbot.jobs.schemas import CreateJobRequest, EventTrigger
@@ -268,11 +271,13 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
             get_account(session, mia.user_id).is_active = False
             session.commit()
         result = await executor.run_job(job.id, {"source": "manual"})
-        self.assertEqual(result["error"], _OWNER_GONE)
+        self.assertEqual(result["error"], "The job did not run: " + OWNER_GONE)
         self.assertEqual(len(seen), 1)
         with tenant_scope("alpha"):
             runs = await self.store.list_job_runs(job.id)
-        self.assertEqual([run.error for run in runs if run.error], [_OWNER_GONE])
+        self.assertEqual(
+            [run.error for run in runs if run.error], ["The job did not run: " + OWNER_GONE]
+        )
 
     async def test_event_jobs_stop_when_their_owner_loses_sight_of_the_thing(self) -> None:
         mia, _ = self._user("mia@example.org")
@@ -432,6 +437,35 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
     def _watch(self, headers, thing: str = "door") -> dict:
         return self._request("POST", "/jobs", headers, _watching(thing) | {"name": "Watch"})
 
+    async def test_an_event_job_waits_while_its_owner_is_paused(self) -> None:
+        runtime = self._event_jobs()
+        mia, headers = self._user("mia@example.org")
+        self._share("urn:alpha:door", mia)
+        job = self._watch(headers)
+        self.assertEqual(len(runtime.active), 1)
+
+        def confirmed(days_ago: int) -> None:
+            with tenant_scope("alpha"), self.sessions() as session:
+                account = get_account(session, mia.user_id)
+                account.joined_automatically = True
+                account.login_confirmed_at = utc_now() - timedelta(days=days_ago)
+                session.commit()
+
+        confirmed(31)
+        # WoTBot restarts meanwhile: the job is kept, but listens to nothing.
+        service = self.client.app.state.service
+        await service.reconcile_tenant("alpha")
+        self.assertEqual(runtime.active, {})
+        waiting = self._request("GET", f"/jobs/{job['id']}", headers)
+        self.assertTrue(waiting["enabled"])
+        self.assertIn(OWNER_PAUSED, json.dumps(waiting["resource_health"]))
+
+        confirmed(0)
+        await service.reconcile_tenant("alpha")
+        self.assertEqual(len(runtime.active), 1)
+        running = self._request("GET", f"/jobs/{job['id']}", headers)
+        self.assertNotIn(OWNER_PAUSED, json.dumps(running["resource_health"]))
+
     async def test_admins_stop_and_restart_the_subscription_of_a_members_job(self) -> None:
         runtime = self._event_jobs()
         mia, mia_headers = self._user("mia@example.org")
@@ -488,7 +522,7 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
             get_account(session, mia.user_id).is_active = False
             session.commit()
         answer = self._request("PATCH", path, ada_headers, {"enabled": True}, status=400)
-        self.assertIn("owner has been deactivated", answer["detail"])
+        self.assertIn("owner was deactivated", answer["detail"])
         self.assertEqual(runtime.active, {})
         self.assertFalse(self._request("GET", path, ada_headers)["enabled"])
 
@@ -547,7 +581,7 @@ class JobOwnersTestCase(unittest.IsolatedAsyncioTestCase):
             session.get(ApiKey, key.id).is_active = False
             session.commit()
         result = await executor.run_job(job.id, {"source": "manual"})
-        self.assertEqual(result["error"], _OWNER_GONE)
+        self.assertEqual(result["error"], "The job did not run: " + OWNER_GONE)
 
     async def test_admins_take_over_a_paused_job_of_a_key(self) -> None:
         runtime = self._event_jobs()

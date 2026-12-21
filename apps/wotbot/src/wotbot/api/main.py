@@ -37,6 +37,7 @@ from wotbot.search.router import router as search_router
 from wotbot.tenants.router import router as tenants_router
 from wotbot.tenants.reconciliation import reconciliation_worker
 from wotbot.users.auth_router import router as auth_router
+from wotbot.users.group_router import router as groups_router
 from wotbot.users.router import router as users_router
 from wotbot.threads.routes import create_threads_router
 from wotbot.threads.runs import RunRegistry
@@ -227,6 +228,7 @@ app.include_router(panels_router)
 app.include_router(virtual_things_router)
 app.include_router(tenants_router)
 app.include_router(users_router)
+app.include_router(groups_router)
 app.include_router(artifacts_router)
 app.include_router(auth_router)
 
