@@ -32,10 +32,6 @@ dependencies = [
     "psycopg[binary,pool]>=3.2,<4",
     "sqlalchemy>=2,<3",
     "alembic>=1.18,<2",
-    # taskiq-redis 1.2 imports compatibility helpers removed in taskiq 0.13.
-    "taskiq>=0.12.6,<0.13",
-    "taskiq-redis>=1.2,<2",
-    "pycron>=3.2,<4",
     "python-dotenv>=1.0",
     "pyshacl>=0.31,<1",
     "pyyaml>=6,<7",
@@ -108,7 +104,6 @@ ignore = ["TRY004"]
 "src/wotbot/agent/tools/*.py" = ["BLE001"]
 "src/wotbot/agent_api/*.py" = ["BLE001", "S112"]
 "src/wotbot/core/sse.py" = ["BLE001", "S110"]
-"src/wotbot/jobs/**/*.py" = ["BLE001"]
 "src/wotbot/mcp/server.py" = ["BLE001"]
 "src/wotbot/media/*.py" = ["BLE001"]
 "src/wotbot/rdf/*.py" = ["BLE001"]
@@ -117,7 +112,6 @@ ignore = ["TRY004"]
 "src/wotbot/virtual_things/validator.py" = ["BLE001"]
 "src/wotbot/workers/thing_indexer.py" = ["BLE001"]
 # These tests intentionally execute generated sandbox/handler code.
-"tests/test_jobs_taskiq.py" = ["S102"]
 "tests/test_virtual_thing_handler.py" = ["S102"]
 "tests/test_virtual_things.py" = ["S102"]
 

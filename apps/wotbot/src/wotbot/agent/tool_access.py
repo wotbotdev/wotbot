@@ -27,15 +27,6 @@ TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     # Code runs in a sandbox; the device calls it makes are checked one by one.
     "run_code": (),
     "create_web_interface": (),
-    # Jobs belong to whoever creates them and run with that person's rights.
-    "create_prompt_job": (),
-    "create_analysis_job": (),
-    "create_record_prompt_job": (),
-    "list_jobs": (),
-    "run_job_now": (),
-    "delete_job": (),
-    "ask_job_user": (),
-    "submit_job_record": (),
     # Reading the catalog and live data.
     "things_list": ("things:read",),
     "things_get": ("things:read",),

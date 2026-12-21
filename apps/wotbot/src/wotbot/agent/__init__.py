@@ -1,22 +1,15 @@
 """WoTBot agent domain.
 
-The agent package hosts the LangGraph orchestration layer that powers conversational
-interactions and background execution. Incoming messages are routed into one of
-chat, control, analysis, jobs, or virtual Thing authoring flows, then passed
-through stateful LLM + tool loops with checkpoint-backed persistence.
+The agent package hosts the LangGraph orchestration layer behind the chat UI,
+A2A and MCP. Incoming messages are routed into one of the chat, control,
+analysis, discovery or virtual Thing authoring flows, then passed through
+stateful LLM + tool loops with checkpoint-backed persistence.
 
-The module-level API in this package exposes:
-
-* ``build_graph`` for foreground interactions (chat UI and API call paths).
-* ``build_background_job_graph`` for worker-driven prompt jobs that may
-  perform tool calls, wait for ``ask_job_user``, and then resume from checkpointed
-  threads.
-
-Graph construction is implemented in :mod:`wotbot.agent.builder`; nodes and
-prompts live in :mod:`wotbot.agent.nodes` and :mod:`wotbot.agent.prompts` and
-are composed here into the exported entrypoints.
+``build_graph`` builds that graph. It is implemented in
+:mod:`wotbot.agent.builder`; nodes and prompts live in :mod:`wotbot.agent.nodes`
+and :mod:`wotbot.agent.prompts`.
 """
 
-from wotbot.agent.builder import build_background_job_graph, build_graph
+from wotbot.agent.builder import build_graph
 
-__all__ = ["build_background_job_graph", "build_graph"]
+__all__ = ["build_graph"]

@@ -8,7 +8,6 @@ services:
     environment:
       CODE_EXECUTOR_URL: "http://code-executor:8888"
       PANEL_VALIDATOR_URL: "http://panel-validator:8919"
-      JOB_RUNNER_URL: "http://wotbot:8123"
       REDIS_URL: "redis://valkey:6379"
       WOT_RUNTIME_URL: "http://wot-runtime:3003"
       REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://wotbot:8123}"
@@ -30,50 +29,6 @@ services:
       - backend-isolated
       - egress-api
       - sandbox
-    restart: unless-stopped
-
-  job-worker:
-    image: *wotbot-image
-    env_file: ../.env
-    # The worker also hosts the WoT event consumer (formerly the standalone
-    # job-events service), so it needs the WoT stream + consumer-group settings.
-    command: ["wotbot", "job-worker"]
-    environment:
-      CODE_EXECUTOR_URL: "http://code-executor:8888"
-      PANEL_VALIDATOR_URL: "http://panel-validator:8919"
-      REDIS_URL: "redis://valkey:6379"
-      WOT_RUNTIME_URL: "http://wot-runtime:3003"
-      REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://wotbot:8123}"
-    depends_on:
-      panel-validator:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-      code-executor:
-        condition: service_started
-      wot-runtime:
-        condition: service_healthy
-    networks:
-      - backend-isolated
-      - egress-api
-      - sandbox
-    restart: unless-stopped
-
-  job-scheduler:
-    image: *wotbot-image
-    env_file: ../.env
-    command: ["wotbot", "job-scheduler"]
-    # The scheduler reads schedules from Redis only; the API process keeps Redis in
-    # sync with the jobs database, so this container does not need Postgres.
-    environment:
-      REDIS_URL: "redis://valkey:6379"
-    depends_on:
-      valkey:
-        condition: service_healthy
-    networks:
-      - backend-isolated
     restart: unless-stopped
 
   thing-indexer:
@@ -125,7 +80,6 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: "http://localhost:8123"
       WOTBOT_URL: "http://wotbot:8123"
-      JOB_RUNNER_URL: "http://wotbot:8123"
       WOT_API_URL: "http://wotbot:8123/api"
       HOSTNAME: "0.0.0.0"
     depends_on:

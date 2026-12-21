@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   Bot,
-  Clock3,
   DatabaseZap,
   LayoutDashboard,
   LayoutPanelTop,
@@ -365,20 +364,6 @@ function WorkspaceNavigation({
                 </Link>
               </SidebarMenuButton>
             </SidebarMenuItem>
-            {enabled('automation') && (
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  asChild
-                  isActive={pathname.startsWith('/jobs')}
-                  tooltip="Jobs"
-                >
-                  <Link href="/jobs">
-                    <Clock3 />
-                    <span>Jobs</span>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            )}
             {enabled('panels') && (
               <SidebarMenuItem>
                 <SidebarMenuButton

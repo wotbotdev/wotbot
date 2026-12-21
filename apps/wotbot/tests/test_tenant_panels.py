@@ -1,4 +1,4 @@
-"""Jobs, panels and virtual Things stay inside their tenant, on Postgres."""
+"""Panels and virtual Things stay inside their tenant, on Postgres."""
 
 from __future__ import annotations
 
@@ -23,11 +23,7 @@ from wotbot.core.database import (
     get_sqlalchemy_engine,
     init_db,
 )
-from wotbot.core.settings import Settings
 from wotbot.core.time import utc_now
-from wotbot.jobs.executor import JobExecutor
-from wotbot.jobs.schemas import CreateJobRequest
-from wotbot.jobs.stores import JobStore
 from wotbot.panels.data import resolve_data
 from wotbot.panels.reports import save_report
 from wotbot.panels.router import router as panels_router
@@ -55,15 +51,7 @@ def _close_cached_handles() -> None:
     get_sqlalchemy_engine.cache_clear()
 
 
-class _Publisher:
-    def __init__(self) -> None:
-        self.published: list[str] = []
-
-    async def publish_job_run(self, job_id: str, *, run_id: str | None = None) -> None:
-        self.published.append(job_id)
-
-
-class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
+class TenantPanelsTestCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         names = ("REGISTRY_DATABASE_URL", "VIRTUAL_SERVIENT_REGISTRY_TOKEN")
         self._saved_env = {name: os.environ.get(name) for name in names}
@@ -89,8 +77,7 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
         # Leave no rows outside the default tenant: migration tests downgrade.
         with get_connection_pool().connection() as connection:
             connection.execute(
-                "TRUNCATE api_keys, users, threads, jobs, panels, panel_data, "
-                "virtual_things CASCADE"
+                "TRUNCATE api_keys, users, threads, panels, panel_data, virtual_things CASCADE"
             )
             connection.commit()
         _close_cached_handles()
@@ -111,41 +98,6 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
                 tenant_id=tenant_id,
             )
         return {"Authorization": f"Bearer {raw}"}
-
-    async def test_jobs_run_in_their_own_tenant(self) -> None:
-        store = JobStore()
-        request = CreateJobRequest(
-            name="Lamp report",
-            action={"kind": "prompt", "prompt": "Report on the lamp"},
-            trigger={"kind": "time", "schedule": {"kind": "interval", "interval_seconds": 60}},
-        )
-        with tenant_scope("alpha"):
-            job = await store.create_job(request, next_run_at=None, subscription_id=None)
-
-        with tenant_scope("beta"):
-            self.assertEqual(await store.list_jobs(None), [])
-            with self.assertRaises(KeyError):
-                await store.get_job(job.id)
-
-        # The worker starts without a tenant; the run happens in the job's.
-        agent_runner = AsyncMock()
-        agent_runner.run.return_value = {"ok": True, "assistant": "All lamps fine"}
-        publisher = _Publisher()
-        executor = JobExecutor(
-            Settings(), repo=store, agent_runner=agent_runner, event_publisher=publisher
-        )
-        result = await executor.run_job(job.id, {"source": "manual"})
-        self.assertEqual(result["assistant"], "All lamps fine")
-        self.assertEqual(publisher.published, [job.id])
-
-        with tenant_scope("alpha"):
-            runs = await store.list_job_runs(job.id)
-        self.assertEqual([run.response_text for run in runs], ["All lamps fine"])
-        with tenant_scope("beta"):
-            self.assertEqual(await store.list_job_runs(job.id), [])
-
-        # The scheduler sees the jobs of every tenant.
-        self.assertEqual([found.id for found in await store.list_enabled_time_jobs()], [job.id])
 
     async def test_feature_restrictions_apply_to_direct_routes(self):
         from wotbot.tenants.store import update_tenant
@@ -216,10 +168,10 @@ class TenantJobsPanelsTestCase(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_panels_are_private_to_whoever_made_them_and_admins(self) -> None:
-        from wotbot.auth.actor import Actor, actor_scope
-        from wotbot.panels.service import PanelService
         from datetime import timedelta
 
+        from wotbot.auth.actor import Actor, actor_scope
+        from wotbot.panels.service import PanelService
         from wotbot.users.store import create_session, create_user
 
         def signed_in(email: str, role: str) -> tuple[str, dict[str, str]]:

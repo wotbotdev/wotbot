@@ -4,13 +4,13 @@
 
 ## What This Service Owns
 
-- Producing standalone and record-backed virtual Things through node-wot.
+- Producing virtual Things through node-wot.
 - Concrete HTTP forms for virtual properties, actions, and events.
 - Event trigger loops for interval and source-event emitted bindings.
 - Explicit virtual event emission from wotbot's Thing event stream.
 - Catalog registration and cleanup for produced virtual Thing TDs.
 
-It does not own virtual Thing definitions, handler code, or record persistence. `wotbot` remains the source of truth for definitions, bindings, handler execution, job records, and catalog storage.
+It does not own virtual Thing definitions or handler code. `wotbot` remains the source of truth for definitions, bindings, handler execution, and catalog storage.
 
 ## Runtime Shape
 
@@ -97,5 +97,4 @@ Compose also sets `VIRTUAL_SERVIENT_REGISTRY_TOKEN` from the root environment. S
 ## Contributor Notes
 
 - Keep definition persistence and handler execution in `wotbot`; this service should stay focused on producing WoT Things.
-- Keep virtual record Things on the generic virtual Thing path, not a separate runtime shortcut.
 - Prefer adding event trigger behavior in `manager.ts` and reusing the existing `thing_events` stream for cross-process delivery.

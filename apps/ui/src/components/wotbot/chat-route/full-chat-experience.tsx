@@ -73,7 +73,7 @@ function ChatStream({
         placeholder={
           pendingSlot
             ? 'Answer the request above to continue...'
-            : 'Ask about your Things, data, or automations...'
+            : 'Ask about your Things or data...'
         }
         rerunConfirmation={rerunConfirmation}
       />

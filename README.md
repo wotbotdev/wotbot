@@ -1,6 +1,6 @@
 # WoTBot
 
-WoTBot is a multi-service Web of Things assistant stack. It combines a Next.js chat and operations UI, a Python LangGraph WoTBot service, a Python code execution service, a node-wot runtime for Web of Things device access, and a virtual Thing producer for computed and record-backed Things.
+WoTBot is a multi-service Web of Things assistant stack. It combines a Next.js chat and operations UI, a Python LangGraph WoTBot service, a Python code execution service, a node-wot runtime for Web of Things device access, and a virtual Thing producer for computed Things.
 
 ## Services
 
@@ -14,8 +14,8 @@ browser
      -> postgres / valkey
 ```
 
-- [`apps/ui`](./apps/ui/README.md): Next.js frontend for chat, Things, jobs, settings, and backend proxying.
-- [`apps/wotbot`](./apps/wotbot/README.md): FastAPI + LangGraph service for agent orchestration, Thing registry APIs, jobs, and persistence.
+- [`apps/ui`](./apps/ui/README.md): Next.js frontend for chat, Things, panels, settings, and backend proxying.
+- [`apps/wotbot`](./apps/wotbot/README.md): FastAPI + LangGraph service for agent orchestration, Thing registry APIs, and persistence.
 - [`apps/code-executor`](./apps/code-executor/README.md): internal Python worker service used by the agent's `run_code` tool.
 - [`apps/wot-runtime`](./apps/wot-runtime/README.md): internal node-wot runtime that reads, writes, invokes, and subscribes against Thing Descriptions.
 - [`apps/virtual-servient`](./apps/virtual-servient/README.md): internal node-wot producer that turns wotbot virtual Thing definitions into concrete catalog Thing Descriptions.
@@ -49,12 +49,10 @@ and its vocabulary is used throughout the code without further explanation.
 | --- | --- |
 | **Catalog** | The registry of every TD this deployment knows about, owned by `wotbot` and stored in Postgres. |
 | **Virtual Thing** | A Thing WoTBot defines itself rather than discovering — computed properties, custom actions, derived events. Defined in `wotbot`, produced as a real TD by `virtual-servient`, then consumed like any other Thing. |
-| **Record-backed Thing** | A virtual Thing whose properties come from rows a structured-record job has written. |
 | **Source** | An external catalog to search for new Things (a data portal, an MCP registry, a dataspace connector). Stored separately from the Thing catalog; a source is *not* a TD. |
 | **Onboarding** | Turning one search result from a source into a real Thing in the catalog. The search result is a temporary **candidate** until onboarded. |
 | **Panel** | A small web interface the agent generates, saved and served on its own isolated origin. |
-| **Job** | Automation that runs on a schedule or an event trigger, using the same agent graph as chat. |
-| **Intent** | Which branch of the agent graph handles a turn — `chat`, `control`, `analysis`, `jobs`, or `virtual_things`. A router picks one per turn. |
+| **Intent** | Which branch of the agent graph handles a turn — `chat`, `control`, `analysis`, `virtual_things`, or `discovery`. A router picks one per turn. |
 
 **External protocols referenced in the discovery code:** [A2A](https://a2a-protocol.org/)
 and [MCP](https://modelcontextprotocol.io/) are agent-to-agent and agent-to-tool
@@ -70,7 +68,7 @@ Connector, where access to a dataset is negotiated against an
 
 ## Getting Started
 
-If your stack includes LiveKit, follow the [LiveKit upgrade steps](#upgrading-from-a-stack-with-livekit) before starting Compose.
+If your stack includes LiveKit or jobs, follow the [LiveKit](#upgrading-from-a-stack-with-livekit) and [jobs](#upgrading-from-a-stack-with-jobs) upgrade steps before starting Compose.
 
 1. Copy [`.env.example`](./.env.example) to `.env`.
 2. Set the five values listed under [Required settings](#required-settings).
@@ -157,9 +155,44 @@ restarts, which the usual `up -d` after a rebuild does. Tasks created through th
 removed endpoints can no longer be retrieved and are deleted when task retention
 expires.
 
+### Upgrading from a stack with jobs
+
+WoTBot no longer schedules work, reacts to events by itself or stores structured
+records. A scheduler or workflow tool such as n8n does this instead, calling
+WoTBot over MCP or A2A, or the Thing API directly. A virtual Thing can compute a
+value on every read or emit an event when a condition is met.
+
+1. Back up the database. Migration `0020_remove_jobs` deletes all jobs, their
+   runs and events, their hidden threads, and the record Things of
+   structured-record jobs. Its downgrade restores only empty tables. To keep job
+   definitions as a reference, export them with `GET /api/jobs` on the old
+   version first.
+2. Remove `job-worker` and `job-scheduler` from local Compose overrides,
+   including their `*inference` lines in `deploy/compose.inference.yaml` if
+   present. On the first upgrade add `--remove-orphans` to your usual `up -d`
+   command, as for [LiveKit](#upgrading-from-a-stack-with-livekit), to remove
+   their containers.
+3. The migration also removes the `automation` tenant feature and the
+   `jobs:manage` key scope. Keys keep their other scopes. `JOB_*` and `JOBS_*`
+   settings in `.env` are ignored and can be deleted.
+4. Optionally clean up what the database cannot reach. In Valkey the jobs used
+   the streams `wotbot_jobs` and `jobs_run_events`, keys starting with
+   `wotbot_jobs_schedule` and the consumer group `job_runner` on
+   `wot_runtime_events`:
+
+   ```bash
+   docker compose exec valkey valkey-cli DEL wotbot_jobs jobs_run_events
+   docker compose exec valkey valkey-cli XGROUP DESTROY wot_runtime_events job_runner
+   docker compose exec valkey valkey-cli --scan --pattern 'wotbot_jobs_schedule*'
+   ```
+
+   Delete the keys the last command lists. LangGraph checkpoints of threads
+   whose ID starts with `job:` or `job-analysis:` stay in the database. WoTBot
+   no longer serves them.
+
 ### Deployment build
 
-If you previously ran LiveKit, apply the [LiveKit upgrade steps](#upgrading-from-a-stack-with-livekit) to the command below.
+If you previously ran LiveKit or jobs, apply the [LiveKit](#upgrading-from-a-stack-with-livekit) and [jobs](#upgrading-from-a-stack-with-jobs) upgrade steps to the command below.
 
 Check out the version you want to run and configure `.env` as above. On the
 Docker host, run the following from the repository root.
@@ -270,8 +303,8 @@ Thing for EDC, the unmodified published TD for a TDD entry, or a sensor Thing fo
 an STA Thing: one property per Datastream reads its latest Observation directly,
 one `<datastream>_history` action returns Observations for a `from`/`to`
 window, and, when the service advertises an MQTT broker on its own host, one
-`<datastream>_observation` event pushes each new Observation for event-triggered
-jobs. An OpenAPI source deterministically groups supported operations
+`<datastream>_observation` event pushes each new Observation to its
+subscribers. An OpenAPI source deterministically groups supported operations
 and compiles the selected group into ordinary HTTP-backed TD actions; the raw
 specification never enters model context. Generated OpenAPI Things can be
 regenerated explicitly from their detail page after reviewing a bounded diff.

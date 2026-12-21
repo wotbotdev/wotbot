@@ -6,8 +6,8 @@ The graph is handed two flat lists of LangChain tools (see ``agent.tools``):
   ``wot_runtime`` service (live device reads, writes, action invocations,
   subscriptions).
 * **local tools** are the agent's own first-party tools: ``get_current_time``
-  (in-process), ``run_code`` (code-executor), the worker-only ``ask_job_user``
-  and ``submit_job_record`` tools, and the job API tools.
+  (in-process), ``run_code`` (code-executor), ``create_web_interface``, the
+  external discovery tools and the virtual Thing authoring tools.
 
 Each graph node only gets a subset of these (e.g. the chat ``respond`` node has
 no device-write tools). This module is the single place that maps tool *names*
@@ -65,14 +65,10 @@ _DISCOVERY_AUTHORING_NAMES = {
     "things_get",
 }
 
-# Local tools that are referenced individually by the graph. Every other local
-# tool is treated as a job API tool for the dedicated jobs branch, so adding a
-# new job-management tool in ``agent.tools`` needs no change here.
+# Local tools that are referenced individually by the graph.
 _GET_CURRENT_TIME = "get_current_time"
 _RUN_CODE = "run_code"
 _CREATE_WEB_INTERFACE = "create_web_interface"
-_ASK_JOB_USER = "ask_job_user"
-_SUBMIT_JOB_RECORD = "submit_job_record"
 _EXTERNAL_DISCOVERY_NAMES = {
     "sources_search",
     "discover_external",
@@ -87,15 +83,6 @@ _VIRTUAL_THING_NAMES = {
     "activate_virtual_thing",
     "delete_virtual_thing",
     "emit_virtual_thing_event",
-}
-_NAMED_LOCAL_NAMES = {
-    _GET_CURRENT_TIME,
-    _RUN_CODE,
-    _CREATE_WEB_INTERFACE,
-    _ASK_JOB_USER,
-    _SUBMIT_JOB_RECORD,
-    *_EXTERNAL_DISCOVERY_NAMES,
-    *_VIRTUAL_THING_NAMES,
 }
 
 
@@ -118,11 +105,8 @@ class LocalToolGroups:
     get_current_time: Any
     run_code: Any
     create_web_interface: Any | None
-    ask_job_user: Any | None
-    submit_job_record: Any | None
     external_discovery_tools: list[Any]
     virtual_thing_tools: list[Any]
-    job_tools: list[Any]
 
 
 def partition_registry_tools(registry_tools: list[Any]) -> RegistryToolGroups:
@@ -178,11 +162,8 @@ def group_local_tools(local_tools: list[Any]) -> LocalToolGroups:
         get_current_time=tools_by_name[_GET_CURRENT_TIME],
         run_code=tools_by_name[_RUN_CODE],
         create_web_interface=tools_by_name.get(_CREATE_WEB_INTERFACE),
-        ask_job_user=tools_by_name.get(_ASK_JOB_USER),
-        submit_job_record=tools_by_name.get(_SUBMIT_JOB_RECORD),
         external_discovery_tools=[
             tool for tool in local_tools if tool.name in _EXTERNAL_DISCOVERY_NAMES
         ],
         virtual_thing_tools=[tool for tool in local_tools if tool.name in _VIRTUAL_THING_NAMES],
-        job_tools=[tool for tool in local_tools if tool.name not in _NAMED_LOCAL_NAMES],
     )

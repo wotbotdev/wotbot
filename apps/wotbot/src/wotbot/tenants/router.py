@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from sqlalchemy import select
 from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StrictBool, field_validator
@@ -278,9 +277,6 @@ def delete_tenant_record(
                 for thread_id in ids:
                     await registry.cancel_and_wait(thread_id)
             await close_code_sessions(getattr(state, "agent_settings", None) or get_settings(), ids)
-            runtime = getattr(state, "agent_runtime", None)
-            if runtime and runtime.subscriptions:
-                await runtime.subscriptions.sweep()
             saver = getattr(state, "checkpointer", None)
             if saver is not None:
                 for thread_id in ids:
@@ -332,62 +328,3 @@ def update_own_tenant(
     session.commit()
     invalidate_tenant_guidance(tenant_id)
     return _serialize(record, admin=False)
-
-
-class ReassignJob(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    administrator_email: str | None = Field(default=None, max_length=320)
-
-
-@router.post("/tenant/jobs/{job_id}/reassign")
-def reassign_job(
-    job_id: str,
-    body: ReassignJob,
-    request: Request,
-    session: SessionDep,
-    user: User = Depends(require_scopes(["jobs:manage"])),
-):
-    """Give an administrator a job without re-enabling or transferring its old threads.
-
-    For jobs the upgrade left without an owner, and for jobs of API keys: those
-    stop doing anything useful once their key is revoked or lacks a scope, and a
-    key's scopes cannot be changed.
-    """
-    from wotbot.core.time import utc_now
-    from wotbot.jobs.db import JobRecord
-    from wotbot.users.models import UserAccount
-
-    if user.role != "admin" or user.auth_type not in {"session", "development"}:
-        raise HTTPException(403, "A tenant administrator is required")
-    job = session.scalar(select(JobRecord).where(JobRecord.id == job_id).with_for_update())
-    if not job:
-        raise HTTPException(404, "Job not found")
-    if not job.requires_reassignment:
-        if job.owner_api_key_id is None:
-            raise HTTPException(409, "This job does not require reassignment")
-        # Pausing also ends its event subscription, which belongs to the key.
-        if job.enabled or job.active_run_id:
-            raise HTTPException(
-                409, "Pause this job, and let its current run finish or cancel it, first"
-            )
-    target = UserAccount.id == user.account_id
-    if user.auth_type == "development":
-        target = UserAccount.email == (body.administrator_email or "").strip().lower()
-    elif body.administrator_email:
-        raise HTTPException(422, "Signed-in administrators may only take ownership themselves")
-    admin = session.scalar(
-        select(UserAccount)
-        .where(target, UserAccount.is_active.is_(True), UserAccount.role == "admin")
-        .with_for_update()
-    )
-    if not admin:
-        raise HTTPException(404, "Active tenant administrator not found")
-    job.owner_user_id = admin.id
-    job.owner_api_key_id = None
-    job.requires_reassignment = False
-    job.last_error = None
-    job.queue_revision += 1
-    job.updated_at = utc_now()
-    audit(session, request, user, "job.reassign", job.tenant_id, job.id)
-    session.commit()
-    return {"id": job.id, "enabled": False, "owner_user_id": admin.id}

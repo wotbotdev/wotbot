@@ -60,7 +60,7 @@ def _serialize(record: UserRecord) -> dict[str, Any]:
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
         "last_login_at": record.last_login_at.isoformat() if record.last_login_at else None,
-        # Their API keys and jobs: paused now, or from when on without a sign-in.
+        # Their API keys: paused now, or from when on without a sign-in.
         "is_paused": record.is_paused,
         "pauses_at": record.pauses_at.isoformat() if record.pauses_at else None,
     }

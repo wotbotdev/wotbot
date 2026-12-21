@@ -4,7 +4,7 @@ Status: proposal from 2026-12-20. Nothing here is built or decided. The [README]
 
 ## Summary
 
-The executor keeps one Python process per chat, job and virtual Thing open until it has been idle for 30 minutes. They all share one container with 64 processes, 1 GB of memory and half a CPU. It is full after about 9 open sessions on a 6-core machine, even if none of them is running code.
+The executor keeps one Python process per chat and virtual Thing open until it has been idle for 30 minutes. They all share one container with 64 processes, 1 GB of memory and half a CPU. It is full after about 9 open sessions on a 6-core machine, even if none of them is running code.
 
 The proposal is to start a new process for every run and to give each chat a folder for the data it wants to keep. Then only running code needs capacity, saved data survives breaks and restarts, and any container can take any run.
 
@@ -19,13 +19,13 @@ A session ends when:
 | A run crashes or stops responding | closed |
 | The executor restarts, or the kernel kills the process | gone |
 | Code fails or reaches the 5-minute limit | stays, with its variables from before the run |
-| An answer or a job run is finished, or the browser is closed | stays until the idle timeout |
+| An answer is finished, or the browser is closed | stays until the idle timeout |
 
 When a session ends, its variables are lost. The conversation, the code in it and up to 2,000 characters of each run's output remain, and so do exported files and charts for 7 days. Code cannot read exported files back.
 
 Problems:
 
-1. **Open sessions use up the capacity, not running ones.** A job that runs more often than the idle timeout keeps its session forever, although job code has to be self-contained.
+1. **Open sessions use up the capacity, not running ones.** A virtual Thing that is read more often than the idle timeout keeps its session forever, although handler code has to be self-contained.
 2. **A session that does not fit fails.** It does not wait, and no idle session makes room. `MAX_SESSIONS=50` is never reached.
 3. **The error is misleading.** The executor answers with a 503, which WoTBot reports as an unknown outcome that may have changed devices, although the code never started.
 4. **Sessions can disturb each other.** One session can use all processes or all memory of the container, across tenants. When memory runs out, the kernel kills a session without anyone being told.
@@ -65,8 +65,8 @@ None of them keeps many live sessions in one small container. The first two appr
 
 ## Proposal
 
-1. **A new process for every run.** It ends with the run, so there is no idle timeout, no closing of old sessions and no special case for jobs. The fork that rolls back failed runs is no longer needed.
-2. **A folder per chat.** The agent saves data it needs again and loads it in a later run. Jobs get none, because their code is self-contained.
+1. **A new process for every run.** It ends with the run, so there is no idle timeout, no closing of old sessions and no special case for virtual Things. The fork that rolls back failed runs is no longer needed.
+2. **A folder per chat.** The agent saves data it needs again and loads it in a later run. Virtual Thing handlers get none, because their code is self-contained.
 3. **A limit on runs at once, with a short wait.** If nothing frees up, the answer says that the executor is busy and that nothing was run.
 4. **Limits per run** for processes, memory and maths threads. Memory, CPU and the number of runs become settings in Compose.
 5. **Preloaded libraries.** A separate process without secrets loads them once and forks for each run. Without it every run takes a second longer, which matters most for virtual Things that are read often.
@@ -101,7 +101,7 @@ Executed code shares the kernel with the container's host. LibreChat's code inte
 
 ## Alternatives considered
 
-- **Keep sessions and repair the limits:** close job sessions after each run, close the longest-idle session when full, shorten the timeout to 10 minutes, and tell the agent when variables are gone. Less change for the agent, but more rules to maintain, and it still does not scale to several containers.
+- **Keep sessions and repair the limits:** close virtual Thing sessions after each run, close the longest-idle session when full, shorten the timeout to 10 minutes, and tell the agent when variables are gone. Less change for the agent, but more rules to maintain, and it still does not scale to several containers.
 - **More containers with today's sessions:** WoTBot would have to send each session to the same container every time. Four containers with 1 GB hold about as many sessions as one with 4 GB.
 - **Running old code again to restore variables:** unsafe, because it would repeat device actions.
 

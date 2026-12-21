@@ -114,7 +114,7 @@ def clear_backend_state(monkeypatch):
         connection.execute(
             """
             TRUNCATE api_keys, things, discovery_sources, thing_credentials, thing_event_outbox,
-                search_index_chunks, threads, job_runs, jobs
+                search_index_chunks, threads
             RESTART IDENTITY CASCADE
             """
         )

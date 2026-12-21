@@ -1,8 +1,8 @@
 """Thread metadata and title management.
 
-The threads package owns persistent thread records for chat/job context and
-stores metadata used to surface readable thread lists and suggested titles in UI
-and job workflows.
+The threads package owns persistent thread records for chats and agent API
+conversations, and stores the metadata used to list them with readable,
+suggested titles.
 """
 
 from wotbot.threads.models import ThreadKind

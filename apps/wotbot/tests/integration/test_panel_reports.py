@@ -23,7 +23,7 @@ PNG = base64.b64decode(
 
 
 @pytest.fixture(autouse=True)
-def environment(jobs_integration_environment):
+def environment(integration_environment):
     with get_session_factory()() as session:
         session.execute(delete(PanelValidationReport))
         session.commit()

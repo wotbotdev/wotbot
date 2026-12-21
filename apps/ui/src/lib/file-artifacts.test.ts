@@ -5,7 +5,6 @@ import {
   normalizeRunCodeResult,
   formatArtifactSummary,
 } from '../components/wotbot/chat-tool-call-model';
-import { normalizeJobCodeResult } from './job-code-result';
 import { GET } from '../app/api/artifacts/[id]/route';
 
 const file = {
@@ -19,21 +18,12 @@ const file = {
   expires_at: '2026-09-15T12:00:00Z',
 };
 
-test('chat and job results preserve downloadable file metadata', () => {
+test('chat results preserve downloadable file metadata', () => {
   const result = { artifacts: [file] };
   assert.deepEqual(normalizeRunCodeResult(JSON.stringify(result)).artifacts, [
     file,
   ]);
-  assert.deepEqual(normalizeJobCodeResult({ response: result }).artifacts, [
-    file,
-  ]);
   assert.equal(formatArtifactSummary([file]), '1 file');
-  assert.deepEqual(
-    normalizeJobCodeResult({
-      response: { files: [file], images: ['chart.png'] },
-    }).artifacts,
-    [{ kind: 'image', ref: 'image_1', filename: 'chart.png' }, file],
-  );
 });
 
 test('invalid file identities cannot become download links', () => {

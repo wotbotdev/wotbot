@@ -2,7 +2,7 @@
 
 The agent's tools run in-process, so the scope checks of the HTTP routes never
 see them. Every entry point that starts an agent run binds an actor here (the
-signed-in user, the API key that invoked A2A or MCP, a job's owner), and every
+signed-in user, the API key that invoked A2A or MCP), and every
 agent tool checks it before it does anything. Nothing bound means no rights: a
 run whose entry point forgets to bind one fails closed.
 
@@ -26,8 +26,8 @@ class Actor:
     """The rights an agent run has, and whom it acts for."""
 
     scopes: frozenset[str]
-    # The user account the run acts for, if any (a signed-in user, the owner
-    # of an API key or of a job).
+    # The user account the run acts for, if any (a signed-in user or the owner
+    # of an API key).
     user_id: str | None = None
     # The API key that invoked the run (A2A and MCP).
     api_key_id: str | None = None
@@ -42,7 +42,7 @@ class Actor:
 
 
 # The operator: the UI server's own internal key (no-login mode) and work that
-# belongs to nobody in particular, such as jobs created before jobs had owners.
+# belongs to nobody in particular.
 OPERATOR = Actor(scopes=frozenset(ROLE_SCOPES["admin"]))
 
 _current_actor: ContextVar[Actor | None] = ContextVar("wotbot_actor", default=None)

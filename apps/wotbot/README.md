@@ -1,14 +1,14 @@
 # WoTBot
 
-`wotbot` is the Python agent service behind WoTBot. It builds the LangGraph assistant, owns the Thing registry and automation job backend, persists conversation and registry state, and provides worker roles used by the stack.
+`wotbot` is the Python agent service behind WoTBot. It builds the LangGraph assistant, owns the Thing registry, persists conversation and registry state, and provides worker roles used by the stack.
 
 ## What This Service Owns
 
 - LangGraph agent assembly, routing, prompts, and tool binding.
-- Backend API composition for chat transport, threads, Things, virtual Things, credentials, API keys, jobs, and panels.
-- Postgres persistence for LangGraph checkpoints, thread metadata, Thing registry data, virtual Thing definitions, credentials, API keys, search vectors, panels, and jobs.
-- Redis-backed job events, Thing event outbox delivery, and scheduling coordination through Taskiq.
-- The worker entrypoints for job execution, scheduling, and Thing indexing.
+- Backend API composition for chat transport, threads, Things, virtual Things, credentials, API keys, and panels.
+- Postgres persistence for LangGraph checkpoints, thread metadata, Thing registry data, virtual Thing definitions, credentials, API keys, search vectors, and panels.
+- Redis-backed Thing event outbox delivery and relaying of runtime events.
+- The worker entrypoints for Thing indexing and the RDF service.
 
 It is intended to run on an internal network behind `ui`.
 
@@ -39,21 +39,21 @@ START
      -> respond -> respond_tools -> respond -> END
      -> control_llm -> control_tools -> control_llm -> END
      -> analysis_llm -> analysis_tools -> analysis_llm -> END
-     -> jobs_llm -> jobs_tools -> jobs_llm -> END
      -> virtual_things_llm -> virtual_things_tools -> virtual_things_llm -> END
+     -> discovery_llm -> discovery_tools -> discovery_llm -> END
 ```
 
 - `chat`: lightweight conversational responses.
 - `control`: device discovery and control.
 - `analysis`: device/data analysis plus Python execution.
-- `jobs`: automation job creation, inspection, debugging, manual runs, and deletion.
 - `virtual_things`: standalone computed properties/actions and emitted virtual events backed by `wotbot.virtual_things` and produced by `virtual-servient`.
+- `discovery`: searching external sources and onboarding new Things.
 
 Prompts live in [`src/wotbot/agent/prompts`](./src/wotbot/agent/prompts). Tool grouping lives in [`src/wotbot/agent/tool_groups.py`](./src/wotbot/agent/tool_groups.py).
 
-## Jobs
+## Scheduling and automation
 
-Automation jobs use the same graph and persistence model as normal conversations, with hidden per-job checkpoint threads when a job needs user input. Structured-record jobs persist record rows in `wotbot.jobs.records` and register record-backed bindings through the generic virtual Thing path. The Docker stack runs separate `job-worker` and `job-scheduler` processes from the same image.
+WoTBot runs nothing on its own schedule and does not act on events by itself. A scheduler or workflow tool (n8n, cron, a CI job) calls WoTBot over MCP or A2A with an API key, or uses the Thing routes under `/api/wot/runtime` directly. A virtual Thing can compute a value on each read or emit an event when a condition is met. Stacks that ran jobs before follow the [upgrade steps](../../README.md#upgrading-from-a-stack-with-jobs).
 
 ## A2A and MCP
 
@@ -256,8 +256,6 @@ wotbot serve --reload
 Other local process roles:
 
 ```bash
-wotbot job-worker
-wotbot job-scheduler
 wotbot thing-indexer
 wotbot rdf-service
 ```
@@ -279,13 +277,13 @@ Common groups:
 - LLM and embedding settings, including the main model's image-input capability.
 - Shared internal API keys and registry tokens.
 - Postgres, pgvector, and LangGraph checkpoint configuration.
-- Redis, Taskiq jobs, WoT runtime, virtual-servient, RDF service, and event stream settings.
+- Redis, WoT runtime, virtual-servient, RDF service, and event stream settings.
 - Code-executor URL, timeout, and retry settings.
 - Reasoning-effort settings (see below).
 
 ### Reasoning effort
 
-`REASONING_EFFORT_ENABLED`, `REASONING_EFFORT_LEVELS` (comma-separated allow-list), and `REASONING_EFFORT_DEFAULT` let a reasoning-capable model (o-series, gpt-5, etc. — whatever's behind `OPENAI_MODEL`/`OPENAI_API_BASE_URL`) be told how hard to think. The full chat UI reads these same variables from its runtime environment, so the shared root `.env` controls both services without rebuilding the UI image. `REASONING_EFFORT_DEFAULT`, when set, becomes the baseline `reasoning_effort` on every LLM call ([`src/wotbot/core/llm.py`](./src/wotbot/core/llm.py)); the chat UI can additionally request a level per turn as plain LangGraph state. The respond/control/analysis/jobs/virtual_things branches honor it only when the requested level is in `REASONING_EFFORT_LEVELS` (see `_resolve_reasoning_effort` in [`src/wotbot/agent/nodes.py`](./src/wotbot/agent/nodes.py)). Disabled by default. There's no standardized way to query which levels a given model/endpoint actually supports — this allow-list is how an operator declares it.
+`REASONING_EFFORT_ENABLED`, `REASONING_EFFORT_LEVELS` (comma-separated allow-list), and `REASONING_EFFORT_DEFAULT` let a reasoning-capable model (o-series, gpt-5, etc. — whatever's behind `OPENAI_MODEL`/`OPENAI_API_BASE_URL`) be told how hard to think. The full chat UI reads these same variables from its runtime environment, so the shared root `.env` controls both services without rebuilding the UI image. `REASONING_EFFORT_DEFAULT`, when set, becomes the baseline `reasoning_effort` on every LLM call ([`src/wotbot/core/llm.py`](./src/wotbot/core/llm.py)); the chat UI can additionally request a level per turn as plain LangGraph state. The respond/control/analysis/virtual_things/discovery branches honor it only when the requested level is in `REASONING_EFFORT_LEVELS` (see `_resolve_reasoning_effort` in [`src/wotbot/agent/nodes.py`](./src/wotbot/agent/nodes.py)). Disabled by default. There's no standardized way to query which levels a given model/endpoint actually supports — this allow-list is how an operator declares it.
 
 `REASONING_EFFORT_STYLE` controls *how* the resolved level is sent, since not every backend speaks the OpenAI field the same way: `openai` (default) sends the level as the `reasoning_effort` request field. `qwen` instead sets Qwen's own `enable_thinking` chat-template flag via `extra_body` — vLLM is supposed to translate `reasoning_effort` into that automatically, but it's known to be unreliable for Qwen3.5 specifically ([vllm-project/vllm#35574](https://github.com/vllm-project/vllm/issues/35574)), so this talks to the model natively instead. The mapping lives in [`src/wotbot/core/reasoning_effort.py`](./src/wotbot/core/reasoning_effort.py). Qwen's switch is binary, not graduated: the literal level `"none"` means thinking off, every other configured level means on — so a Qwen deployment typically only needs `REASONING_EFFORT_LEVELS=none,think` (or similar) rather than the full OpenAI-style scale.
 
@@ -299,12 +297,12 @@ Several organizations can share one deployment, each in its own tenant. Tenancy 
 - A tenant's `prompt_extra` is added to every agent prompt in that tenant, after `AGENT_SYSTEM_PROMPT_EXTRA`.
 - A tenant's `branding` holds white-label settings for the UI: `app_name`, `logo_url` (https only) and `primary_color` (`#rrggbb`). They are stored and validated but not rendered yet. Updating `branding` replaces the whole object; `{}` clears it.
 - Per-Thing credentials belong to the tenant of their Thing and can only be stored for a Thing the caller's tenant can see. Keys and users with `keys:manage` (admins) list and revoke every API key of the active tenant, whoever created it. This includes integration keys from before tenants existed, which belong to no account.
-- Jobs (with their runs, events and records), panels and virtual Things belong to a tenant too. A job runs in its tenant, whichever worker picks it up; the scheduler and event triggers serve every tenant, and after a restart each event job subscribes again in its tenant, for its owner. Job events reach only subscribers in the same tenant. Panel hosts render a panel by its unguessable ID through the UI server, in any tenant. The virtual servient writes each virtual Thing into the tenant that owns it.
-- Active API keys, Things, virtual Things, discovery sources, users, jobs and panels block deletion. Deletion waits for tracked local runs to stop and closes the Python sessions for all remaining threads. If the executor is unavailable, both chat and tenant deletion return HTTP 503 and retain the thread records for a retry. Cleanup removes revoked keys, chats, hidden MCP and A2A threads, checkpoints, run tokens, temporary panel data and remaining search chunks. The default tenant cannot be suspended or deleted.
+- Panels and virtual Things belong to a tenant too. Panel hosts render a panel by its unguessable ID through the UI server, in any tenant. The virtual servient writes each virtual Thing into the tenant that owns it.
+- Active API keys, Things, virtual Things, discovery sources, users and panels block deletion. Deletion waits for tracked local runs to stop and closes the Python sessions for all remaining threads. If the executor is unavailable, both chat and tenant deletion return HTTP 503 and retain the thread records for a retry. Cleanup removes revoked keys, chats, hidden MCP and A2A threads, checkpoints, run tokens, temporary panel data and remaining search chunks. The default tenant cannot be suspended or deleted.
 
-Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users and their groups, jobs, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to a role of this database, `wotbot_app_<database name>`, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. The application alone protects API keys, login sessions and run tokens (looked up before the tenant is known), chat threads, the tasks, messages, artifacts and subscriptions of the agent API, the Thing event outbox, and the LangGraph checkpoints with the content of every chat. Code that reads those tables must check the tenant or owner itself.
+Postgres enforces the boundary itself with row-level security, on top of the central ORM filter. Every table with tenant data (Things, their credentials, discovery sources and their credentials, the search index, users and their groups, panels, virtual Things) has a policy that admits only rows of the tenant set for the current transaction. Runtime connections switch to a role of this database, `wotbot_app_<database name>`, which has no superuser or `BYPASSRLS` rights, so the policies apply even if `REGISTRY_DATABASE_URL` names a superuser or the owner of the tables. A query that does not set a tenant sees no tenant rows. Migrations, the LangGraph checkpointer and the plain psycopg pool keep the configured user's full rights. The application alone protects API keys, login sessions and run tokens (looked up before the tenant is known), chat threads, the tasks, messages, artifacts and subscriptions of the agent API, the Thing event outbox, and the LangGraph checkpoints with the content of every chat. Code that reads those tables must check the tenant or owner itself.
 
-Migration `0012_multi_tenancy` adds tenant foreign keys so that concurrent writes cannot leave orphaned data when a tenant is deleted. `0013_things_per_tenant` makes tenant and ID together the key of Things, virtual Things, record Things and search entries. Code that looks one up by ID must do so within a tenant, with `tenant_key(thing_id)`; across all tenants that fails instead of finding somebody's. Routes about a Thing take its ID as `ThingInPath` ([`catalog/addressing.py`](./src/wotbot/catalog/addressing.py)), which also accepts the internal ID from the services.
+Migration `0012_multi_tenancy` adds tenant foreign keys so that concurrent writes cannot leave orphaned data when a tenant is deleted. `0013_things_per_tenant` makes tenant and ID together the key of Things, virtual Things and search entries. Code that looks one up by ID must do so within a tenant, with `tenant_key(thing_id)`; across all tenants that fails instead of finding somebody's. Routes about a Thing take its ID as `ThingInPath` ([`catalog/addressing.py`](./src/wotbot/catalog/addressing.py)), which also accepts the internal ID from the services.
 
 The migrations create the role and grant it to the configured user, which therefore needs `CREATEROLE` (or superuser) the first time. On managed Postgres without that right, have an administrator run `CREATE ROLE "wotbot_app_<database name>" NOLOGIN; GRANT "wotbot_app_<database name>" TO <database user>;` beforehand. For database names longer than 52 characters or with other characters than letters, digits, `-` and `_`, the role name ends in a hash instead; the migration's error message shows it. The role may use WoTBot's own tables and no others in the schema.
 
@@ -326,9 +324,11 @@ A downgrade is refused for the same reason while groups exist. The message names
 
 Migration `0016_login_groups` adds groups and accounts that come from the sign-in provider. It changes nothing until a tenant gets a rule for joining or a group is linked. Everyone signs in once more after the update, because the provider settings now include the claim for groups.
 
-Migration `0017_session_checks` adds the checks during a session. Nobody's keys or jobs pause because of it: the 30 days count from the last sign-in before the update.
+Migration `0017_session_checks` adds the checks during a session. Nobody's keys pause because of it: the 30 days count from the last sign-in before the update.
 
 Migration `0018_group_admins` adds [group admins](#group-admins) and the group a Thing belongs to. Existing Things belong to no group, so nothing changes until a group gets admins. The migration deletes stored credentials whose Thing no longer exists, which older versions could leave behind; from then on credentials go with their Thing. Update the WoT runtime and the virtual servient as well: they no longer reach `file:` URLs, which gave whoever may write Things the files of these services.
+
+Migration `0020_remove_jobs` deletes jobs, their runs, events and hidden threads, and the record Things of structured-record jobs. It also removes the `automation` tenant feature and the `jobs:manage` key scope. Its downgrade restores only empty tables. See [upgrading from a stack with jobs](../../README.md#upgrading-from-a-stack-with-jobs).
 
 ### Upgrading platform accounts and keys
 
@@ -343,13 +343,8 @@ The last single-tenant revision is `0011_panel_narrow_screenshot`. Migration `00
    ```
 
 3. Run `python -m alembic -c src/wotbot/alembic.ini upgrade head` and start the updated services together. [Set up tenant sign-in](#upgrading-tenant-sign-in) and invite a tenant administrator. The configured bootstrap key and keys with `platform:manage` retain only platform access. Other keys belong to the default tenant. As a tenant administrator, issue replacement integration keys with [the scopes they need](#what-the-agent-may-do-for-someone) through **Settings → API keys** or `POST /api/keys`; the scopes of an existing key cannot be changed. Update clients including MCP and A2A.
-4. Jobs and panels inherit the API key of their source conversation, or of the job that made them. These jobs need attention in the tenant workspace:
-   - Jobs owned by platform keys stay disabled.
-   - Jobs whose source conversation no longer exists are paused, because their owner is unknown: agent conversations are deleted after `A2A_TASK_RETENTION_DAYS`. This includes jobs from chats that somebody deleted.
-   - Jobs of other keys keep running, but only with the scopes of their key. Those of revoked keys fail.
-
-   Review each affected job and select **Take ownership**, after pausing it if it is enabled. It then runs with the rights of that administrator. In development mode provide an active tenant administrator's email. The equivalent request is `POST /api/tenant/jobs/{id}/reassign` with `{}` for signed-in administrators or `{"administrator_email":"ada@example.org"}` in development. Resume the job separately. Old queue entries remain invalid.
-5. For a full rollback, restore the backup. A schema downgrade cannot recover previous key scopes or job schedules. It refuses to discard additional tenants, user accounts or platform audit history.
+4. Panels inherit the API key of their source conversation. Jobs are not carried over: `0020_remove_jobs` deletes them on the way to head, so export what you need first (see [upgrading from a stack with jobs](../../README.md#upgrading-from-a-stack-with-jobs)).
+5. For a full rollback, restore the backup. A schema downgrade cannot recover previous key scopes or jobs. It refuses to discard additional tenants, user accounts or platform audit history.
 
 ### Platform controls
 
@@ -366,7 +361,7 @@ All tenants start active with every feature enabled and the deployment's default
 ```json
 {
   "inference_profile": "example-team",
-  "features": {"code_execution": false, "automation": false}
+  "features": {"code_execution": false, "panels": false}
 }
 ```
 
@@ -376,24 +371,24 @@ Omitted features retain their values. Use `"inference_profile": null` to return 
 | --- | --- |
 | `external_discovery` | Blocks external source discovery and onboarding. The local catalog remains searchable. |
 | `thing_operations` | Blocks property writes and action calls. Read access still follows Thing sharing. |
-| `code_execution` | Blocks Python, analysis jobs and computed virtual handlers. |
-| `automation` | Pauses jobs and removes their runtime event subscriptions and schedules. |
-| `virtual_things` | Blocks virtual handlers and creation, and pauses jobs with structured record output. |
+| `code_execution` | Blocks Python and computed virtual handlers. |
+| `virtual_things` | Blocks virtual handlers and creation. |
 | `panels` | Blocks panel creation, editing and rendering, including a direct panel URL. |
 
-Feature switches restrict the permissions already granted by role, key scopes and Thing sharing. Authorized cleanup and cancellation remain available to active tenants. Changes apply to the API, agent tools and worker execution. MCP lists the allowed tools for the calling key.
+Feature switches restrict the permissions already granted by role, key scopes and Thing sharing. Authorized cleanup and cancellation remain available to active tenants. Changes apply to the API and agent tools. MCP lists the allowed tools for the calling key.
 
-Set `"status": "suspended"` to stop tenant access through sessions, keys, MCP and A2A. Suspension keeps data, job definitions and credentials. It cancels tracked local runs and withdraws job schedules and subscriptions. External operations already dispatched may finish. Set `"status": "active"` to restore access and future schedules. The worker discards queued tasks from before the pause and skips missed one-time jobs.
+Set `"status": "suspended"` to stop tenant access through sessions, keys, MCP and A2A. Suspension keeps data and credentials. It cancels the tenant's running agent turns. External operations already dispatched may finish. Set `"status": "active"` to restore access.
 
-The database policy takes effect immediately. If updating schedules or event subscriptions fails, the admin API reports `sync_pending: true` and Settings shows **Sync pending**. The API retries pending updates every 15 seconds, including after a restart. A newer change stays pending until its own update succeeds.
+The database policy takes effect immediately. If cancelling the running turns fails, the admin API reports `sync_pending: true` and Settings shows **Sync pending**. The API retries pending updates every 15 seconds, including after a restart. A newer change stays pending until its own update succeeds.
 
 ### Configuring inference profiles
 
-**Upgrading an existing override?** Remove `livekit-agent: *inference` from
-`deploy/compose.inference.yaml` before running Compose. The base file no longer
-defines that service, so the old entry fails validation. Follow the
-[LiveKit upgrade steps](../../README.md#upgrading-from-a-stack-with-livekit)
-to remove the old containers.
+**Upgrading an existing override?** Remove `livekit-agent: *inference` and
+`job-worker: *inference` from `deploy/compose.inference.yaml` before running
+Compose. The base file no longer defines these services, so the old entries fail
+validation. Follow the [LiveKit](../../README.md#upgrading-from-a-stack-with-livekit)
+and [jobs](../../README.md#upgrading-from-a-stack-with-jobs) upgrade steps to
+remove the old containers.
 
 Copy [the YAML example](../../deploy/inference-profiles.example.yaml) and supply OpenAI-compatible endpoints and model IDs. Use separate environment variable names for chat and embedding credentials. Keep secret values outside the YAML, the tenant database and the shared Compose environment file.
 
@@ -409,7 +404,6 @@ x-inference: &inference
     WOTBOT_INFERENCE_PROFILES_FILE: /etc/wotbot/profiles.yaml
 services:
   wotbot: *inference
-  job-worker: *inference
   thing-indexer: *inference
 ```
 
@@ -445,13 +439,13 @@ The agent acts with the rights of whoever it works for: the signed-in user in a 
 | Add, change or delete Things of one's groups | `group-things:manage` |
 | Search external sources and onboard from them | `sources:manage` (onboarding also `things:write`) |
 
-The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whichever way it arrives (chat, a job, A2A or MCP). A run that has nobody to act for may use no tools at all.
+The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whichever way it arrives (chat, A2A or MCP). A run that has nobody to act for may use no tools at all.
 
 `things:operate` is what writing properties and invoking actions takes, over HTTP (`/api/wot/runtime`) as well as through the agent; members and admins have it. A key with only `things:read` can read and observe but not act. Keys that had `things:write` received `things:operate` when it was introduced.
 
-Code the agent runs (`run_code`, analysis jobs) reaches devices with the same rights: each execution gets a short-lived token for the person and tenant it runs for, limited to reading and operating Things, which the code executor presents to `/api/wot/runtime` ([`auth/run_tokens.py`](./src/wotbot/auth/run_tokens.py)). The token works for those device routes only and is revoked when the execution returns. Virtual Thing handlers act for their virtual Thing: they read and operate Things of its own tenant.
+Code the agent runs (`run_code`) reaches devices with the same rights: each execution gets a short-lived token for the person and tenant it runs for, limited to reading and operating Things, which the code executor presents to `/api/wot/runtime` ([`auth/run_tokens.py`](./src/wotbot/auth/run_tokens.py)). The token works for those device routes only and is revoked when the execution returns. Virtual Thing handlers act for their virtual Thing: they read and operate Things of its own tenant.
 
-Live subscriptions (observing a property, subscribing to an event) belong to whoever started them, the user or key in the tenant they act in. Only they can stop one or stream its events; for anyone else its ID behaves like one that does not exist. Jobs subscribe for their owner.
+Live subscriptions (observing a property, subscribing to an event) belong to whoever started them, the user or key in the tenant they act in. Only they can stop one or stream its events; for anyone else its ID behaves like one that does not exist.
 
 So a member can ask about, search and read the Things shared with them through the agent and operate those shared for use, but not change the catalog or use discovery sources. An API key that only has `agent:invoke` can no longer use the agent's Thing tools: give it the scopes it needs, such as `things:read` and `search:read`.
 
@@ -468,11 +462,11 @@ A new Thing is shared with nobody. Admins share it from the Thing's page in the 
 
 Thing listings and details say what the caller may do: `access` is `manage`, `use` or `view`. Managers also get `sharing`, with the level shared with everyone in the tenant (or `null`) and how many groups and people have a share of their own; members do not learn who else has access. Virtual Thing definitions (handler code, config, capability grants) are for those who may change Things; reading a virtual Thing's property needs the Thing to be visible.
 
-Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wotbot/catalog/sharing.py), migrations `0012_multi_tenancy` to `0018_group_admins`): each transaction carries whether the caller manages Things and who they are, and policies on `things`, the search index and Thing credentials admit only what the caller may see. Raw SQL, search, SPARQL, agent tools and code all see the same Things. Only Thing managers can write Things, shares, groups or credentials, and only they see credentials; group admins only those of their groups' Things. Writing a property or invoking an action is checked against the share before WoTBot forwards it to the WoT runtime (`403` for a Thing shared to view). Code that acts for nobody sees only Things shared with the whole tenant; background services that need every Thing, such as the search indexer, act for the operator. An event-triggered job runs only while its owner may still see the Thing whose event triggers it.
+Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wotbot/catalog/sharing.py), migrations `0012_multi_tenancy` to `0018_group_admins`): each transaction carries whether the caller manages Things and who they are, and policies on `things`, the search index and Thing credentials admit only what the caller may see. Raw SQL, search, SPARQL, agent tools and code all see the same Things. Only Thing managers can write Things, shares, groups or credentials, and only they see credentials; group admins only those of their groups' Things. Writing a property or invoking an action is checked against the share before WoTBot forwards it to the WoT runtime (`403` for a Thing shared to view). Code that acts for nobody sees only Things shared with the whole tenant; background services that need every Thing, such as the search indexer, act for the operator.
 
 ### Groups
 
-Admins create groups under **Settings → Groups** and put members of the tenant into them. Whoever joins a group sees the Things shared with it at once, and whoever leaves it loses that access. Deleting a group takes its shares along. Groups only decide about Things: chats, jobs and panels stay with their owners, and a member's role does not change.
+Admins create groups under **Settings → Groups** and put members of the tenant into them. Whoever joins a group sees the Things shared with it at once, and whoever leaves it loses that access. Deleting a group takes its shares along. Groups only decide about Things: chats and panels stay with their owners, and a member's role does not change.
 
 `GET` and `POST /api/groups` list and create groups, `PATCH` and `DELETE /api/groups/{id}` rename and delete one, and `PUT` and `DELETE /api/groups/{id}/members/{user_id}` change who is in it. Being in a group gives access to Things, so all of them need both `users:manage` and `things:write`. Members cannot list groups; Postgres shows them only their own memberships.
 
@@ -488,13 +482,7 @@ A Thing belongs to at most one group. A Thing a group admin adds belongs to thei
 
 Group admins share their groups' Things with those groups and the people in them, and with nobody else (`403`). They see the Things' other shares, without the names of groups and people outside their own, and may stop them but not change them. `GET /api/thing-shares/{id}` names the Thing's `group` and offers them, in `may_share_with`, their groups and those groups' members; they cannot list the tenant's users or groups.
 
-Being a group admin gives a member's session `group-things:manage`; whoever stops being one loses it with their next request, and so do their running jobs and code. API keys never get it, whoever owns them. In Postgres the policies on Things, shares, credentials and groups admit an admin of the Thing's group; two functions, `wotbot_administers_group` and `wotbot_administers_thing`, answer that for them, and only WoTBot's database role may call them. A missing or changed function stops WoTBot from starting, like a missing policy.
-
-### Jobs belong to whoever creates them
-
-A job belongs to the person who created it, through a chat or the jobs API, or to the API key whose agent run created it (a key a user created counts as that user). Only the owner, and keys or users with `jobs:manage` (admins), see the job, its runs and its events, change, run or delete it. To everyone else it does not exist (404). A run acts for the owner with the rights they have when it runs, so a job never does more than its owner could do now. If the owner has been deactivated or deleted, or the key revoked, each due run fails with a message saying so. An admin can delete the job, or take over one that belongs to a key once it is paused (**Take ownership** on the job's page); it then runs with the admin's rights.
-
-Jobs created without sign-in have no owner: they run for the operator and only `jobs:manage` sees them. Existing jobs took the owner of the chat or agent API conversation they were created from.
+Being a group admin gives a member's session `group-things:manage`; whoever stops being one loses it with their next request, and so does their running code. API keys never get it, whoever owns them. In Postgres the policies on Things, shares, credentials and groups admit an admin of the Thing's group; two functions, `wotbot_administers_group` and `wotbot_administers_thing`, answer that for them, and only WoTBot's database role may call them. A missing or changed function stops WoTBot from starting, like a missing policy.
 
 ### Panels belong to whoever makes them
 
@@ -517,7 +505,7 @@ Platform administrators list providers and assignments at `GET /api/platform/aut
 
 Provide `oidc_provider` on `POST /api/tenants` in OIDC mode. To change it, send `PATCH /api/tenants/{id}` with e.g. `{"oidc_provider":"customer"}` or use **Tenants → Manage → Authentication**. The pre-created default tenant and development tenants without a provider remain inaccessible until assigned. No fallback provider is selected.
 
-After switching providers, verify each identity independently. Platform administrators use **Administrators → Reset identity** for tenant admins (`POST /api/tenants/{id}/admins/{user_id}/reset-identity`). Tenant admins do the same for members in **Settings → Users** (`POST /api/users/{user_id}/reset-identity`). This ends the account’s sessions and lets the next verified sign-in for that address bind the new identity. Review the audit log for assignment and reset events. Account IDs, job ownership and API keys remain unchanged. Revoke integration keys separately if ownership is changing.
+After switching providers, verify each identity independently. Platform administrators use **Administrators → Reset identity** for tenant admins (`POST /api/tenants/{id}/admins/{user_id}/reset-identity`). Tenant admins do the same for members in **Settings → Users** (`POST /api/users/{user_id}/reset-identity`). This ends the account’s sessions and lets the next verified sign-in for that address bind the new identity. Review the audit log for assignment and reset events. Account IDs, panel ownership and API keys remain unchanged. Revoke integration keys separately if ownership is changing.
 
 #### Who can join
 
@@ -527,7 +515,7 @@ By default only people an administrator invited can sign in. With a rule for joi
 - `{"claim": "tenant_id", "value": "valley"}` admits everyone with this value in a claim of the ID token. Claims that people can often edit themselves, such as `name`, are refused.
 - `null` admits only invited people.
 
-New accounts are members and need a verified email address that no other account of the tenant has. The rule is checked again at every sign-in: whoever no longer meets it is refused, and their sessions and memberships from the login end. Invited people do not have to meet it. Removing the rule keeps the accounts that exist. Someone who was removed but still meets the rule gets a new account, so deactivate them instead. Their API keys and jobs depend on [signing in now and then](#when-people-leave). Nobody becomes an administrator this way, and WoTBot creates no tenants from a login.
+New accounts are members and need a verified email address that no other account of the tenant has. The rule is checked again at every sign-in: whoever no longer meets it is refused, and their sessions and memberships from the login end. Invited people do not have to meet it. Removing the rule keeps the accounts that exist. Someone who was removed but still meets the rule gets a new account, so deactivate them instead. Their API keys depend on [signing in now and then](#when-people-leave). Nobody becomes an administrator this way, and WoTBot creates no tenants from a login.
 
 Only the ID token counts. A provider that leaves out the groups claim, also because there are too many groups, grants no groups.
 
@@ -536,15 +524,15 @@ Only the ID token counts. A provider that leaves out the groups claim, also beca
 While someone works, WoTBot asks the sign-in provider every 10 minutes whether they still may. It redeems the refresh token that came with the sign-in:
 
 - **Accepted:** the session goes on, and groups and the rule for joining are applied as at a sign-in. A provider that sends no ID token with the answer only confirms the session.
-- **Refused:** the session ends. This also happens if the person was idle for longer than the provider allows, so it has no effect on their API keys and jobs.
-- **Rule for joining no longer met:** all sessions of that person end, and their API keys and jobs pause at once.
+- **Refused:** the session ends. This also happens if the person was idle for longer than the provider allows, so it has no effect on their API keys.
+- **Rule for joining no longer met:** all sessions of that person end, and their API keys pause at once.
 - **No answer:** people can keep working for an hour after the last one. After that, requests are refused until the provider answers again.
 
-An open browser tab counts as work while it is visible. Streams of job events and device values end at most a minute after the session, with the next event.
+An open browser tab counts as work while it is visible. Streams of device values and events end at most a minute after the session, with the next event.
 
 This needs a refresh token. Keycloak sends one by default. Dex and Microsoft Entra ID need `offline_access` in `scopes`. Do not add it for Keycloak: its offline tokens outlive a logout. The test sign-in shows whether a token arrives. Without one, sessions are not checked and last up to `SESSION_TTL_HOURS`. WoTBot stores the token encrypted with a key derived from the session token, which only the browser's cookie holds, so a copy of the database does not reveal it.
 
-Nobody can ask the provider about a person who is not signed in. API keys and jobs of people who joined by the rule therefore pause 30 days after the provider last confirmed them, and go on at their next sign-in. Runs that were due in between are not made up for. A paused key gets `403` with an explanation (`401` over MCP). **Settings → Users** and **API keys** warn a week before. Keys and jobs of invited people never pause; deactivate or remove these accounts when someone leaves.
+Nobody can ask the provider about a person who is not signed in. API keys of people who joined by the rule therefore pause 30 days after the provider last confirmed them, and work again after their next sign-in. A paused key gets `403` with an explanation (`401` over MCP). **Settings → Users** and **API keys** warn a week before. Keys of invited people never pause; deactivate or remove these accounts when someone leaves.
 
 #### Customer domains
 
@@ -554,7 +542,7 @@ Use [tenant routing](../../deploy/tenant-routing.md) to bind a UI domain to a te
 
 Follow the [upgrade sequence](#upgrading-platform-accounts-and-keys) before starting the new services. With both `OIDC_ISSUER` and `OIDC_CLIENT_ID` configured during migration, the default tenant starts with the `legacy` provider. Otherwise, assign a provider under **Tenants → Manage → Authentication** before inviting the first tenant administrator. Platform sign-in uses `WOTBOT_PLATFORM_OIDC_PROVIDER` independently.
 
-The routes the UI server calls on someone's behalf (chat threads, jobs, discovery downloads, the configuration report) require the user's session when sign-in is enabled. Development mode uses `INTERNAL_API_KEY`. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. With sign-in disabled, chat requests still require a thread in the selected tenant. Jobs need `agent:invoke`; the configuration report needs `platform:manage`.
+The routes the UI server calls on someone's behalf (chat threads, discovery downloads, the configuration report) require the user's session when sign-in is enabled. Development mode uses `INTERNAL_API_KEY`. Signed in, chats are private: a user lists and uses only the threads they started in the active tenant, and other users' thread IDs answer 404. With sign-in disabled, chat requests still require a thread in the selected tenant. The configuration report needs `platform:manage`.
 
 A signed-in user calls the API with a session token (`wbs_…`) instead of an API key. API keys a user creates belong to that user: they stop working when the user is deactivated or deleted, and never have more scopes than the user's current role. Keys from configuration, such as `INIT_ADMIN_TOKEN`, have no owner.
 
@@ -570,13 +558,12 @@ Shared internal credentials protect service-to-service calls when configured. Re
 - [`src/wotbot/cli.py`](./src/wotbot/cli.py): process role entrypoint.
 - [`src/wotbot/agent`](./src/wotbot/agent): graph builder, nodes, prompts, and tools.
 - [`src/wotbot/catalog`](./src/wotbot/catalog): Thing registry, credentials, validation, and event outbox.
-- [`src/wotbot/jobs`](./src/wotbot/jobs): job definitions, runs, scheduler integration, records, events, and stores.
 - [`src/wotbot/panels`](./src/wotbot/panels): generated panel rendering, persistence, versions, and edit helpers.
 - [`src/wotbot/rdf`](./src/wotbot/rdf): RDF graph indexing and SPARQL query service.
 - [`src/wotbot/threads`](./src/wotbot/threads): thread metadata, message loading, titles, and routes.
 - [`src/wotbot/search`](./src/wotbot/search): embedding and vector search for Things.
 - [`src/wotbot/thing_indexer`](./src/wotbot/thing_indexer): Thing indexing worker.
-- [`src/wotbot/virtual_things`](./src/wotbot/virtual_things): virtual Thing definitions, bindings, validation, dispatch, and record-backed registration.
+- [`src/wotbot/virtual_things`](./src/wotbot/virtual_things): virtual Thing definitions, bindings, validation, and dispatch.
 - [`src/wotbot/workers`](./src/wotbot/workers): process role implementations.
 - [`src/wotbot/migrations`](./src/wotbot/migrations): Alembic migrations.
 

@@ -3,7 +3,6 @@ import unittest
 from wotbot.agent.prompts import (
     ANALYSIS_PROMPT,
     CONTROL_PROMPT,
-    JOBS_PROMPT,
     RESPOND_PROMPT,
     ROUTER_PROMPT,
     VIRTUAL_THINGS_PROMPT,
@@ -16,9 +15,18 @@ class RouterGuidanceTestCase(unittest.TestCase):
         self.assertIn("SPARQL endpoint", ROUTER_PROMPT)
         self.assertIn("RDF entity", ROUTER_PROMPT)
 
-    def test_router_prompt_distinguishes_alert_jobs_from_reusable_virtual_things(self) -> None:
-        self.assertIn("notify me", ROUTER_PROMPT)
-        self.assertIn("reusable virtual event/property Thing", ROUTER_PROMPT)
+    def test_router_prompt_sends_scheduling_to_chat_and_conditions_to_virtual_things(
+        self,
+    ) -> None:
+        text = " ".join(ROUTER_PROMPT.split())
+        self.assertIn("WoTBot does not schedule work", text)
+        self.assertIn("reusable virtual event or property Thing", text)
+        self.assertNotIn("**jobs**", text)
+
+    def test_respond_prompt_points_scheduling_to_external_tools(self) -> None:
+        text = " ".join(RESPOND_PROMPT.split())
+        self.assertIn("WoTBot does not schedule work", text)
+        self.assertIn("external scheduler", text)
 
 
 class AnalysisGuidanceTestCase(unittest.TestCase):
@@ -70,7 +78,7 @@ class AnalysisGuidanceTestCase(unittest.TestCase):
         self.assertIn("sparqlQuery", ANALYSIS_PROMPT)
 
     def test_active_prompts_do_not_assume_a_home_context(self) -> None:
-        combined = f"{ROUTER_PROMPT}\n{RESPOND_PROMPT}\n{CONTROL_PROMPT}\n{ANALYSIS_PROMPT}\n{JOBS_PROMPT}\n{VIRTUAL_THINGS_PROMPT}".casefold()
+        combined = f"{ROUTER_PROMPT}\n{RESPOND_PROMPT}\n{CONTROL_PROMPT}\n{ANALYSIS_PROMPT}\n{VIRTUAL_THINGS_PROMPT}".casefold()
 
         for phrase in (
             "household",
@@ -121,17 +129,6 @@ class RespondGuidanceTestCase(unittest.TestCase):
     def test_respond_prompt_forbids_inventing_runtime_state(self) -> None:
         self.assertIn("Web of Things assistant", RESPOND_PROMPT)
         self.assertIn("Never invent current Thing state", RESPOND_PROMPT)
-
-
-class JobGuidanceTestCase(unittest.TestCase):
-    def test_jobs_prompt_explains_sparql_tool_choice(self) -> None:
-        self.assertIn("things_sparql", JOBS_PROMPT)
-        self.assertNotIn("query_knowledge", JOBS_PROMPT)
-        self.assertNotIn("sparql_query", JOBS_PROMPT)
-        self.assertIn("things_list/things_get", JOBS_PROMPT)
-        self.assertIn("read-only SPARQL", JOBS_PROMPT)
-        self.assertIn("wot.invoke_action", JOBS_PROMPT)
-        self.assertIn("sparqlQuery", JOBS_PROMPT)
 
 
 if __name__ == "__main__":

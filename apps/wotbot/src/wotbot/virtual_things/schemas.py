@@ -13,7 +13,7 @@ from wotbot.virtual_things.derivation import annotate_computed_derivations
 from wotbot.virtual_things.ids import make_virtual_thing_id
 
 AffordanceType = Literal["property", "action", "event"]
-BindingKind = Literal["record", "computed", "emitted"]
+BindingKind = Literal["computed", "emitted"]
 VirtualThingStatus = Literal["active", "disabled"]
 
 _WOT_TD_11_CONTEXT_URL = "https://www.w3.org/2022/wot/td/v1.1"

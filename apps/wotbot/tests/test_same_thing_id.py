@@ -35,12 +35,9 @@ from wotbot.core.database import (
 )
 from wotbot.core.settings import Settings
 from wotbot.discovery.routes import router as discovery_router
-from wotbot.jobs.records.store import VirtualRecordStore
-from wotbot.jobs.schemas import CreateJobRequest
-from wotbot.jobs.stores import JobStore
-from wotbot.jobs.stream import parse_runtime_stream_fields
 from wotbot.rdf.api import _load_all_things
 from wotbot.rdf.store import RdfStoreService
+from wotbot.runtime_events import parse_runtime_stream_fields
 from wotbot.search.vector_store import SearchIndexDocument, SearchVectorStore
 from wotbot.tenants import current_tenant_id, tenant_scope
 from wotbot.tenants.store import create_tenant
@@ -540,98 +537,3 @@ class SameThingIdTestCase(unittest.TestCase):
                 ("virtualThingEventEmissionRequested", VIRTUAL, _internal("beta", VIRTUAL)),
             ],
         )
-
-    def test_record_jobs_cannot_replace_or_clean_up_another_definition(self) -> None:
-        self._virtual_things()
-        store = VirtualRecordStore()
-        job = CreateJobRequest(
-            name="Levels",
-            action={"kind": "prompt", "prompt": "Report the level"},
-            trigger={"kind": "time", "schedule": {"kind": "interval", "interval_seconds": 60}},
-        )
-        with tenant_scope("alpha"):
-            first, second = [
-                asyncio.run(JobStore().create_job(job, next_run_at=None, subscription_id=None))
-                for _ in range(2)
-            ]
-            records = "virtual:records:claimed"
-
-            def claim(thing_id, owner):
-                store.create_or_update_thing(
-                    thing_id=thing_id,
-                    source_job_id=owner,
-                    schema_version=1,
-                    record_schema={"type": "object", "properties": {"level": {"type": "number"}}},
-                    title=owner,
-                    description="",
-                )
-
-            async def compete():
-                return await asyncio.gather(
-                    asyncio.to_thread(claim, records, first.id),
-                    asyncio.to_thread(claim, records, second.id),
-                    return_exceptions=True,
-                )
-
-            outcomes = asyncio.run(compete())
-            self.assertEqual(outcomes.count(None), 1, outcomes)
-            if outcomes[0] is not None:
-                first, second = second, first
-            self.assertIsInstance(
-                next(value for value in outcomes if value is not None), ValueError
-            )
-            # The winner may update its own schema.
-            claim(records, first.id)
-            for target in (records, VIRTUAL):
-                original = VirtualThingStore().get_definition(target)
-                with self.assertRaisesRegex(ValueError, "already in use"):
-                    claim(target, second.id)
-                store.delete_thing(target, source_job_id=second.id)
-                self.assertEqual(VirtualThingStore().get_definition(target), original)
-            self.assertTrue(store.thing_exists(records, source_job_id=first.id))
-            self.assertFalse(store.thing_exists(VIRTUAL))
-            with self.assertRaises(ValueError):
-                store.submit_record(
-                    thing_id=records,
-                    source_job_id=second.id,
-                    source_run_id="wrong",
-                    data={"level": 1},
-                )
-
-    def test_records_of_the_same_thing_and_run_stay_apart(self) -> None:
-        records = "virtual:records:shared"
-        store = VirtualRecordStore()
-        owners = {}
-        job = CreateJobRequest(
-            name="Levels",
-            action={"kind": "prompt", "prompt": "Report the level"},
-            trigger={"kind": "time", "schedule": {"kind": "interval", "interval_seconds": 60}},
-        )
-        for tenant_id, value in (("alpha", 1), ("beta", 2)):
-            with tenant_scope(tenant_id):
-                created = asyncio.run(
-                    JobStore().create_job(job, next_run_at=None, subscription_id=None)
-                )
-                owners[tenant_id] = created.id
-                store.create_or_update_thing(
-                    thing_id=records,
-                    source_job_id=created.id,
-                    schema_version=1,
-                    record_schema={"type": "object", "properties": {"level": {"type": "number"}}},
-                    title=tenant_id,
-                    description="",
-                )
-                store.submit_record(
-                    thing_id=records,
-                    source_job_id=created.id,
-                    source_run_id="run-1",
-                    data={"level": value},
-                )
-        for tenant_id, value in (("alpha", 1), ("beta", 2)):
-            with tenant_scope(tenant_id):
-                found = store.query_records(records, {})
-                self.assertEqual([record["data"] for record in found], [{"level": value}])
-        with tenant_scope("alpha"):
-            store.delete_thing(records, source_job_id=owners["alpha"])
-        with tenant_scope("beta"):
-            self.assertEqual(len(store.query_records(records, {})), 1)

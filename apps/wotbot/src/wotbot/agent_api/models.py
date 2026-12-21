@@ -21,8 +21,7 @@ class AgentTaskRecord(Base):
     """One assistant task, from A2A or MCP. Physical table names preserve existing deployments.
 
     ``context_id`` is the conversation's thread ID: A2A contexts are ordinary
-    hidden threads (``kind='a2a'``), the way jobs attach to threads through
-    ``Thread.job_id``. There is no separate context table. ``family`` and
+    hidden threads (``kind='a2a'``). There is no separate context table. ``family`` and
     ``operation`` remain from the retired raw MCP profile: every new task is
     ``assistant`` with an empty operation.
     """

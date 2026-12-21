@@ -6,7 +6,7 @@ import hashlib
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -142,7 +142,6 @@ def finish_login(
             account = match_account(session, claims, tenant_id, client, attempt)
             if account is None or not account.is_active:
                 raise LoginError(403, "There is no active account for this login.")
-            was_paused = account.is_paused
             if not apply_login(session, account, claims, client):
                 # Keep what that changed: this person is signed out everywhere.
                 session.commit()
@@ -157,8 +156,6 @@ def finish_login(
                 refresh_token=tokens.refresh_token,
             )
             session.commit()
-            if was_paused:
-                resume_jobs(session, account)
     except (UserConflictError, IntegrityError) as exc:
         session.rollback()
         raise LoginError(403, "Could not bind this account") from exc
@@ -188,7 +185,7 @@ def apply_login(
 
     Invited people stay until an admin removes them. Those who joined by the
     tenant's rule have to keep meeting it; otherwise their sessions and their
-    memberships from the login end, and their API keys and jobs pause.
+    memberships from the login end, and their API keys pause.
     """
     if account.tenant_id is None:
         return True
@@ -207,34 +204,6 @@ def apply_login(
         groups = claim_values(claims, client.groups_claim) if stays else []
         sync_login_groups(session, account.id, groups)
     return stays
-
-
-def resume_jobs(session: Session, account: UserAccount) -> None:
-    """Have event jobs subscribe again that were left out while the account was paused.
-
-    They subscribe only when WoTBot starts or a tenant changes, so ask for the
-    latter. In a transaction of its own: the sign-in holds a shared lock on the
-    tenant, as may others that wait for the same.
-    """
-    from wotbot.api_keys.models import ApiKey
-    from wotbot.jobs.db import JobRecord
-
-    keys = select(ApiKey.id).where(ApiKey.owner_user_id == account.id)
-    waiting = session.scalar(
-        select(JobRecord.id)
-        .where(
-            JobRecord.enabled.is_(True),
-            JobRecord.trigger_kind == "event",
-            or_(JobRecord.owner_user_id == account.id, JobRecord.owner_api_key_id.in_(keys)),
-        )
-        .limit(1)
-    )
-    session.commit()
-    if waiting is not None:
-        session.execute(
-            update(Tenant).where(Tenant.id == account.tenant_id).values(reconcile_id=new_secret())
-        )
-        session.commit()
 
 
 def match_account(

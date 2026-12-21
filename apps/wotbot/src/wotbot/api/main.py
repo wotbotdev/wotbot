@@ -28,9 +28,6 @@ from wotbot.core.lifecycle import shutdown_backend_runtime, start_backend_runtim
 from wotbot.core.llm import make_llm
 from wotbot.core.settings import Settings as AgentSettings
 from wotbot.discovery.routes import router as discovery_router
-from wotbot.jobs.active import set_active_job_service
-from wotbot.jobs.routes import router as jobs_router
-from wotbot.jobs.service import JobService
 from wotbot.panels.router import router as panels_router
 from wotbot.search.router import router as search_router
 from wotbot.tenants.router import router as tenants_router
@@ -163,12 +160,6 @@ async def lifespan(app: FastAPI):
 
             app.state.settings = settings
             app.state.agent_settings = settings
-            job_service = JobService(settings)
-            await job_service.start()
-            app.state.service = job_service
-            set_active_job_service(job_service)
-            logger.info("Job API started")
-
             try:
                 async with AsyncExitStack() as stack:
                     if settings.a2a_enabled or settings.mcp_enabled:
@@ -192,8 +183,6 @@ async def lifespan(app: FastAPI):
             finally:
                 app.state.a2a_runtime = None
                 app.state.agent_runtime = None
-                set_active_job_service(None)
-                await job_service.stop()
                 app.state.checkpointer = None
                 app.state.graph = None
     finally:
@@ -208,7 +197,6 @@ app.include_router(me_router)
 app.include_router(search_router)
 app.include_router(things_router)
 app.include_router(api_keys_router)
-app.include_router(jobs_router)
 app.include_router(wot_runtime_router)
 app.include_router(discovery_router)
 app.include_router(panels_router)

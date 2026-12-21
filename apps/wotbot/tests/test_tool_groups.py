@@ -98,14 +98,8 @@ class ToolGroupsTestCase(unittest.TestCase):
             [
                 _tool("run_code"),
                 _tool("get_current_time"),
-                _tool("ask_job_user"),
-                _tool("submit_job_record"),
                 _tool("discover_external"),
                 _tool("onboard_candidate"),
-                _tool("create_prompt_job"),
-                _tool("create_analysis_job"),
-                _tool("list_jobs"),
-                _tool("run_job_now"),
                 _tool("create_virtual_thing"),
                 _tool("add_virtual_property"),
                 _tool("add_virtual_action"),
@@ -118,8 +112,6 @@ class ToolGroupsTestCase(unittest.TestCase):
 
         self.assertEqual(grouped.run_code.name, "run_code")
         self.assertEqual(grouped.get_current_time.name, "get_current_time")
-        self.assertEqual(grouped.ask_job_user.name, "ask_job_user")
-        self.assertEqual(grouped.submit_job_record.name, "submit_job_record")
         self.assertEqual(
             [tool.name for tool in grouped.external_discovery_tools],
             ["discover_external", "onboard_candidate"],
@@ -134,15 +126,6 @@ class ToolGroupsTestCase(unittest.TestCase):
                 "activate_virtual_thing",
                 "delete_virtual_thing",
                 "emit_virtual_thing_event",
-            ],
-        )
-        self.assertEqual(
-            [tool.name for tool in grouped.job_tools],
-            [
-                "create_prompt_job",
-                "create_analysis_job",
-                "list_jobs",
-                "run_job_now",
             ],
         )
 

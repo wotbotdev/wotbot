@@ -29,10 +29,6 @@ Analysis covers data reachable through Things already in the catalog; asking \
 what an external source offers before anything is onboarded is **discovery**. \
 Finding a Thing at or from a named provider or source is **discovery** even when \
 the user also wants it analysed; discovery onboards it and hands off.
-- **jobs**: Create, list, inspect, run, debug, delete, or explain automation jobs. \
-This includes time-based jobs, event-based jobs, prompt jobs, analysis jobs, \
-job status, job run history, job "last result" questions, and user-facing \
-notifications, reminders, or actions that should happen when a condition is met.
 - **virtual_things**: Create, update, delete, disable, debug, or test standalone \
 computed/synthetic/virtual Things, including computed properties, computed \
 actions, emitted events, reusable threshold-crossing virtual events, and handler bindings.
@@ -52,14 +48,11 @@ afield. \
 Do NOT use for virtual/computed Things (use virtual_things) or for searching \
 existing Things (any other intent can search the local catalog).
 
-If a request mixes immediate Thing control with creating an automation for later, \
-classify as **jobs**.
-If a request asks for a durable computed/synthetic/virtual Thing rather than a \
-scheduled automation job, classify as **virtual_things**.
-If the user says "notify me", "alert me", "remind me", or asks to run a real \
-action when a condition is met, classify as **jobs**. If the user asks to expose \
-that condition as a reusable virtual event/property Thing, classify as \
-**virtual_things**.
+WoTBot does not schedule work, send notifications, or run anything later by \
+itself. If the user asks to expose a condition or a recurring computation as a \
+reusable virtual event or property Thing, classify as **virtual_things**. Any \
+other request to schedule, remind, notify, or act later is **chat**, which \
+explains that an external scheduler can call WoTBot or the Thing API.
 Any request to build, create, or make a UI, panel, dashboard, widget, or \
 interface backed by registered Things is **control** (to operate Things) or \
 **analysis** (to view data) — never chat.

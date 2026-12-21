@@ -15,10 +15,8 @@ from wotbot.agent.builder import _tool_error_message
 from wotbot.agent.nodes import _active_tools_for_config, _with_caller_context
 from wotbot.agent.tool_access import TOOL_SCOPES, rights_note, tool_allowed
 from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS, wot_registry
-from wotbot.agent.tools.ask_job_user import ask_job_user
 from wotbot.agent.tools.get_current_time import get_current_time
 from wotbot.agent.tools.route_to import make_route_to_tool
-from wotbot.agent.tools.submit_job_record import submit_job_record
 from wotbot.auth import actor as actor_module
 from wotbot.auth.actor import OPERATOR, Actor, actor_for, actor_for_caller, actor_scope
 from wotbot.auth.models import User
@@ -32,8 +30,6 @@ ADMIN = Actor(scopes=frozenset(ROLE_SCOPES["admin"]), user_id="u-admin")
 ALL_TOOLS = [
     *LOCAL_TOOLS,
     *REGISTRY_TOOLS,
-    ask_job_user,
-    submit_job_record,
     make_route_to_tool(),
 ]
 # Offered to members; each call needs the Thing shared with them for use.
@@ -67,7 +63,7 @@ def test_members_may_read_and_search_but_not_change_things_or_use_sources() -> N
         "things_get",
         "wot_read_property",
         "run_code",
-        "create_prompt_job",
+        "create_web_interface",
         *OPERATE,
     } <= allowed
     assert allowed & CHANGES == set()

@@ -21,26 +21,6 @@ services:
       REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://localhost:8123}"
     command: ["wotbot", "serve", "--reload"]
 
-  job-worker:
-    <<: *wotbot-build
-    volumes:
-      - ../apps/wotbot/src:/app/src:cached
-      - ../apps/wotbot/tests:/app/tests:cached
-    environment:
-      LOG_LEVEL: "DEBUG"
-      PYTHONPATH: "/app/src"
-    command: ["wotbot", "job-worker"]
-
-  job-scheduler:
-    <<: *wotbot-build
-    volumes:
-      - ../apps/wotbot/src:/app/src:cached
-      - ../apps/wotbot/tests:/app/tests:cached
-    environment:
-      LOG_LEVEL: "DEBUG"
-      PYTHONPATH: "/app/src"
-    command: ["wotbot", "job-scheduler"]
-
   thing-indexer:
     <<: *wotbot-build
     volumes:

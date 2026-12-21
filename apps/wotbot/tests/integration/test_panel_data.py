@@ -20,7 +20,7 @@ from wotbot.panels.models import PanelData
 from wotbot.panels.router import router
 from wotbot.panels.service import PanelService
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("jobs_integration_environment")]
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("integration_environment")]
 
 
 def snapshot(value):

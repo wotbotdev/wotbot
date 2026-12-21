@@ -6,8 +6,7 @@ from typing import Any
 
 import redis.asyncio as redis
 
-from wotbot.jobs.stream import parse_runtime_stream_fields
-from wotbot.runtime_events import decode_runtime_payload
+from wotbot.runtime_events import decode_runtime_payload, parse_runtime_stream_fields
 
 RELAYED_RUNTIME_EVENT_TYPES = {"property_observed", "event_received"}
 _CURSOR = re.compile(r"(\d+-\d+|0)")

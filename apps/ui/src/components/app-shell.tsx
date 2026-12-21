@@ -5,20 +5,13 @@ import { usePathname } from 'next/navigation';
 import { AppSidebar } from '@/components/chat-sidebar';
 import { SiteHeader, type BreadcrumbSegment } from '@/components/site-header';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
-import { fetchJob } from '@/lib/jobs-api';
 import { fetchThing } from '@/lib/things-api';
 
-type RecordBreadcrumbTarget =
-  | {
-      href: string;
-      id: string;
-      kind: 'job';
-    }
-  | {
-      href: string;
-      id: string;
-      kind: 'thing';
-    };
+type RecordBreadcrumbTarget = {
+  href: string;
+  id: string;
+  kind: 'thing';
+};
 
 function decodePathSegment(segment: string) {
   try {
@@ -47,15 +40,6 @@ function getRecordBreadcrumbTarget(
     };
   }
 
-  if (section === 'jobs' && rawId !== 'new') {
-    const id = decodePathSegment(rawId);
-    return {
-      href: `/jobs/${encodeURIComponent(id)}`,
-      id,
-      kind: 'job',
-    };
-  }
-
   return null;
 }
 
@@ -75,10 +59,7 @@ function useRecordBreadcrumbLabel(target: RecordBreadcrumbTarget | null) {
 
     let cancelled = false;
 
-    const request =
-      kind === 'job'
-        ? fetchJob(id).then((job) => job.name)
-        : fetchThing(id).then((thing) => thing.title);
+    const request = fetchThing(id).then((thing) => thing.title);
 
     void request
       .then((nextLabel) => {
@@ -124,28 +105,6 @@ function useBreadcrumbs(): BreadcrumbSegment[] {
     }
   } else if (pathname.startsWith('/sources')) {
     segments.push({ label: 'Sources', href: '/sources' });
-  } else if (pathname.startsWith('/jobs')) {
-    segments.push({ label: 'Jobs', href: '/jobs' });
-
-    if (pathname === '/jobs/new') {
-      segments.push({ label: 'Create' });
-    } else if (target?.kind === 'job' && pathname.endsWith('/edit')) {
-      segments.push({
-        label: recordLabel ?? 'Job detail',
-        href: target.href,
-      });
-      segments.push({ label: 'Edit' });
-    } else if (target?.kind === 'job' && pathname.endsWith('/thread')) {
-      segments.push({
-        label: recordLabel ?? 'Job detail',
-        href: target.href,
-      });
-      segments.push({ label: 'Thread' });
-    } else if (target?.kind === 'job') {
-      segments.push({ label: recordLabel ?? 'Job detail' });
-    } else if (pathname !== '/jobs') {
-      segments.push({ label: 'Detail' });
-    }
   } else if (pathname.startsWith('/panels')) {
     segments.push({ label: 'Panels', href: '/panels' });
   } else if (pathname.startsWith('/settings')) {

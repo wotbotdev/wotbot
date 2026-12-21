@@ -190,8 +190,6 @@ class TenantAccessTestCase(unittest.TestCase):
                     "discover_external",
                     "wot_invoke_action",
                     "run_code",
-                    "create_analysis_job",
-                    "list_jobs",
                     "create_virtual_thing",
                 ):
                     self.assertEqual(tool_allowed(name), tenant_id == "beta", name)
@@ -216,112 +214,65 @@ class TenantAccessTestCase(unittest.TestCase):
         )
         self.assertEqual(client.get("/api/me", headers=member).status_code, 200)
 
-    def test_suspension_filters_scheduler_and_invalidates_queued_runs(self):
-        from unittest.mock import AsyncMock, Mock
+    def test_suspension_cancels_the_running_turns_of_that_tenant_only(self):
+        from unittest.mock import Mock
 
-        from wotbot.jobs.executor import JobExecutor
-        from wotbot.jobs.resources.manager import JobResourceManager
-        from wotbot.jobs.schedule import scheduled_task_for_job
-        from wotbot.jobs.schemas import CreateJobRequest
-        from wotbot.jobs.stores import JobStore
+        from wotbot.threads.store import create_thread
 
         admin = self._bearer(self._key("default", ["platform:manage"]))
         client = self._client()
-        repo = JobStore()
-        schedules = AsyncMock()
         client.app.state.run_registry = Mock()
-        client.app.state.agent_runtime = SimpleNamespace(subscriptions=AsyncMock())
-        client.app.state.service = JobResourceManager(
-            repo=repo, runtime_client=AsyncMock(), schedule_manager=schedules, record_store=Mock()
-        )
-        request = CreateJobRequest.model_validate(
-            {
-                "name": "summary",
-                "created_from_thread_id": "thread",
-                "action": {"kind": "prompt", "prompt": "Summarize"},
-                "trigger": {
-                    "kind": "time",
-                    "schedule": {"kind": "interval", "interval_seconds": 60},
-                },
-                "output": {"kind": "narrative"},
-            }
-        )
-
-        def create(name):
+        for name in ("alpha", "beta"):
             with tenant_scope(name):
-                return asyncio.run(repo.create_job(request, next_run_at=None, subscription_id=None))
-
-        def scheduled():
-            return {job.id: job for job in asyncio.run(repo.list_enabled_time_jobs())}
+                create_thread(thread_id=f"{name}-chat")
 
         def patch(body):
             response = client.patch("/api/tenants/alpha", headers=admin, json=body)
             self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
 
-        alpha, beta = create("alpha"), create("beta")
-        queued = scheduled_task_for_job(alpha).kwargs
-        worker = JobExecutor(get_settings(), repo=repo)
-        self.assertEqual(set(scheduled()), {alpha.id, beta.id})
-        patch({"status": "suspended"})
-        schedules.remove_job.assert_awaited_once_with(alpha.id)
-        schedules.add_job.assert_not_awaited()
-        client.app.state.run_registry.cancel.assert_called_once_with(alpha.job_thread_id)
-        client.app.state.agent_runtime.subscriptions.sweep.assert_awaited_once()
-        self.assertEqual(set(scheduled()), {beta.id})
-        self.assertFalse(asyncio.run(worker.run_job(**queued))["ok"])
-        patch({"status": "active"})
-        self.assertEqual(schedules.add_job.await_args.args[0].id, alpha.id)
-        self.assertEqual(set(scheduled()), {alpha.id, beta.id})
-        self.assertEqual(scheduled()[beta.id].queue_revision, 0)
-        self.assertNotEqual(scheduled_task_for_job(scheduled()[alpha.id]).kwargs, queued)
-        # Simulate the worker reading a job before suspension and taking its
-        # row lock only after reactivation. Neither source may start a run.
-        from unittest.mock import patch as mock_patch
-
-        with mock_patch.object(repo, "get_job", return_value=alpha):
-            for source in ("time", "user_reply"):
-                stale = {**queued["trigger"], "source": source}
-                self.assertIn(
-                    "queued before", asyncio.run(worker.run_job(alpha.id, stale))["error"]
-                )
-        with tenant_scope("alpha"):
-            self.assertEqual(asyncio.run(repo.count_job_runs(alpha.id)), 0)
-        patch({"features": {"automation": False}})
-        self.assertEqual(set(scheduled()), {beta.id})
-        patch({"features": {"automation": True}})
-        self.assertEqual(set(scheduled()), {alpha.id, beta.id})
+        self.assertFalse(patch({"status": "suspended"})["sync_pending"])
+        client.app.state.run_registry.cancel.assert_called_once_with("alpha-chat")
+        self.assertFalse(patch({"status": "active"})["sync_pending"])
+        # Features change nothing that runs, so they need no reconciliation.
+        self.assertFalse(patch({"features": {"panels": False}})["sync_pending"])
+        client.app.state.run_registry.cancel.assert_called_once()
 
     def test_policy_sync_retries_and_only_acknowledges_the_revision_it_applied(self):
-        from unittest.mock import AsyncMock
+        from unittest.mock import Mock
+
         from wotbot.tenants.reconciliation import retry_pending
         from wotbot.tenants.store import update_tenant
+        from wotbot.threads.store import create_thread
 
         client = self._client()
         admin = self._bearer(self._key("default", ["platform:manage"]))
         path = "/api/tenants/alpha"
-        sync = AsyncMock(side_effect=RuntimeError("Redis unavailable"))
-        client.app.state.service = SimpleNamespace(reconcile_tenant=sync)
-        response = client.patch(path, headers=admin, json={"features": {"automation": False}})
+        with tenant_scope("alpha"):
+            create_thread(thread_id="alpha-chat")
+        cancel = Mock(side_effect=RuntimeError("runtime unavailable"))
+        client.app.state.run_registry = SimpleNamespace(cancel=cancel)
+        response = client.patch(path, headers=admin, json={"status": "suspended"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.json()["sync_pending"])
-        self.assertFalse(response.json()["features"]["automation"])
-        sync.assert_awaited_once_with("alpha")
+        cancel.assert_called_once_with("alpha-chat")
 
-        async def edit_while_syncing(tenant_id):
+        def edit_while_syncing(_thread_id):
             with self.sessions() as session:
-                update_tenant(session, tenant_id, features={"automation": True})
+                update_tenant(session, "alpha", status="active")
                 session.commit()
 
-        sync.side_effect = edit_while_syncing
+        cancel.side_effect = edit_while_syncing
         asyncio.run(retry_pending(client.app.state))
         self.assertTrue(client.get(path, headers=admin).json()["sync_pending"])
-        sync.side_effect = None
+        cancel.side_effect = None
+        # The pending revision is now the reactivation: nothing to cancel.
         asyncio.run(retry_pending(client.app.state))
         record = client.get(path, headers=admin).json()
         self.assertFalse(record["sync_pending"])
-        self.assertTrue(record["features"]["automation"])
+        self.assertEqual(record["status"], "active")
         asyncio.run(retry_pending(client.app.state))
-        self.assertEqual(sync.await_count, 3)
+        self.assertEqual(cancel.call_count, 2)
 
     def test_offboarding_excludes_concurrent_thread_creation(self):
         from sqlalchemy.exc import OperationalError, IntegrityError
@@ -523,10 +474,9 @@ class TenantAccessTestCase(unittest.TestCase):
             session.commit()
             self.assertIsNone(get_tenant(session, "beta"))
 
-    def test_tenants_with_jobs_panels_or_virtual_things_are_kept_and_chats_go_with_them(
+    def test_tenants_with_panels_or_virtual_things_are_kept_and_chats_go_with_them(
         self,
     ) -> None:
-        from wotbot.jobs.db import JobRecord
         from wotbot.panels.models import Panel
         from wotbot.threads.models import Thread
 
@@ -544,9 +494,9 @@ class TenantAccessTestCase(unittest.TestCase):
         with tenant_scope("beta"), self.sessions() as session:
             session.execute(text("DELETE FROM virtual_things"))
             session.commit()
-        # Jobs and panels are counted the same way.
+        # Panels are counted the same way.
         with self.sessions() as session, all_tenants_scope():
-            for model in (JobRecord, Panel):
+            for model in (Panel,):
                 count = session.scalar(
                     select(func.count()).select_from(model).where(model.tenant_id == "beta")
                 )

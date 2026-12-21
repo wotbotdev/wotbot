@@ -2,7 +2,6 @@ export const featureLabels = {
   external_discovery: 'External discovery',
   thing_operations: 'Write properties and invoke actions',
   code_execution: 'Python execution',
-  automation: 'Automation jobs',
   virtual_things: 'Virtual Things',
   panels: 'Generated panels',
 };

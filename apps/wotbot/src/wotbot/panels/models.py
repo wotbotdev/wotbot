@@ -42,7 +42,7 @@ class Panel(TenantScoped, Base):
     )
     data: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict)
     source_thread_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Who made the panel (see panels/access.py). Plain IDs like a job's owner:
+    # Who made the panel (see panels/access.py). Plain IDs:
     # when the user or key is gone, the panel stays for admins.
     owner_user_id: Mapped[str | None] = mapped_column(Text)
     owner_api_key_id: Mapped[str | None] = mapped_column(Text)

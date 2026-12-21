@@ -1,7 +1,7 @@
 import { httpClient, httpJson } from '@/lib/http-client';
 
 export type VirtualAffordanceType = 'property' | 'action' | 'event';
-export type VirtualBindingKind = 'record' | 'computed' | 'emitted';
+export type VirtualBindingKind = 'computed' | 'emitted';
 export type VirtualThingStatus = 'active' | 'disabled';
 
 export interface VirtualThingCapability {

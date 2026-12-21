@@ -45,7 +45,7 @@ Acquisition is the sequence negotiate, poll to FINALIZED or VERIFIED, request
 transfer, poll to STARTED or COMPLETED, then read the endpoint data reference.
 Two consequences matter. It is slow and bounded by ``poll_timeout_seconds``,
 which is why the request budget is raised to 128 and why it should eventually
-run as a job rather than inside a request. And the reference carries a
+run in the background rather than inside a request. And the reference carries a
 short-lived bearer secret, so its header name is validated against a denylist
 and a token grammar before use, and its expiry becomes the download's TTL.
 """

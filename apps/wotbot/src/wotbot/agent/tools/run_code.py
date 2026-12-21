@@ -23,7 +23,7 @@ async def run_code(code: str, config: RunnableConfig) -> dict:
     Inspect affordances first. import wot exposes synchronous read_property,
     write_property and invoke_action calls; do not await them. pandas, numpy,
     matplotlib and plotly are available. Imports and variables persist until
-    the session is evicted; jobs and virtual handlers use separate sessions.
+    the session is evicted; virtual Thing handlers use separate sessions.
 
     Keep datasets in Python and print summaries or small samples. Capture charts
     with fig.show() or plt.show(), images with save_image(image), and export files

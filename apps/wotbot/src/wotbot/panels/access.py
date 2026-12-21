@@ -1,7 +1,7 @@
 """Who may see a panel.
 
 Panels are private to whoever made them, in a chat or through the agent API
-(a key a user created counts as that user), as jobs are. People who manage
+(a key a user created counts as that user). People who manage
 Things (tenant admins) and platform managers (such as the UI server's own
 credential, which panel hosts render with) see every panel, including those
 without an owner: made without sign-in, or before panels had owners.

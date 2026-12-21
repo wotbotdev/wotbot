@@ -1,12 +1,12 @@
 # Code Executor
 
-`code-executor` is the internal Python execution service used by the wotbot agent's `run_code` tool, analysis jobs, and virtual Thing handlers. It runs Python snippets in long-lived per-session worker processes, captures stdout and chart/image artifacts, and returns compact results to `wotbot`.
+`code-executor` is the internal Python execution service used by the wotbot agent's `run_code` tool and virtual Thing handlers. It runs Python snippets in long-lived per-session worker processes, captures stdout and chart/image artifacts, and returns compact results to `wotbot`.
 
 ## What This Service Owns
 
 - Python execution for analysis workflows.
 - Virtual Thing computed-property, computed-action, and emitted-event handler execution.
-- One worker process per chat thread, job, or virtual Thing handler session.
+- One worker process per chat thread or virtual Thing handler session.
 - Session-local variables and imports that survive successful calls.
 - Matplotlib, Plotly, and explicit image artifact capture.
 - Cleanup of idle sessions and expired artifacts.
@@ -16,19 +16,19 @@ The UI never executes Python directly, and browsers should not call this service
 ## Runtime Shape
 
 ```text
-wotbot run_code / jobs / virtual Thing dispatcher
+wotbot run_code / virtual Thing dispatcher
   -> code-executor
      -> session worker process
      -> stdout / image / Plotly artifacts
-  -> wotbot tool result / job result / handler result
+  -> wotbot tool result / handler result
   -> UI artifact renderer when artifacts are present
 ```
 
-Chat turns use the thread id as the code-executor session id so analysis state follows the conversation. Jobs and virtual Thing bindings use their own stable session ids.
+Chat turns use the thread id as the code-executor session id so analysis state follows the conversation. Virtual Thing bindings use their own stable session ids.
 
 ## Device Access
 
-Executed code reaches devices through the `wot` module (`read_property`, `write_property`, `invoke_action`). It holds no service credential. Each `POST /execute` carries a `wot_token` that `wotbot` issues for that execution: it acts for whoever runs the code (the chat user, a job's owner, a virtual Thing) in their tenant, and allows at most reading and operating Things, within that person's rights. The `wot` client sends its calls with this token to `wotbot`'s runtime routes (`WOTBOT_URL` + `/api/wot/runtime/...`), which check it like any other credential. The token is only set while its execution runs, and `wotbot` revokes it as soon as the execution returns. Without a token, device calls fail.
+Executed code reaches devices through the `wot` module (`read_property`, `write_property`, `invoke_action`). It holds no service credential. Each `POST /execute` carries a `wot_token` that `wotbot` issues for that execution: it acts for whoever runs the code (the chat user, an API key's owner, a virtual Thing) in their tenant, and allows at most reading and operating Things, within that person's rights. The `wot` client sends its calls with this token to `wotbot`'s runtime routes (`WOTBOT_URL` + `/api/wot/runtime/...`), which check it like any other credential. The token is only set while its execution runs, and `wotbot` revokes it as soon as the execution returns. Without a token, device calls fail.
 
 ## Session Model
 
@@ -42,15 +42,14 @@ This gives the agent practical rollback behavior without resetting the whole ses
 
 `POST /execute` returns an explicit `ok` status. Python failures return `ok: false`,
 a bounded `error` summary, and completed `wot_calls`, even when stdout is truncated.
-Failed runs discard generated artifacts, records and reports. Rolling back Python
+Failed runs discard generated artifacts. Rolling back Python
 state does not undo device actions that already completed.
 
 The backend retries only connection/pool failures before sending a request. Lost
 responses, read/write transport failures and HTTP errors never automatically replay
 code. An uncertain outcome asks the caller to inspect device state before retrying.
 Deploy the executor and backend together: the backend requires a boolean `ok` in
-execution responses and treats missing status as an uncertain outcome. Analysis
-jobs record explicit Python failures as failed runs without storing output records.
+execution responses and treats missing status as an uncertain outcome.
 
 ## Execution Environment
 
@@ -65,15 +64,6 @@ Workers preload common analysis tools:
 - a small `wot` helper client for runtime reads, writes, and action invocation
 
 Installed packages are defined in [`pyproject.toml`](./pyproject.toml).
-
-Analysis jobs can call `report("...")` for a summary and
-`store_record(data, raw_input=None, confidence=None)` at most once per run to
-produce a structured record. `data` must be a JSON-serializable dictionary matching
-the job's record schema. `raw_input` accepts text or JSON-serializable source data;
-objects, arrays and other non-text values are serialized as JSON text for storage.
-`confidence` is an optional finite number. Invalid transport values fail during
-execution and discard the run's outputs; wotbot validates the job-specific schema
-and persists the record after successful execution.
 
 ## Artifacts
 
@@ -107,7 +97,7 @@ The authenticated `/artifacts/{id}/metadata` route describes an artifact;
 `/artifacts/{id}/content` returns its original bytes as an attachment. The existing
 `/artifacts/{id}` route also serves new exports as attachments, including JSON
 and HTML, while legacy charts retain their preview behavior. The UI streams
-downloads and displays filenames, sizes and expiry in chat and jobs.
+downloads and displays filenames, sizes and expiry in chat.
 
 Each artifact belongs to the tenant it was made for. WoTBot names the tenant as
 `owner` when it runs code or stores an interface, and as `X-Artifact-Owner` when it
@@ -152,7 +142,7 @@ The server also keeps its secrets out of reach of executed code:
 - Workers start as fresh interpreters, holding none of the server's memory, with only an allowlist of environment variables (`PATH`, `HOME`, locale, a few Python and Matplotlib settings; see `SANDBOX_ENV_NAMES` in [`constants.py`](./code_executor/constants.py)).
 - The server marks itself non-dumpable, so its `/proc` entries (environment with `INTERNAL_API_KEY`, memory) are unreadable to other processes of that user.
 - The container has no init process holding the environment; the server adopts and reaps the worker processes it retires. Start it with `python -m code_executor`, which also covers the `--reload` supervisor.
-- Compose gives the container only the settings it needs (no `env_file`) and puts it on its own internal `sandbox` network, which only its callers (wotbot, job-worker, ui) share. Code cannot reach the database, Valkey or the WoT runtime.
+- Compose gives the container only the settings it needs (no `env_file`) and puts it on its own internal `sandbox` network, which only its callers (wotbot, ui) share. Code cannot reach the database, Valkey or the WoT runtime.
 - Device access goes through WoTBot with a per-execution token (see [Device Access](#device-access)).
 
 User code still runs through Python `exec(...)`, can import installed packages, and can call the services on the `sandbox` network, which require their own credentials.

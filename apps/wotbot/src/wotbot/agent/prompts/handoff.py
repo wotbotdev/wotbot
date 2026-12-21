@@ -1,6 +1,6 @@
 """Prompt snippet enabling branch-to-branch handoff.
 
-Appended to the action-branch system prompts (control, analysis, jobs,
+Appended to the action-branch system prompts (control, analysis,
 virtual_things, discovery) only when ``agent_handoff_enabled`` is set. It tells the model
 how to continue into another branch via the ``route_to`` tool.
 """
@@ -20,7 +20,6 @@ to find and onboard it from its source; never continue with a different Thing.
 Valid intents:
 - **control**: perform a Thing action or build a control panel/widget.
 - **analysis**: read, explore, visualise, or compute over Thing/graph data.
-- **jobs**: create, inspect, run, or debug an automation job.
 - **virtual_things**: create, update, or test a computed/virtual Thing.
 - **discovery**: find and onboard a Thing from a registered external source.
 

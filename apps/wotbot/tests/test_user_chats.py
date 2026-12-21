@@ -26,7 +26,6 @@ from wotbot.core.database import (
     get_sqlalchemy_engine,
     init_db,
 )
-from wotbot.jobs.routes import router as jobs_router
 from wotbot.tenants import tenant_scope
 from wotbot.tenants.store import create_tenant
 from wotbot.threads.routes import create_threads_router
@@ -76,7 +75,6 @@ class UserChatsTestCase(unittest.TestCase):
                 get_settings=lambda: None,
             )
         )
-        app.include_router(jobs_router)
         app.include_router(config_router)
         self.client = TestClient(app)
 

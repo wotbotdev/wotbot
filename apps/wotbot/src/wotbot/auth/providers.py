@@ -99,7 +99,7 @@ def principal_for_account(session, account: UserAccount) -> User:
 
 
 def get_account_principal(user_id: str, *, session_factory=None) -> User | None:
-    """Whom work without a signed-in person acts for, such as a job of theirs.
+    """Whom work without a signed-in person acts for, such as a key of theirs.
 
     None if the account was deleted or deactivated, or is paused.
     """

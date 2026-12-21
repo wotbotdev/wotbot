@@ -11,11 +11,9 @@ from wotbot.agent.intents import INTENTS
 from wotbot.agent.nodes import (
     WotbotState,
     make_analysis_node,
-    make_background_job_node,
     make_control_node,
     make_discovery_node,
     make_dispatch_node,
-    make_jobs_node,
     make_respond_node,
     make_router_node,
     make_virtual_things_node,
@@ -116,34 +114,17 @@ def build_graph(
     web_interface_tools = (
         [local_tool_groups.create_web_interface] if local_tool_groups.create_web_interface else []
     )
-    job_runtime_tools = [
-        tool
-        for tool in (
-            local_tool_groups.ask_job_user,
-            local_tool_groups.submit_job_record,
-        )
-        if tool
-    ]
-    respond_tools = [local_tool_groups.get_current_time, *job_runtime_tools]
+    respond_tools = [local_tool_groups.get_current_time]
     control_tools = (
         registry_tool_groups.discovery_and_inspect
         + registry_tool_groups.runtime
         + web_interface_tools
-        + job_runtime_tools
     )
     analysis_tools = (
         registry_tool_groups.discovery_and_inspect
         + registry_tool_groups.runtime_read
         + [local_tool_groups.run_code, local_tool_groups.get_current_time]
         + web_interface_tools
-        + job_runtime_tools
-    )
-    jobs_tools = (
-        registry_tool_groups.discovery_and_inspect
-        + registry_tool_groups.runtime_read
-        + [local_tool_groups.run_code, local_tool_groups.get_current_time]
-        + job_runtime_tools
-        + local_tool_groups.job_tools
     )
     virtual_things_tools = (
         registry_tool_groups.discovery_and_inspect
@@ -156,7 +137,6 @@ def build_graph(
         + registry_tool_groups.discovery_authoring
         + registry_tool_groups.runtime
         + local_tool_groups.external_discovery_tools
-        + job_runtime_tools
     )
 
     # When handoff is enabled, give the action branches the route_to tool so they
@@ -167,7 +147,6 @@ def build_graph(
     if handoff_enabled:
         control_tools = control_tools + [make_route_to_tool("control")]
         analysis_tools = analysis_tools + [make_route_to_tool("analysis")]
-        jobs_tools = jobs_tools + [make_route_to_tool("jobs")]
         virtual_things_tools = virtual_things_tools + [make_route_to_tool("virtual_things")]
         discovery_tools = discovery_tools + [make_route_to_tool("discovery")]
         handoff_note = HANDOFF_PROMPT
@@ -206,7 +185,6 @@ def build_graph(
                 {
                     "control": "control_llm",
                     "analysis": "analysis_llm",
-                    "jobs": "jobs_llm",
                     "virtual_things": "virtual_things_llm",
                     "discovery": "discovery_llm",
                 },
@@ -217,12 +195,6 @@ def build_graph(
     graph.add_edge(START, "router")
 
     for branch in (
-        (
-            "jobs_llm",
-            "jobs_tools",
-            make_jobs_node,
-            jobs_tools,
-        ),
         (
             "virtual_things_llm",
             "virtual_things_tools",
@@ -290,65 +262,4 @@ def build_graph(
 
     graph.add_edge("device_summary", END)
 
-    return graph.compile(checkpointer=checkpointer)
-
-
-def build_background_job_graph(
-    llm: ChatOpenAI,
-    registry_tools: list[Any],
-    local_tools: list[Any],
-    max_tokens: int,
-    checkpointer=None,
-    parallel_tool_calls: bool = True,
-    agent_system_prompt_extra: str = "",
-):
-    """Build and compile the compact graph used by background prompt jobs."""
-    registry_tool_groups = partition_registry_tools(registry_tools)
-    local_tool_groups = group_local_tools(local_tools)
-    job_tools = (
-        registry_tool_groups.discovery_and_inspect
-        + registry_tool_groups.runtime
-        + [local_tool_groups.run_code, local_tool_groups.get_current_time]
-        + [
-            tool
-            for tool in (
-                local_tool_groups.ask_job_user,
-                local_tool_groups.submit_job_record,
-            )
-            if tool
-        ]
-    )
-
-    graph = StateGraph(WotbotState)
-    graph.add_node(
-        "job_llm",
-        make_background_job_node(
-            llm,
-            job_tools,
-            max_tokens,
-            parallel_tool_calls=parallel_tool_calls,
-            response_instructions=_agent_prompt_extra(agent_system_prompt_extra),
-        ),
-    )
-    graph.add_node(
-        "job_tools",
-        ToolNode(job_tools, handle_tool_errors=_tool_error_message),
-    )
-    graph.add_edge(START, "job_llm")
-    graph.add_conditional_edges(
-        "job_llm",
-        tools_condition,
-        {
-            "tools": "job_tools",
-            END: END,
-        },
-    )
-    graph.add_conditional_edges(
-        "job_tools",
-        _after_tool_node("job_llm"),
-        {
-            "job_llm": "job_llm",
-            END: END,
-        },
-    )
     return graph.compile(checkpointer=checkpointer)

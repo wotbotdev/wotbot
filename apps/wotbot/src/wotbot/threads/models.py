@@ -18,7 +18,6 @@ DEFAULT_THREAD_TITLE = "New Chat"
 
 class ThreadKind(StrEnum):
     CHAT = "chat"
-    JOB = "job"
     A2A = "a2a"
     MCP_RAW = "mcp_raw"
 
@@ -26,7 +25,7 @@ class ThreadKind(StrEnum):
 class Thread(Base):
     __tablename__ = "threads"
     __table_args__ = (
-        CheckConstraint("kind IN ('chat', 'job', 'a2a', 'mcp_raw')", name="ck_threads_kind"),
+        CheckConstraint("kind IN ('chat', 'a2a', 'mcp_raw')", name="ck_threads_kind"),
         Index("idx_threads_updated_at", "updated_at", "created_at"),
         Index("idx_threads_visible_kind", "kind", "visible", "updated_at"),
     )
@@ -41,7 +40,6 @@ class Thread(Base):
         default=ThreadKind.CHAT.value,
     )
     visible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    job_id: Mapped[str | None] = mapped_column(String)
     # Which API key owns this conversation. Set for external assistant and raw contexts.
     owner_api_key_id: Mapped[str | None] = mapped_column(String, index=True)
     # The signed-in user whose chat this is; only they can see or continue it.
@@ -72,7 +70,6 @@ class ThreadRecord(TypedDict):
     updatedAt: str
     kind: str
     visible: bool
-    jobId: str | None
 
 
 class CreateThreadRequest(BaseModel):

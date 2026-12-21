@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import asyncio
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.settings import Settings
@@ -18,9 +18,6 @@ from wotbot.virtual_things.handler import (
 from wotbot.virtual_things.schemas import json_safe
 from wotbot.virtual_things.store import VirtualThingStore
 
-if TYPE_CHECKING:
-    from wotbot.jobs.records import VirtualRecordStore
-
 logger = logging.getLogger(__name__)
 
 _RESULT_PREFIX = RESULT_PREFIX
@@ -33,14 +30,10 @@ class VirtualThingDispatcher:
         self,
         *,
         store: VirtualThingStore | None = None,
-        record_store: VirtualRecordStore | None = None,
         code_executor: CodeExecutorClient | None = None,
         settings: Settings | None = None,
     ) -> None:
-        from wotbot.jobs.records import VirtualRecordStore
-
         self._store = store or VirtualThingStore()
-        self._record_store = record_store or VirtualRecordStore()
         self._settings = settings or Settings()
         self._code_executor = code_executor or CodeExecutorClient(self._settings)
         self._handler_runner = VirtualThingHandlerRunner(self._code_executor)
@@ -52,10 +45,8 @@ class VirtualThingDispatcher:
             affordance_name=property_name,
         )
         (await asyncio.to_thread(load_policy, binding.tenant_id)).require(
-            "virtual_things", *(["code_execution"] if binding.kind != "record" else [])
+            "virtual_things", "code_execution"
         )
-        if binding.kind == "record":
-            return self._record_store.read_property(thing_id, property_name)
         if binding.kind != "computed":
             raise KeyError(property_name)
 
@@ -95,10 +86,8 @@ class VirtualThingDispatcher:
         (await asyncio.to_thread(load_policy, binding.tenant_id)).require(
             "virtual_things",
             "thing_operations",
-            *(["code_execution"] if binding.kind != "record" else []),
+            "code_execution",
         )
-        if binding.kind == "record":
-            return self._record_store.invoke_action(thing_id, action_name, input_data)
         if binding.kind != "computed":
             raise KeyError(action_name)
         result = await self._handler_runner.run_handler(

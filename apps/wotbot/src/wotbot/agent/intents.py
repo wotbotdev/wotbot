@@ -29,12 +29,6 @@ _SKILLS = [
         "Analyze yesterday's energy use and create a dashboard.",
     ),
     (
-        "jobs",
-        "Automation jobs",
-        "Create, list, run or delete automation jobs using natural-language instructions or Python. Support one-time, recurring and event-triggered runs, including structured record collection.",
-        "Schedule the lights to turn off at 11 pm.",
-    ),
-    (
         "virtual_things",
         "Virtual Things",
         "Create and manage virtual Things with computed properties, Python actions and emitted events. Combine existing Thing capabilities and shared state into a reusable interface.",

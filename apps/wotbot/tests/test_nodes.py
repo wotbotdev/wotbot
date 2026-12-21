@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from pydantic import ValidationError
 
 from wotbot.agent.nodes import (
     IntentClassification,
@@ -20,10 +21,8 @@ from wotbot.agent.nodes import (
     _strip_ui_tool_data,
     _trim_conversation,
     make_analysis_node,
-    make_background_job_node,
     make_control_node,
     make_discovery_node,
-    make_jobs_node,
     make_respond_node,
     make_router_node,
     make_virtual_things_node,
@@ -90,8 +89,9 @@ class _FakeRouterLLM:
 
 
 class NodeMessageSanitizationTestCase(unittest.TestCase):
-    def test_router_schema_accepts_jobs_intent(self) -> None:
-        self.assertEqual(IntentClassification(intent="jobs").intent, "jobs")
+    def test_router_schema_rejects_the_retired_jobs_intent(self) -> None:
+        with self.assertRaises(ValidationError):
+            IntentClassification(intent="jobs")
 
     def test_router_schema_accepts_virtual_things_intent(self) -> None:
         self.assertEqual(
@@ -701,10 +701,8 @@ class SystemPromptExtensionTestCase(unittest.IsolatedAsyncioTestCase):
             make_respond_node,
             make_control_node,
             make_analysis_node,
-            make_jobs_node,
             make_virtual_things_node,
             make_discovery_node,
-            make_background_job_node,
         )
 
         for factory in factories:
@@ -741,7 +739,6 @@ class StableSystemPromptTestCase(unittest.IsolatedAsyncioTestCase):
             make_respond_node,
             make_control_node,
             make_analysis_node,
-            make_jobs_node,
             make_virtual_things_node,
         )
 

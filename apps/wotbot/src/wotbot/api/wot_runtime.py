@@ -35,7 +35,7 @@ from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 from wotbot.core.settings import Settings
-from wotbot.jobs.stream import parse_runtime_stream_fields
+from wotbot.runtime_events import parse_runtime_stream_fields
 
 logger = logging.getLogger(__name__)
 

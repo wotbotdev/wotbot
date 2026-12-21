@@ -175,10 +175,10 @@ class TenantRowSecurityTestCase(unittest.TestCase):
             role = connection.scalar(text("SELECT current_user"))
             quoted = engine.dialect.identifier_preparer.quote(role)
             connection.exec_driver_sql("RESET ROLE")
-            connection.exec_driver_sql(f"ALTER TABLE jobs OWNER TO {quoted}")
+            connection.exec_driver_sql(f"ALTER TABLE panels OWNER TO {quoted}")
             connection.exec_driver_sql(f"SET LOCAL ROLE {quoted}")
             with patch.object(engine, "connect", return_value=connection):
-                with self.assertRaisesRegex(TenantIsolationError, "jobs"):
+                with self.assertRaisesRegex(TenantIsolationError, "panels"):
                     verify_tenant_isolation(engine)
 
     def test_startup_check_refuses_unprotected_tables(self) -> None:
@@ -199,7 +199,9 @@ class TenantRowSecurityTestCase(unittest.TestCase):
             "group_management_delete on group_members": (
                 "DROP POLICY group_management_delete ON group_members"
             ),
-            "tenant_isolation on jobs": "ALTER POLICY tenant_isolation ON jobs USING (true)",
+            "tenant_isolation on panel_data": (
+                "ALTER POLICY tenant_isolation ON panel_data USING (true)"
+            ),
             "thing_sharing on thing_credentials": (
                 "ALTER POLICY thing_sharing ON thing_credentials WITH CHECK (true)"
             ),

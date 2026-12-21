@@ -74,7 +74,6 @@ class AgentAppRoutesTestCase(unittest.TestCase):
             a2a_enabled=False,
             mcp_enabled=False,
         )
-        fake_job_service = AsyncMock()
 
         async def exercise() -> None:
             with (
@@ -91,8 +90,6 @@ class AgentAppRoutesTestCase(unittest.TestCase):
                     return_value=FakeSaverContext(),
                 ),
                 patch.object(wotbot_app, "build_graph", return_value=fake_graph) as build_graph,
-                patch.object(wotbot_app, "JobService", return_value=fake_job_service),
-                patch.object(wotbot_app, "set_active_job_service"),
             ):
                 async with wotbot_app.lifespan(wotbot_app.app):
                     self.assertIs(wotbot_app.app.state.graph, fake_graph)
@@ -104,8 +101,7 @@ class AgentAppRoutesTestCase(unittest.TestCase):
                         build_graph.call_args.kwargs["agent_system_prompt_extra"],
                         "deployment guidance",
                     )
-                    fake_job_service.start.assert_awaited_once()
-                fake_job_service.stop.assert_awaited_once()
+                self.assertIsNone(wotbot_app.app.state.graph)
 
         asyncio.run(exercise())
 

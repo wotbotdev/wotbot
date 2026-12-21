@@ -43,7 +43,7 @@ def anyio_backend():
 
 
 @pytest.fixture
-def environment(jobs_integration_environment):
+def environment(integration_environment):
     from wotbot.core.database import get_connection_pool
 
     with get_connection_pool().connection() as connection:
@@ -202,7 +202,6 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
                 "chat",
                 "control",
                 "analysis",
-                "jobs",
                 "virtual_things",
                 "discovery",
             }
@@ -220,7 +219,7 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
                 assert task.history[-1].parts[0].text == f"{skill['id']} completed"
             assert ThreadStore().list() == []
             hidden = ThreadStore().list(include_hidden=True)
-            assert len(hidden) == 6 and all(t["kind"] == "a2a" and not t["visible"] for t in hidden)
+            assert len(hidden) == 5 and all(t["kind"] == "a2a" and not t["visible"] for t in hidden)
             result = await http.get(f"/a2a/v1/tasks/{task.id}")
             assert result.status_code == 200
             assert (

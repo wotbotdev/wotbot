@@ -37,7 +37,6 @@ def _to_record(thread: Thread) -> ThreadRecord:
         "updatedAt": thread.updated_at,
         "kind": thread.kind,
         "visible": thread.visible,
-        "jobId": thread.job_id,
     }
 
 
@@ -104,7 +103,6 @@ class ThreadStore:
         updated_at: str | None = None,
         kind: ThreadKind = ThreadKind.CHAT,
         visible: bool = True,
-        job_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> ThreadRecord:
         now = _now_iso()
@@ -123,7 +121,6 @@ class ThreadStore:
                     updated_at=record_updated_at,
                     kind=kind.value,
                     visible=visible,
-                    job_id=job_id,
                     owner_user_id=owner_user_id,
                 )
                 session.add(thread)
@@ -235,7 +232,6 @@ def create_thread(
     updated_at: str | None = None,
     kind: ThreadKind = ThreadKind.CHAT,
     visible: bool = True,
-    job_id: str | None = None,
     owner_user_id: str | None = None,
 ) -> ThreadRecord:
     return ThreadStore().create(
@@ -245,7 +241,6 @@ def create_thread(
         updated_at=updated_at,
         kind=kind,
         visible=visible,
-        job_id=job_id,
         owner_user_id=owner_user_id,
     )
 

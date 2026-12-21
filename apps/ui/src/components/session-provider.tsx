@@ -18,7 +18,6 @@ export type TenantFeature =
   | 'external_discovery'
   | 'thing_operations'
   | 'code_execution'
-  | 'automation'
   | 'virtual_things'
   | 'panels';
 
@@ -33,7 +32,7 @@ export interface CurrentUser {
   tenant_id: string | null;
   auth_type: string;
   role: string | null;
-  /** Their API keys and jobs pause after so many days without a sign-in. */
+  /** Their API keys pause after so many days without a sign-in. */
   pause_after_days?: number | null;
   /** The groups whose Things they manage, if not every Thing of the tenant. */
   administers?: { id: string; name: string }[];

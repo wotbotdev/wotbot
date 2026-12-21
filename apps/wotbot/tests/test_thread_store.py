@@ -82,22 +82,20 @@ class ThreadStoreTestCase(unittest.TestCase):
         self.assertEqual(get_thread("thread-a"), created)
         self.assertIsNone(get_thread("missing-thread"))
 
-    def test_hidden_job_threads_are_not_listed_but_can_be_loaded(self) -> None:
+    def test_hidden_threads_are_not_listed_but_can_be_loaded(self) -> None:
         create_thread(thread_id="thread-a", title="Visible chat")
         create_thread(
-            thread_id="job:job-a",
-            title="Hidden job",
-            kind=ThreadKind.JOB,
+            thread_id="context-a",
+            title="Agent conversation",
+            kind=ThreadKind.A2A,
             visible=False,
-            job_id="job-a",
         )
 
         self.assertEqual([thread["id"] for thread in list_threads()], ["thread-a"])
-        hidden = get_thread("job:job-a")
+        hidden = get_thread("context-a")
         self.assertIsNotNone(hidden)
-        self.assertEqual(hidden["kind"], ThreadKind.JOB)
+        self.assertEqual(hidden["kind"], ThreadKind.A2A)
         self.assertFalse(hidden["visible"])
-        self.assertEqual(hidden["jobId"], "job-a")
 
     def test_sync_thread_after_run_sets_suggested_title_once_and_updates_timestamp(self) -> None:
         created = create_thread(thread_id="thread-a")

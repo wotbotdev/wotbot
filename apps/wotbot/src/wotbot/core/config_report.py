@@ -125,17 +125,6 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
         ),
     ),
     SectionSpec(
-        key="jobs",
-        title="Jobs",
-        fields=(
-            FieldSpec("job_task_timeout_seconds"),
-            FieldSpec("job_run_stale_after_seconds"),
-            FieldSpec("jobs_default_timezone"),
-            FieldSpec("jobs_stream_batch_size"),
-            FieldSpec("jobs_run_events_stream"),
-        ),
-    ),
-    SectionSpec(
         key="services",
         title="Connected services",
         fields=(

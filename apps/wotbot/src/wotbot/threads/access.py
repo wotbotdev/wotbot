@@ -25,7 +25,8 @@ async def ensure_thread_access(
     (``caller``) may only use their own threads in the active tenant; the UI
     server itself (``None``) may use chats in the selected tenant.
     """
-    # Job checkpoints and executor sessions need no corresponding Thread row.
+    # Checkpoints and code sessions of the retired jobs have no Thread row and
+    # may outlive them; never serve them as chats.
     if thread_id.startswith(("job:", "job-analysis:")):
         raise HTTPException(status_code=404, detail="Thread not found")
     access = await asyncio.to_thread(get_thread_access, thread_id)

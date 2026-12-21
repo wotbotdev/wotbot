@@ -36,7 +36,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(autouse=True)
-def clear_agent_artifacts(jobs_integration_environment):
+def clear_agent_artifacts(integration_environment):
     # Task provenance is a soft reference, so the shared fixture's thread
     # truncation does not remove artifacts left by other integration modules.
 
@@ -73,14 +73,15 @@ def _resource_td(thing_id: str = "urn:test:resource") -> dict:
     }
 
 
-def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environment) -> None:
+def test_alembic_metadata_has_no_pending_schema_drift(integration_environment) -> None:
     command.check(_alembic_config())
 
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0019_retire_raw_mcp"]
-    assert script.get_revision("head").down_revision == "0018_group_admins"
+    assert script.get_heads() == ["0020_remove_jobs"]
+    assert script.get_revision("head").down_revision == "0019_retire_raw_mcp"
+    assert script.get_revision("0019_retire_raw_mcp").down_revision == "0018_group_admins"
     assert script.get_revision("0018_group_admins").down_revision == "0017_session_checks"
     assert script.get_revision("0015_groups").down_revision == "0014_run_token_visibility"
     assert script.get_revision("0014_run_token_visibility").down_revision == (
@@ -168,8 +169,97 @@ def test_retiring_raw_mcp_drops_and_restores_subscription_leases() -> None:
     assert "agent_subscriptions" not in inspect(get_sqlalchemy_engine()).get_table_names()
 
 
+_JOB_TABLES = {"jobs", "job_runs", "job_run_events", "virtual_record_things", "virtual_records"}
+
+
+def test_removing_jobs_drops_their_tables_record_things_and_threads() -> None:
+    config = _alembic_config()
+    command.downgrade(config, "0019_retire_raw_mcp")
+    try:
+        with get_connection_pool().connection() as conn:
+            conn.execute("""INSERT INTO threads (id, title, created_at, updated_at, kind, visible,
+                job_id) VALUES ('job:kept-chat', 'Job', '', '', 'job', false, 'report'),
+                ('kept-chat', 'Chat', '', '', 'chat', true, NULL)""")
+            conn.execute("""INSERT INTO jobs (id, name, created_from_thread_id, job_thread_id,
+                action, trigger_kind, trigger, output, created_at, updated_at)
+                VALUES ('report', 'Report', 'kept-chat', 'job:kept-chat', '{"kind":"prompt"}',
+                'time', '{"kind":"time"}', '{"kind":"narrative"}', now(), now())""")
+            conn.execute("""INSERT INTO virtual_record_things (id, source_job_id, record_schema,
+                title) VALUES ('virtual:records:report', 'report', '{}', 'Records')""")
+            conn.execute("""INSERT INTO virtual_records (id, thing_id, schema_version,
+                source_job_id, source_run_id, recorded_at, data)
+                VALUES ('record', 'virtual:records:report', 1, 'report', 'run', now(), '{}')""")
+            for thing, kind in (("virtual:records:report", "record"), ("kept-virtual", "computed")):
+                conn.execute(
+                    """INSERT INTO virtual_things (id, title, abstract_td, version)
+                    VALUES (%s, 'Virtual', '{}', 3)""",
+                    (thing,),
+                )
+                conn.execute(
+                    """INSERT INTO virtual_thing_bindings
+                    (id, thing_id, affordance_type, affordance_name, kind)
+                    VALUES (%s, %s, 'property', 'value', %s)""",
+                    (f"{thing}-binding", thing, kind),
+                )
+            conn.execute(
+                """UPDATE tenants SET features = '{"automation": false, "panels": false}'
+                WHERE id = 'default'"""
+            )
+            conn.execute("""INSERT INTO api_keys (id, key_prefix, key_hash, name, scopes, user_id,
+                tenant_id) VALUES ('jobs-key', 'jobs', 'jobs-hash', 'Jobs',
+                '["things:read", "jobs:manage"]', 'admin', 'default')""")
+            conn.execute("TRUNCATE thing_event_outbox")
+    finally:
+        command.upgrade(config, "head")
+    try:
+        command.check(config)
+        inspector = inspect(get_sqlalchemy_engine())
+        assert _JOB_TABLES.isdisjoint(inspector.get_table_names())
+        assert "job_id" not in {column["name"] for column in inspector.get_columns("threads")}
+        with get_connection_pool().connection() as conn:
+            assert [row["id"] for row in conn.execute("SELECT id FROM threads")] == ["kept-chat"]
+            assert [row["id"] for row in conn.execute("SELECT id FROM virtual_things")] == [
+                "kept-virtual"
+            ]
+            assert [
+                row["thing_id"]
+                for row in conn.execute("SELECT thing_id FROM virtual_thing_bindings")
+            ] == ["kept-virtual"]
+            # The servient and the search index hear of the deletion as of any other.
+            events = conn.execute(
+                "SELECT event_type, thing_id, event_hash, payload_json FROM thing_event_outbox"
+            ).fetchall()
+            assert [(e["event_type"], e["thing_id"], e["event_hash"]) for e in events] == [
+                ("virtualThingDefinitionChanged", "virtual:records:report", "virtual-definition:3")
+            ]
+            payload = events[0]["payload_json"]
+            assert payload["action"] == "delete" and payload["tenantId"] == "default"
+            assert payload["internalId"] == "urn:wotbot:thing:default:virtual:records:report"
+            assert conn.execute("SELECT features FROM tenants WHERE id = 'default'").fetchone() == {
+                "features": {"panels": False}
+            }
+            assert conn.execute("SELECT scopes FROM api_keys WHERE id = 'jobs-key'").fetchone() == {
+                "scopes": ["things:read"]
+            }
+
+        # The downgrade brings back the empty tables, usable by the runtime role.
+        command.downgrade(config, "0019_retire_raw_mcp")
+        with get_session_factory()() as session:
+            for table in _JOB_TABLES:
+                assert session.execute(text(f"SELECT count(*) FROM {table}")).scalar() == 0
+        assert "job_id" in {
+            column["name"] for column in inspect(get_sqlalchemy_engine()).get_columns("threads")
+        }
+    finally:
+        command.upgrade(config, "head")
+        with get_connection_pool().connection() as conn:
+            conn.execute("DELETE FROM api_keys WHERE id = 'jobs-key'")
+            conn.execute("TRUNCATE threads, virtual_things, thing_event_outbox CASCADE")
+            conn.execute("UPDATE tenants SET features = '{}' WHERE id = 'default'")
+
+
 def test_discovery_source_migration_downgrades_and_upgrades(
-    jobs_integration_environment,
+    integration_environment,
 ) -> None:
     config = _alembic_config()
     command.downgrade(config, "0006_virtual_thing_shared_state")
@@ -185,7 +275,7 @@ def test_discovery_source_migration_downgrades_and_upgrades(
 
 
 def test_source_registry_and_resource_origin_are_separate_and_idempotent(
-    jobs_integration_environment,
+    integration_environment,
 ) -> None:
     with get_session_factory()() as session:
         source = insert_source(session, _source())
@@ -225,7 +315,7 @@ def test_source_registry_and_resource_origin_are_separate_and_idempotent(
 
 
 def test_source_identity_foreign_keys_and_credential_cleanup(
-    jobs_integration_environment,
+    integration_environment,
 ) -> None:
     with get_session_factory()() as session:
         source = insert_source(session, _source())
@@ -268,11 +358,10 @@ def test_source_identity_foreign_keys_and_credential_cleanup(
         )
 
 
-def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership(
-    jobs_integration_environment,
+def test_a2a_migration_preserves_existing_chat_panels_and_virtual_ownership(
+    integration_environment,
 ) -> None:
     from wotbot.core.time import utc_now
-    from wotbot.jobs.db import JobRecord, JobRunRecord
     from wotbot.panels.service import PanelService
     from wotbot.threads.store import ThreadStore
     from wotbot.virtual_things.db import VirtualThing
@@ -280,8 +369,8 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
     config = _alembic_config()
     store = ThreadStore()
     now = utc_now()
-    # Seed the original fields at head so job and virtual Thing models can
-    # use their tenant defaults before the first downgrade to 0007.
+    # Seed the original fields at head so the virtual Thing model can use its
+    # tenant default before the first downgrade to 0007.
     stamp = now.isoformat()
     with get_session_factory()() as session:
         session.execute(
@@ -323,45 +412,12 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
                 },
             )
         session.add(
-            JobRecord(
-                id="preserved-job",
-                name="Interactive job",
-                created_from_thread_id=chat_id,
-                job_thread_id="job:preserved",
-                action_kind="prompt",
-                interaction_mode="required_checkin",
-                output_kind="narrative",
-                action={"kind": "prompt", "prompt": "Ask first"},
-                trigger_kind="time",
-                trigger={"kind": "time"},
-                output={"kind": "narrative"},
-                waiting_question="Proceed?",
-                active_run_id="preserved-run",
-                last_run_status="waiting_for_input",
-                created_at=now,
-                updated_at=now,
-            )
-        )
-        session.add(
             VirtualThing(
                 id="preserved-virtual",
                 title="Virtual",
                 owner_thread_id=chat_id,
                 abstract_td={},
                 shared_state={"value": 42},
-            )
-        )
-        session.flush()
-        session.add(
-            JobRunRecord(
-                id="preserved-run",
-                job_id="preserved-job",
-                job_thread_id="job:preserved",
-                source="manual",
-                status="waiting_for_input",
-                result={"question": "Proceed?"},
-                started_at=now,
-                created_at=now,
             )
         )
         session.commit()
@@ -379,9 +435,6 @@ def test_a2a_migration_preserves_existing_chat_panels_jobs_and_virtual_ownership
             assert [version["version"] for version in versions] == [2, 1]
             assert all(version["data"] == {} for version in versions)
             assert service.get_panel(panel["id"], include_html=True)["html"] == "<p>Edited</p>"
-            assert session.get(JobRecord, "preserved-job").waiting_question == "Proceed?"
-            assert session.get(JobRecord, "preserved-job").interaction_mode == "required_checkin"
-            assert session.get(JobRunRecord, "preserved-run").status == "waiting_for_input"
             virtual = session.get(VirtualThing, ("default", "preserved-virtual"))
             assert virtual.owner_thread_id == chat_id
             assert virtual.shared_state == {"value": 42}
@@ -455,6 +508,17 @@ def test_upgrade_from_0011_recognizes_bootstrap_key_without_platform_scope(monke
         inventory()
         output = capsys.readouterr().out
     finally:
+        command.upgrade(config, "0019_retire_raw_mcp")
+    try:
+        with get_connection_pool().connection() as conn:
+            jobs = {
+                row["id"]: row
+                for row in conn.execute(
+                    """SELECT id, enabled, requires_reassignment, owner_api_key_id, next_run_at,
+                    queue_revision FROM jobs"""
+                )
+            }
+    finally:
         command.upgrade(config, "head")
 
     report = json.loads(output)
@@ -475,24 +539,13 @@ def test_upgrade_from_0011_recognizes_bootstrap_key_without_platform_scope(monke
         assert conn.execute(
             "SELECT tenant_id, user_id, level FROM thing_shares WHERE thing_id='lamp'"
         ).fetchall() == [{"tenant_id": "default", "user_id": None, "level": "view"}]
-        assert conn.execute(
-            """SELECT enabled, requires_reassignment, owner_api_key_id
-            FROM jobs WHERE id='other-job'"""
-        ).fetchone() == {
-            "enabled": True,
-            "requires_reassignment": False,
-            "owner_api_key_id": "integration",
-        }
-        row = conn.execute(
-            """SELECT enabled, requires_reassignment, next_run_at, queue_revision
-            FROM jobs WHERE id='legacy-job'"""
-        ).fetchone()
-        assert row == {
-            "enabled": False,
-            "requires_reassignment": True,
-            "next_run_at": None,
-            "queue_revision": 1,
-        }
+    # Until 0020 removed jobs, 0012 paused those of the bootstrap key.
+    assert jobs["other-job"]["enabled"] and not jobs["other-job"]["requires_reassignment"]
+    assert jobs["other-job"]["owner_api_key_id"] == "integration"
+    assert {
+        key: jobs["legacy-job"][key]
+        for key in ("enabled", "requires_reassignment", "next_run_at", "queue_revision")
+    } == {"enabled": False, "requires_reassignment": True, "next_run_at": None, "queue_revision": 1}
 
 
 def test_upgrade_keeps_owners_and_pauses_jobs_of_unknown_origin(capsys):
@@ -568,6 +621,14 @@ def test_upgrade_keeps_owners_and_pauses_jobs_of_unknown_origin(capsys):
         inventory()
         report = json.loads(capsys.readouterr().out)
     finally:
+        command.upgrade(config, "0019_retire_raw_mcp")
+    try:
+        with get_connection_pool().connection() as conn:
+            jobs = {
+                row["id"]: (row["owner_api_key_id"], row["enabled"], row["requires_reassignment"])
+                for row in conn.execute("SELECT * FROM jobs")
+            }
+    finally:
         command.upgrade(config, "head")
 
     def ids(section):
@@ -590,14 +651,10 @@ def test_upgrade_keeps_owners_and_pauses_jobs_of_unknown_origin(capsys):
     assert ids("jobs") == ids("panels") == []
 
     with get_connection_pool().connection() as conn:
-        jobs = {
-            row["id"]: (row["owner_api_key_id"], row["enabled"], row["requires_reassignment"])
-            for row in conn.execute("SELECT * FROM jobs")
-        }
         panels = {
             row["id"]: row["owner_api_key_id"] for row in conn.execute("SELECT * FROM panels")
         }
-        conn.execute("TRUNCATE api_keys, threads, jobs, panels, a2a_artifacts CASCADE")
+        conn.execute("TRUNCATE api_keys, threads, panels, a2a_artifacts CASCADE")
     assert jobs == {
         "by-agent": ("agent", True, False),
         "by-job": ("agent", True, False),
@@ -617,36 +674,15 @@ def test_upgrade_keeps_owners_and_pauses_jobs_of_unknown_origin(capsys):
     }
 
 
-def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignment(capsys):
-    import asyncio
+def test_platform_upgrade_preserves_history_and_pauses_jobs_of_platform_keys(capsys):
     import json
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from tests.job_helpers import create_job_request
+
     from wotbot.api_keys.store import create_api_key
     from wotbot.auth.providers import get_agent_principal, get_api_key_user_from_token
-    from wotbot.jobs.stores import JobStore
-    from wotbot.jobs.access import job_actor
     from wotbot.tenants.preflight import main as inventory
-    from wotbot.tenants.router import router
-    from wotbot.users.store import create_user, create_session
+    from wotbot.users.store import create_user
 
     config = _alembic_config()
-    store = JobStore()
-    job = asyncio.run(
-        store.create_job(
-            create_job_request(
-                name="Migrated job",
-                created_from_thread_id="mixed-source",
-                prompt="Report",
-                trigger_kind="time",
-                schedule_kind="interval",
-                interval_seconds=60,
-            ),
-            next_run_at=utc_now(),
-            subscription_id=None,
-        )
-    )
     with get_session_factory()() as session:
         mixed, raw = create_api_key(session, "legacy", "mixed", ["agent:invoke"])
     command.downgrade(config, "0011_panel_narrow_screenshot")
@@ -662,15 +698,27 @@ def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignme
                 VALUES ('mixed-source', 'Agent', now()::text, now()::text, 'a2a', false, %s)""",
                 (mixed.id,),
             )
+            conn.execute("""INSERT INTO jobs (id, name, created_from_thread_id, job_thread_id,
+                action, trigger_kind, trigger, output, created_at, updated_at, next_run_at)
+                VALUES ('migrated-job', 'Report', 'mixed-source', 'job:migrated',
+                '{"kind":"prompt"}', 'time', '{"kind":"time"}', '{"kind":"narrative"}',
+                now(), now(), now())""")
         inventory()
         report = capsys.readouterr().out
-        assert job.id in report and mixed.id in report and raw not in report
+        assert "migrated-job" in report and mixed.id in report and raw not in report
+    finally:
+        command.upgrade(config, "0019_retire_raw_mcp")
+    try:
+        with get_connection_pool().connection() as conn:
+            job = conn.execute(
+                "SELECT enabled, requires_reassignment FROM jobs WHERE id='migrated-job'"
+            ).fetchone()
     finally:
         command.upgrade(config, "head")
+    # Until 0020 removed jobs, those of a platform key waited for an administrator.
+    assert job == {"enabled": False, "requires_reassignment": True}
     with get_session_factory()() as session:
-        admin = create_user(session, email="owner@example.org", role="admin")
-        admin_id = admin.id
-        valid, _ = create_session(session, admin_id, ttl=timedelta(hours=1))
+        create_user(session, email="owner@example.org", role="admin")
         session.commit()
         assert (
             session.scalar(text("SELECT owner_api_key_id FROM threads WHERE id='mixed-source'"))
@@ -682,23 +730,6 @@ def test_platform_upgrade_preserves_history_and_requires_explicit_job_reassignme
     principal = get_api_key_user_from_token(raw)
     assert principal.tenant_id is None and principal.scopes == ["platform:manage"]
     assert get_agent_principal(mixed.id) is None
-    migrated = asyncio.run(store.get_job(job.id))
-    assert migrated.requires_reassignment and not migrated.enabled and job_actor(migrated) is None
-    assert migrated.queue_revision > job.queue_revision
-    app = FastAPI()
-    app.include_router(router)
-    path = f"/api/tenant/jobs/{job.id}/reassign"
-    with TestClient(app) as client:
-        assert (
-            client.post(path, headers={"Authorization": "Bearer " + raw}, json={}).status_code
-            == 403
-        )
-        headers = {"Authorization": "Bearer " + valid}
-        assert client.post(path, headers=headers, json={}).status_code == 200
-        assert client.post(path, headers=headers, json={}).status_code == 409
-    recovered = asyncio.run(store.get_job(job.id))
-    assert recovered.owner_user_id == admin_id and recovered.owner_api_key_id is None
-    assert not recovered.requires_reassignment and not recovered.enabled
 
 
 @pytest.mark.parametrize("client_id, expected", [("legacy-ui", "legacy"), ("", None)])
@@ -757,17 +788,6 @@ _ABOUT_A_THING = (
     """INSERT INTO virtual_thing_bindings
        (tenant_id, id, thing_id, affordance_type, affordance_name, kind)
        VALUES (%(tenant)s, %(tenant)s || '-binding', %(id)s, 'property', 'value', 'static')""",
-    """INSERT INTO jobs (tenant_id, id, name, created_from_thread_id, job_thread_id, action,
-       trigger_kind, trigger, output, created_at, updated_at, next_run_at)
-       VALUES (%(tenant)s, %(tenant)s || '-job', 'Report', 'chat', %(tenant)s || '-run',
-       '{"kind":"prompt"}', 'time', '{"kind":"time"}', '{"kind":"narrative"}',
-       now(), now(), now())""",
-    """INSERT INTO virtual_record_things (tenant_id, id, source_job_id, record_schema, title)
-       VALUES (%(tenant)s, %(id)s, %(tenant)s || '-job', '{}', 'Records')""",
-    """INSERT INTO virtual_records
-       (tenant_id, id, thing_id, schema_version, source_job_id, source_run_id, recorded_at, data)
-       VALUES (%(tenant)s, %(tenant)s || '-record', %(id)s, 1, %(tenant)s || '-job',
-       'run', now(), '{}')""",
 )
 _TABLES = (
     "things",
@@ -775,8 +795,6 @@ _TABLES = (
     "thing_shares",
     "virtual_things",
     "virtual_thing_bindings",
-    "virtual_record_things",
-    "virtual_records",
 )
 
 
@@ -804,7 +822,7 @@ def two_tenants():
     with psycopg.connect(conninfo, autocommit=True) as connection:
 
         def clear() -> None:
-            connection.execute(f"TRUNCATE {', '.join(_TABLES)}, jobs CASCADE")
+            connection.execute(f"TRUNCATE {', '.join(_TABLES)} CASCADE")
             connection.execute("DELETE FROM tenants WHERE id = 'beta'")
 
         clear()
@@ -838,11 +856,11 @@ def test_things_per_tenant_keeps_existing_data_both_ways(two_tenants) -> None:
 def test_two_tenants_can_share_an_id_after_the_upgrade(two_tenants) -> None:
     _register(two_tenants, "default", "urn:test:lamp")
     _register(two_tenants, "beta", "urn:test:lamp")
-    for table in ("things", "virtual_things", "virtual_record_things"):
+    for table in ("things", "virtual_things"):
         two_tenants.execute(f"DELETE FROM {table} WHERE tenant_id = 'default'")
     left = {
         table: [row[0] for row in two_tenants.execute(f"SELECT tenant_id FROM {table}").fetchall()]
-        for table in ("thing_shares", "virtual_thing_bindings", "virtual_records")
+        for table in ("thing_shares", "virtual_thing_bindings")
     }
     assert left == {table: ["beta"] for table in left}
 
