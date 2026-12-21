@@ -343,6 +343,8 @@ class ViewTestCase(unittest.TestCase):
         self.assertIn("Plotly.newPlot", response.text)
         # The figure cannot end the script element early.
         self.assertNotIn('</script>"', response.text)
+        # The page is named after the chart, not after its export file.
+        self.assertIn('document.title = "<\\/script>"', response.text)
         self.assertEqual(
             self.client.get("/api/views/document", headers=self._auth("panel-art")).status_code,
             404,

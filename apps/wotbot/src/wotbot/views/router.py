@@ -41,7 +41,7 @@ def describe(view: View = Depends(current_view)) -> dict:
     record = view.record
     described = {
         "kind": view.kind,
-        "title": view.title or _figure_title(record.artifact_metadata.get("figure")) or record.name,
+        "title": _title(view),
         "mimeType": record.media_type,
         "createdAt": record.created_at.isoformat(),
     }
@@ -55,8 +55,14 @@ def describe(view: View = Depends(current_view)) -> dict:
     return described
 
 
+def _title(view: View) -> str:
+    """The panel's title, else a chart's own title (exports are named by random file names), else the name."""
+    return (
+        view.title or _figure_title(view.record.artifact_metadata.get("figure")) or view.record.name
+    )
+
+
 def _figure_title(figure) -> str | None:
-    """A chart's own title: exports are named by random file names."""
     title = (figure or {}).get("layout", {}).get("title") if isinstance(figure, dict) else None
     if isinstance(title, dict):
         title = title.get("text")
@@ -69,7 +75,7 @@ def document(view: View = Depends(current_view)) -> HTMLResponse:
     if view.kind != "plotly":
         raise HTTPException(404, "This view has no document")
     figure = view.record.artifact_metadata["figure"]
-    return HTMLResponse(plotly_document(figure, title=view.record.name), headers=_PRIVATE)
+    return HTMLResponse(plotly_document(figure, title=_title(view)), headers=_PRIVATE)
 
 
 @router.get("/content")
