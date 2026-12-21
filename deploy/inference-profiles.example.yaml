@@ -1,4 +1,4 @@
-# Mount this file read-only in the API, job worker, indexer and voice worker.
+# Mount this file read-only in the API, job worker and indexer.
 # Set both environment variables separately on those services.
 profiles:
   example-team:

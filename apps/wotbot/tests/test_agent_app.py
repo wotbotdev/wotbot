@@ -131,22 +131,6 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         for logger_name in ("wotbot", "uvicorn", "uvicorn.error", "uvicorn.access"):
             loggers[logger_name].setLevel.assert_called_once_with("DEBUG")
 
-    @patch(
-        "wotbot.threads.access.get_thread_access",
-        return_value=ThreadAccess("chat", "default", None),
-    )
-    def test_livekit_token_endpoint_reports_disabled_when_unconfigured(self, _access) -> None:
-        self._set_settings(Settings(internal_api_key="test-internal-key"))
-
-        response = self.client.post(
-            "/media/livekit/token",
-            json={"threadId": "thread-a"},
-            headers={"Authorization": "Bearer test-internal-key"},
-        )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"enabled": False})
-
     def test_legacy_media_endpoints_are_removed(self) -> None:
         self._set_settings(Settings(internal_api_key="test-internal-key"))
 
@@ -162,79 +146,14 @@ class AgentAppRoutesTestCase(unittest.TestCase):
 
         self.assertEqual(rtc_response.status_code, 404)
         self.assertEqual(offer_response.status_code, 404)
-
-    @patch(
-        "wotbot.threads.access.get_thread_access",
-        return_value=ThreadAccess("chat", "default", None),
-    )
-    def test_livekit_token_endpoint_creates_connection_details(self, _access) -> None:
-        class FakeLiveKitDetails:
-            def as_response(self):
-                return {
-                    "enabled": True,
-                    "url": "ws://livekit:7880",
-                    "token": "token-a",
-                    "room": "wotbot-thread-a",
-                    "participantIdentity": "web-a",
-                    "agentName": "wotbot",
-                    "expiresInSeconds": 600,
-                }
-
-        settings = Settings(
-            internal_api_key="test-internal-key",
-            livekit_url="ws://livekit:7880",
-            livekit_public_url="ws://localhost:7880",
-            livekit_api_key="devkey",
-            livekit_api_secret="secret",
-        )
-        self._set_settings(settings)
-
-        with patch(
-            "wotbot.media.routes.create_livekit_connection_details",
-            return_value=FakeLiveKitDetails(),
-        ) as create_details:
-            response = self.client.post(
-                "/media/livekit/token",
-                json={"threadId": "thread-a"},
-                headers={"Authorization": "Bearer test-internal-key"},
-            )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["token"], "token-a")
-        create_details.assert_called_once_with(settings, thread_id="thread-a")
-
-    @patch(
-        "wotbot.threads.access.get_thread_access",
-        return_value=ThreadAccess("chat", "default", None),
-    )
-    def test_livekit_dispatch_endpoint_dispatches_agent(self, _access) -> None:
-        settings = Settings(
-            internal_api_key="test-internal-key",
-            livekit_url="ws://livekit:7880",
-            livekit_api_key="devkey",
-            livekit_api_secret="secret",
-        )
-        self._set_settings(settings)
-
-        with patch("wotbot.media.routes.dispatch_livekit_agent") as dispatch_agent:
-            response = self.client.post(
-                "/media/livekit/dispatch",
-                json={
-                    "room": "wotbot-thread-a-session-a",
-                    "threadId": "thread-a",
-                    "participantIdentity": "web-a",
-                },
-                headers={"Authorization": "Bearer test-internal-key"},
-            )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"enabled": True, "dispatched": True})
-        dispatch_agent.assert_awaited_once_with(
-            settings,
-            room="wotbot-thread-a-session-a",
-            thread_id="thread-a",
-            participant_identity="web-a",
-        )
+        for path in ("/media/livekit/token", "/media/livekit/dispatch"):
+            with self.subTest(path=path):
+                response = self.client.post(
+                    path,
+                    json={"threadId": "thread-a"},
+                    headers={"Authorization": "Bearer test-internal-key"},
+                )
+                self.assertEqual(response.status_code, 404)
 
     def test_delete_thread_retains_metadata_and_checkpoints_if_executor_is_unavailable(self):
         import httpx

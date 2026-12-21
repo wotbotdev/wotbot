@@ -5,7 +5,6 @@ import {
   normalizeRunCodeResult,
   formatArtifactSummary,
 } from '../components/wotbot/chat-tool-call-model';
-import { latestTurnArtifacts } from '../components/wotbot/assistant/artifacts';
 import { normalizeJobCodeResult } from './job-code-result';
 import { GET } from '../app/api/artifacts/[id]/route';
 
@@ -34,20 +33,6 @@ test('chat and job results preserve downloadable file metadata', () => {
       response: { files: [file], images: ['chart.png'] },
     }).artifacts,
     [{ kind: 'image', ref: 'image_1', filename: 'chart.png' }, file],
-  );
-});
-
-test('live mode keeps distinct exports with the same display filename', () => {
-  const files = [file, { ...file, id: 'file-second.csv', ref: 'file_2' }];
-  assert.deepEqual(
-    latestTurnArtifacts([
-      { type: 'human', content: 'Export both datasets' },
-      {
-        type: 'tool',
-        content: JSON.stringify({ artifacts: [...files, file] }),
-      },
-    ]),
-    files,
   );
 });
 

@@ -29,7 +29,6 @@ from wotbot.catalog.sharing import ThingNotUsableError
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.scopes import API_KEY_SCOPES, ROLE_SCOPES
 from wotbot.mcp.server import MCPToolRuntime, profile_tools
-from wotbot.workers.livekit import worker
 
 MEMBER = Actor(scopes=frozenset(ROLE_SCOPES["member"]), user_id="u-member")
 ADMIN = Actor(scopes=frozenset(ROLE_SCOPES["admin"]), user_id="u-admin")
@@ -213,39 +212,3 @@ def test_raw_mcp_lists_only_the_tools_a_key_may_use() -> None:
     assert len(
         MCPToolRuntime._visible_tools(server, User(user_id="k", scopes=list(API_KEY_SCOPES)))
     ) == len(server.tools)
-
-
-def test_voice_sessions_act_for_the_thread_owner() -> None:
-    owned = SimpleNamespace(kind="chat", tenant_id="alpha", owner_user_id="u-1")
-    member = User(
-        user_id="u-1", scopes=list(ROLE_SCOPES["member"]), account_id="u-1", tenant_id="alpha"
-    )
-
-    with (
-        patch.object(worker, "get_thread_access", return_value=owned),
-        patch.object(worker, "get_account_principal", return_value=member),
-    ):
-        tenant_id, actor = worker._thread_binding("t-1")
-    assert tenant_id == "alpha"
-    assert actor == actor_for(member)
-
-    # A deactivated or deleted owner gets no session.
-    with (
-        patch.object(worker, "get_thread_access", return_value=owned),
-        patch.object(worker, "get_account_principal", return_value=None),
-    ):
-        assert worker._thread_binding("t-1") == ("alpha", None)
-
-    # Threads without an owner are only reachable with the UI's internal key.
-    unowned = SimpleNamespace(kind="chat", tenant_id="default", owner_user_id=None)
-    with patch.object(worker, "get_thread_access", return_value=unowned):
-        assert worker._thread_binding("t-2") == ("default", OPERATOR)
-
-        assert worker._thread_binding("t-2", sign_in_enabled=True) == ("default", None)
-
-    # A delayed dispatch for a deleted thread must never gain operator rights.
-    with patch.object(worker, "get_thread_access", return_value=None):
-        assert worker._thread_binding("t-3", sign_in_enabled=True) == ("default", None)
-        assert worker._thread_binding("t-3") == ("default", None)
-    with patch.object(worker, "get_thread_access", return_value=SimpleNamespace(kind="mcp_raw")):
-        assert worker._thread_binding("t-4") == ("default", None)

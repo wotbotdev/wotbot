@@ -1,4 +1,3 @@
-export const LIVE_MODE_SETTLE_DELAYS_MS = [0, 300, 700] as const;
 export const RUN_RECOVERY_DELAYS_MS = [100, 250, 500] as const;
 
 type Fetcher = (
@@ -36,7 +35,7 @@ export async function fetchThreadState<TState extends Record<string, unknown>>(
 /**
  * Re-reads a thread over a bounded interval and returns the newest successful
  * snapshot. Multiple reads cover checkpoint writes that finish just after a
- * failed/cancelled run or a LiveKit room disconnects.
+ * failed/cancelled run.
  */
 export async function loadSettledThreadState<
   TState extends Record<string, unknown>,

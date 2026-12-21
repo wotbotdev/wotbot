@@ -7,6 +7,3 @@ services:
       WOTBOT_PLATFORM_OIDC_PROVIDER: "${WOTBOT_PLATFORM_OIDC_PROVIDER:-dex}"
     volumes:
       - ${OIDC_CONFIG_DIR:?Supply the provider directory}:/run/oidc:ro
-  livekit-agent:
-    environment:
-      WOTBOT_AUTH_MODE: oidc

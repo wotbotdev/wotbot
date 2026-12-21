@@ -2,10 +2,9 @@
 
 import { AssistantRuntimeProvider } from '@assistant-ui/react';
 import { MessageSquarePlus } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { AppSidebar } from '@/components/chat-sidebar';
-import { latestTurnArtifacts } from '@/components/wotbot/assistant/artifacts';
 import {
   ThreadErrorNotice,
   WotbotThread,
@@ -16,32 +15,18 @@ import {
 } from '@/components/wotbot/assistant/use-wotbot-runtime';
 import { useChatInterruptPrompt } from '@/components/wotbot/assistant/use-chat-interrupt-prompt';
 import { ReasoningEffortSelect } from '@/components/wotbot/chat-route/reasoning-effort-select';
-import { LiveModePanel } from '@/components/wotbot/live-mode-panel';
-import { MediaIngressControl } from '@/components/wotbot/media-ingress-control';
 import { WelcomeScreen } from '@/components/wotbot/welcome-screen';
 import { SiteHeader } from '@/components/site-header';
 import { Button } from '@/components/ui/button';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
-import {
-  useMediaIngressSession,
-  type MediaIngressSession,
-} from '@/hooks/use-media-ingress-session';
 import { type ChatSummary } from '@/lib/chat-list-cache';
 import type { ThreadHistory } from '@/components/wotbot/assistant/use-wotbot-runtime';
-import type { LangChainMessage } from '@/lib/thread-messages';
 import type { ReasoningEffortConfig } from '@/lib/reasoning-effort';
 
-/**
- * Owns the stream for one thread.
- *
- * Split out so it can be remounted by key: `useStream` holds the message list,
- * and after live mode has appended turns through LiveKit the only way to adopt
- * them is to rebuild the stream from freshly loaded history.
- */
+/** Owns the stream for one thread. */
 function ChatStream({
   chatId,
   initialValues,
-  mediaSession,
   onLevelChange,
   onThreadUpdated,
   reasoningEffort,
@@ -49,7 +34,6 @@ function ChatStream({
 }: {
   chatId: string;
   initialValues: ThreadHistory['values'];
-  mediaSession: MediaIngressSession;
   onLevelChange: (level: string | null) => void;
   onThreadUpdated: () => void;
   reasoningEffort: string | undefined;
@@ -83,7 +67,6 @@ function ChatStream({
         }
         className="wotbot-chat flex-1"
         emptyState={<WelcomeScreen historyLoaded />}
-        emptyComposerSlot={<MediaIngressControl session={mediaSession} />}
         error={runError}
         isRetrying={isRecovering}
         onRetry={() => void retryRecovery()}
@@ -99,24 +82,14 @@ function ChatStream({
 }
 
 /** Waits for history before mounting the stream, which latches it at mount. */
-function ChatSurface({
-  onHistorySettled,
-  settleAfterLive,
-  ...streamProps
-}: {
+function ChatSurface(streamProps: {
   chatId: string;
-  mediaSession: MediaIngressSession;
-  onHistorySettled: () => void;
   onLevelChange: (level: string | null) => void;
   onThreadUpdated: () => void;
   reasoningEffort: string | undefined;
   reasoningEffortConfig: ReasoningEffortConfig;
-  settleAfterLive: boolean;
 }) {
-  const history = useThreadHistory(streamProps.chatId, {
-    onSettled: onHistorySettled,
-    settleAfterLive,
-  });
+  const history = useThreadHistory(streamProps.chatId);
 
   if (!history.loaded) {
     return <WelcomeScreen historyLoaded={false} />;
@@ -146,18 +119,8 @@ export function FullChatExperience({
   reasoningEffortConfig: ReasoningEffortConfig;
 }) {
   const [sidebarRefreshToken, setSidebarRefreshToken] = useState(0);
-  const [historyVersion, setHistoryVersion] = useState(0);
-  // Owned here, not in ChatStream: leaving live mode remounts the chat surface,
-  // and state living below that boundary would be discarded on every exit.
+  // Owned here, not in ChatStream, so the level survives the stream remounting.
   const [reasoningEffort, setReasoningEffort] = useState<string | undefined>();
-  const [settleHistoryChatId, setSettleHistoryChatId] = useState<string | null>(
-    null,
-  );
-  const [liveHistory, setLiveHistory] = useState<{
-    chatId: string;
-    messages: LangChainMessage[];
-  } | null>(null);
-  const mediaSession = useMediaIngressSession(chatId);
 
   const handleSidebarRefresh = useCallback(() => {
     setSidebarRefreshToken((current) => current + 1);
@@ -165,67 +128,8 @@ export function FullChatExperience({
   const handleLevelChange = useCallback((level: string | null) => {
     setReasoningEffort(level ?? undefined);
   }, []);
-  const handleHistorySettled = useCallback(() => {
-    setSettleHistoryChatId((current) => (current === chatId ? null : current));
-  }, [chatId]);
 
   const breadcrumbs = useMemo(() => [{ label: 'Chat', href: '/chat' }], []);
-  const showLiveMode = mediaSession.state !== 'idle';
-
-  // Adjust-during-render rather than an effect: leaving live mode must remount
-  // the chat surface so it reloads the turns LiveKit appended, and doing that
-  // in an effect would render the stale thread for a frame first.
-  const [wasLiveMode, setWasLiveMode] = useState(showLiveMode);
-  if (wasLiveMode !== showLiveMode) {
-    setWasLiveMode(showLiveMode);
-    if (!showLiveMode) {
-      setSettleHistoryChatId(chatId);
-      setHistoryVersion((version) => version + 1);
-    }
-  }
-  const liveMessages = useMemo(
-    () => (liveHistory?.chatId === chatId ? liveHistory.messages : []),
-    [chatId, liveHistory],
-  );
-  const liveArtifacts = useMemo(
-    () => latestTurnArtifacts(liveMessages),
-    [liveMessages],
-  );
-
-  // Live mode drives the same thread over LiveKit rather than through this
-  // stream, so its turns are only visible by re-reading the thread. Poll while
-  // it runs to keep the artifact panel current, then remount the chat surface
-  // on exit so the text thread adopts everything that was said.
-  useEffect(() => {
-    if (!showLiveMode) {
-      return;
-    }
-
-    let cancelled = false;
-
-    const poll = () => {
-      void fetch(`/api/chat/${encodeURIComponent(chatId)}/state`)
-        .then((response) => (response.ok ? response.json() : null))
-        .then((data: { values?: { messages?: LangChainMessage[] } } | null) => {
-          if (!cancelled) {
-            setLiveHistory({
-              chatId,
-              messages: data?.values?.messages ?? [],
-            });
-          }
-        })
-        .catch(() => {
-          // Best-effort: a missed poll just delays the artifact panel.
-        });
-    };
-
-    poll();
-    const interval = window.setInterval(poll, 2500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
-  }, [chatId, showLiveMode]);
 
   return (
     <SidebarProvider className="relative h-dvh overflow-hidden text-foreground">
@@ -250,21 +154,14 @@ export function FullChatExperience({
         </SiteHeader>
 
         <div className="flex min-h-0 flex-1 flex-col p-3 md:p-4">
-          {showLiveMode ? (
-            <LiveModePanel artifacts={liveArtifacts} session={mediaSession} />
-          ) : (
-            <ChatSurface
-              key={`${chatId}:${historyVersion}`}
-              chatId={chatId}
-              mediaSession={mediaSession}
-              onHistorySettled={handleHistorySettled}
-              onLevelChange={handleLevelChange}
-              onThreadUpdated={handleSidebarRefresh}
-              reasoningEffort={reasoningEffort}
-              reasoningEffortConfig={reasoningEffortConfig}
-              settleAfterLive={settleHistoryChatId === chatId}
-            />
-          )}
+          <ChatSurface
+            key={chatId}
+            chatId={chatId}
+            onLevelChange={handleLevelChange}
+            onThreadUpdated={handleSidebarRefresh}
+            reasoningEffort={reasoningEffort}
+            reasoningEffortConfig={reasoningEffortConfig}
+          />
         </div>
       </SidebarInset>
     </SidebarProvider>

@@ -21,7 +21,7 @@ from wotbot.agent.nodes import (
     make_virtual_things_node,
     respond_should_continue,
 )
-from wotbot.agent.prompts import HANDOFF_PROMPT, VOICE_RESPONSE_PROMPT
+from wotbot.agent.prompts import HANDOFF_PROMPT
 from wotbot.agent.tool_groups import group_local_tools, partition_registry_tools
 from wotbot.agent.tools.route_to import make_route_to_tool
 from wotbot.core.settings import ReasoningEffortSettings
@@ -61,7 +61,6 @@ def _add_action_branch(
     parallel_tool_calls: bool,
     handoff_note: str,
     reasoning_effort: ReasoningEffortSettings | None,
-    camera_frames_enabled: bool,
     response_instructions: str,
 ) -> None:
     graph.add_node(
@@ -73,7 +72,6 @@ def _add_action_branch(
             parallel_tool_calls=parallel_tool_calls,
             handoff_note=handoff_note,
             reasoning_effort=reasoning_effort,
-            camera_frames_enabled=camera_frames_enabled,
             response_instructions=response_instructions,
         ),
     )
@@ -106,18 +104,14 @@ def build_graph(
     max_tokens: int,
     checkpointer=None,
     parallel_tool_calls: bool = True,
-    camera_frames_enabled: bool = False,
     handoff_enabled: bool = False,
     reasoning_effort: ReasoningEffortSettings | None = None,
-    voice_mode: bool = False,
     agent_system_prompt_extra: str = "",
 ):
     """Build and compile the wotbot agent StateGraph."""
     registry_tool_groups = partition_registry_tools(registry_tools)
     local_tool_groups = group_local_tools(local_tools)
     response_instructions = _agent_prompt_extra(agent_system_prompt_extra)
-    if voice_mode:
-        response_instructions += VOICE_RESPONSE_PROMPT
 
     web_interface_tools = (
         [local_tool_groups.create_web_interface] if local_tool_groups.create_web_interface else []
@@ -189,7 +183,6 @@ def build_graph(
             max_tokens,
             parallel_tool_calls=parallel_tool_calls,
             reasoning_effort=reasoning_effort,
-            camera_frames_enabled=camera_frames_enabled,
             response_instructions=response_instructions,
         ),
     )
@@ -269,7 +262,6 @@ def build_graph(
             parallel_tool_calls=parallel_tool_calls,
             handoff_note=handoff_note,
             reasoning_effort=reasoning_effort,
-            camera_frames_enabled=camera_frames_enabled,
             response_instructions=response_instructions,
         )
 

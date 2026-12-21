@@ -23,15 +23,6 @@ DisableStreamingMode = bool | Literal["tool_calling"]
 #   ``output_token_details.reasoning``, but returns the ``reasoning`` field
 #   empty. Only the object form makes it send the text back.
 ReasoningEffortStyle = Literal["openai", "qwen", "openrouter"]
-# How ``/audio/speech`` streams synthesized audio back:
-# - "audio": the response body is the raw audio byte stream. Every
-#   OpenAI-compatible server speaks this dialect, and some speak only this one
-#   -- OpenRouter ignores ``stream_format`` and always answers with raw PCM.
-# - "sse": OpenAI's token-billed models (gpt-4o-mini-tts and newer) can wrap
-#   the audio in ``speech.audio.delta`` server-sent events instead.
-# - "auto": let livekit-plugins-openai choose from the model name, which
-#   means SSE for everything except the literal "tts-1"/"tts-1-hd".
-TtsStreamFormat = Literal["audio", "sse", "auto"]
 
 
 def _normalize_database_url(value: str) -> str:
@@ -89,36 +80,6 @@ class RegistrySettings:
     init_admin_token: str
     database_url: str
     public_url: str
-
-
-@dataclass(frozen=True, slots=True)
-class MediaSettings:
-    livekit_url: str
-    livekit_public_url: str
-    livekit_api_key: str
-    livekit_api_secret: str
-    livekit_agent_name: str
-    livekit_room_prefix: str
-    livekit_token_ttl_seconds: int
-
-
-@dataclass(frozen=True, slots=True)
-class SpeechSettings:
-    transcriptions_url: str
-    model: str
-    api_key: str
-    language: str
-
-
-@dataclass(frozen=True, slots=True)
-class TtsSettings:
-    speech_url: str
-    model: str
-    voice: str
-    api_key: str
-    response_format: str
-    speed: float
-    stream_format: TtsStreamFormat
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,8 +166,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("OPENAI_BASE_URL", "OPENAI_API_BASE_URL"),
     )
     # OpenAI-compatible endpoints do not expose a portable capability query.
-    # Operators declare image-input support once; every fresh camera frame is
-    # then attached directly to the main model rather than sent to a second LLM.
+    # Operators declare image-input support once; panel visual review then
+    # sends its screenshots to the main model instead of a separate review model.
     openai_model_supports_vision: bool = False
     openai_embedding_api_base_url: str = Field(
         default="",
@@ -299,35 +260,6 @@ class Settings(BaseSettings):
     discovery_candidate_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
     discovery_download_ttl_seconds: int = Field(default=300, ge=30, le=3600)
     discovery_refresh_ttl_seconds: int = Field(default=600, ge=60, le=3600)
-
-    # LiveKit media ingress
-    livekit_url: str = ""
-    livekit_public_url: str = ""
-    livekit_api_key: str = ""
-    livekit_api_secret: str = ""
-    livekit_agent_name: str = "wotbot"
-    livekit_room_prefix: str = "wotbot"
-    livekit_token_ttl_seconds: int = 600
-    camera_frame_max_dimension: int = Field(default=1024, gt=0)
-    camera_frame_jpeg_quality: int = Field(default=85, ge=1, le=100)
-
-    # Speech-to-text
-    stt_transcriptions_url: str = ""
-    stt_model: str = "whisper-large-turbo"
-    stt_api_key: str = ""
-    stt_language: str = ""
-
-    # Text-to-speech
-    tts_speech_url: str = ""
-    tts_model: str = "tts-1"
-    tts_voice: str = "alloy"
-    tts_api_key: str = ""
-    tts_response_format: str = "pcm"
-    tts_speed: float = 1.0
-    # Raw bytes by default: it is the one dialect every OpenAI-compatible
-    # speech endpoint serves, while the plugin's model-name heuristic sends
-    # anything not called "tts-1" down the SSE path that only some of them have.
-    tts_stream_format: TtsStreamFormat = "audio"
 
     # Code Executor
     code_executor_url: str = "http://localhost:8888"
@@ -528,39 +460,6 @@ class Settings(BaseSettings):
             init_admin_token=self.init_admin_token,
             database_url=self.registry_database_url,
             public_url=self.registry_public_url,
-        )
-
-    @property
-    def media(self) -> MediaSettings:
-        return MediaSettings(
-            livekit_url=self.livekit_url,
-            livekit_public_url=self.livekit_public_url,
-            livekit_api_key=self.livekit_api_key,
-            livekit_api_secret=self.livekit_api_secret,
-            livekit_agent_name=self.livekit_agent_name,
-            livekit_room_prefix=self.livekit_room_prefix,
-            livekit_token_ttl_seconds=self.livekit_token_ttl_seconds,
-        )
-
-    @property
-    def speech(self) -> SpeechSettings:
-        return SpeechSettings(
-            transcriptions_url=self.stt_transcriptions_url,
-            model=self.stt_model,
-            api_key=self.stt_api_key,
-            language=self.stt_language,
-        )
-
-    @property
-    def tts(self) -> TtsSettings:
-        return TtsSettings(
-            speech_url=self.tts_speech_url,
-            model=self.tts_model,
-            voice=self.tts_voice,
-            api_key=self.tts_api_key,
-            response_format=self.tts_response_format,
-            speed=self.tts_speed,
-            stream_format=self.tts_stream_format,
         )
 
     @property

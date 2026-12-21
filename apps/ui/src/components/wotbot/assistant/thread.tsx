@@ -62,10 +62,6 @@ import { cn } from '@/lib/utils';
  * someone else's.
  */
 
-/** Whether the composer holds a draft, deciding Send vs. the live-mode button. */
-const hasDraft = (state: { thread: { composer: { text: string } } }) =>
-  Boolean(state.thread.composer.text.trim());
-
 function MarkdownTable({
   node,
   ...tableProps
@@ -339,7 +335,6 @@ export function WotbotThread({
   actionSlot,
   className,
   emptyState,
-  emptyComposerSlot,
   error,
   footer,
   isRetrying,
@@ -348,12 +343,10 @@ export function WotbotThread({
   placeholder = 'Type your message...',
   rerunConfirmation,
 }: {
-  /** Controls rendered immediately before the shared Voice/Send slot. */
+  /** Controls rendered immediately before Send. */
   actionSlot?: ReactNode;
   className?: string;
   emptyState?: ReactNode;
-  /** Replaces Send while the composer has no draft (for example, Live mode). */
-  emptyComposerSlot?: ReactNode;
   error?: string | null;
   /** Replaces the composer entirely, for read-only transcripts. */
   footer?: ReactNode;
@@ -480,22 +473,9 @@ export function WotbotThread({
                 <div className="flex items-center gap-2">
                   <ThreadPrimitive.If running={false}>
                     {actionSlot}
-                    {emptyComposerSlot ? (
-                      <>
-                        <AuiIf condition={hasDraft}>
-                          <ComposerPrimitive.Send asChild>
-                            <Button type="submit">Send</Button>
-                          </ComposerPrimitive.Send>
-                        </AuiIf>
-                        <AuiIf condition={(state) => !hasDraft(state)}>
-                          {emptyComposerSlot}
-                        </AuiIf>
-                      </>
-                    ) : (
-                      <ComposerPrimitive.Send asChild>
-                        <Button type="submit">Send</Button>
-                      </ComposerPrimitive.Send>
-                    )}
+                    <ComposerPrimitive.Send asChild>
+                      <Button type="submit">Send</Button>
+                    </ComposerPrimitive.Send>
                   </ThreadPrimitive.If>
                   <ThreadPrimitive.If running>
                     <ComposerPrimitive.Cancel asChild>

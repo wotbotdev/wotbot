@@ -21,7 +21,6 @@ import {
   type WotbotState,
 } from '@/lib/chat-runtime-state';
 import {
-  LIVE_MODE_SETTLE_DELAYS_MS,
   RUN_RECOVERY_DELAYS_MS,
   loadSettledThreadState,
 } from '@/lib/thread-state';
@@ -80,13 +79,7 @@ function normalizeWotbotState(values: Partial<WotbotState>): WotbotState {
   };
 }
 
-export function useThreadHistory(
-  threadId: string,
-  {
-    onSettled,
-    settleAfterLive = false,
-  }: { onSettled?: () => void; settleAfterLive?: boolean } = {},
-): ThreadHistory {
+export function useThreadHistory(threadId: string): ThreadHistory {
   // Keyed by threadId so switching threads derives "not loaded yet" rather
   // than resetting state imperatively inside the effect.
   const [history, setHistory] = useState<{
@@ -96,17 +89,12 @@ export function useThreadHistory(
     values: WotbotState;
   } | null>(null);
   const [revision, setRevision] = useState(0);
-  // A keyed history surface mounts specifically for one post-live reload. Do
-  // not restart its request when the parent clears that one-shot flag.
-  const settleAfterLiveRef = useRef(settleAfterLive);
   const reload = useCallback(() => setRevision((current) => current + 1), []);
 
   useEffect(() => {
     let cancelled = false;
 
-    void loadSettledThreadState<WotbotState>(threadId, {
-      delaysMs: settleAfterLiveRef.current ? LIVE_MODE_SETTLE_DELAYS_MS : [0],
-    })
+    void loadSettledThreadState<WotbotState>(threadId)
       .then((values) => {
         if (cancelled) return;
         setHistory({
@@ -115,9 +103,6 @@ export function useThreadHistory(
           threadId,
           values: normalizeWotbotState(values),
         });
-        if (settleAfterLiveRef.current) {
-          onSettled?.();
-        }
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -135,7 +120,7 @@ export function useThreadHistory(
     return () => {
       cancelled = true;
     };
-  }, [onSettled, revision, threadId]);
+  }, [revision, threadId]);
 
   return history?.threadId === threadId && history.revision === revision
     ? {

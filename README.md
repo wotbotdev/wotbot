@@ -14,18 +14,18 @@ browser
      -> postgres / valkey
 ```
 
-- [`apps/ui`](./apps/ui/README.md): Next.js frontend for chat, live mode, Things, jobs, settings, and backend proxying.
-- [`apps/wotbot`](./apps/wotbot/README.md): FastAPI + LangGraph service for agent orchestration, Thing registry APIs, jobs, persistence, and LiveKit worker roles.
+- [`apps/ui`](./apps/ui/README.md): Next.js frontend for chat, Things, jobs, settings, and backend proxying.
+- [`apps/wotbot`](./apps/wotbot/README.md): FastAPI + LangGraph service for agent orchestration, Thing registry APIs, jobs, and persistence.
 - [`apps/code-executor`](./apps/code-executor/README.md): internal Python worker service used by the agent's `run_code` tool.
 - [`apps/wot-runtime`](./apps/wot-runtime/README.md): internal node-wot runtime that reads, writes, invokes, and subscribes against Thing Descriptions.
 - [`apps/virtual-servient`](./apps/virtual-servient/README.md): internal node-wot producer that turns wotbot virtual Thing definitions into concrete catalog Thing Descriptions.
 
-Docker Compose also starts Postgres with pgvector, Valkey, an RDF service, and LiveKit Server.
+Docker Compose also starts Postgres with pgvector, Valkey, and an RDF service.
 
 Starting with 0.3.0, build WoTBot's five application images from source.
 Compose builds them automatically for development. For a deployment without
 source mounts, use the [deployment build](#deployment-build). Postgres with
-pgvector, Valkey and LiveKit Server still come from their upstream registries.
+pgvector and Valkey still come from their upstream registries.
 
 ## Concepts
 
@@ -69,6 +69,8 @@ Connector, where access to a dataset is negotiated against an
 [ODRL](https://www.w3.org/TR/odrl-model/) policy before any transfer.
 
 ## Getting Started
+
+If your stack includes LiveKit, follow the [LiveKit upgrade steps](#upgrading-from-a-stack-with-livekit) before starting Compose.
 
 1. Copy [`.env.example`](./.env.example) to `.env`.
 2. Set the five values listed under [Required settings](#required-settings).
@@ -135,7 +137,20 @@ For customer SSO or an optional Dex installation with dedicated PostgreSQL stora
 
 The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).
 
+### Upgrading from a stack with LiveKit
+
+1. Remove `livekit` and `livekit-agent` from local Compose overrides, including
+   the `livekit-agent: *inference` line in [`deploy/compose.inference.yaml`](./apps/wotbot/README.md#configuring-inference-profiles) if present.
+2. Keep the same Compose project name and include all your usual Compose files.
+   On the first upgrade, add `--remove-orphans` to your usual `up -d` command
+   (for example, `docker compose up -d --build --remove-orphans` for development).
+   This removes the old `livekit` and `livekit-agent` containers, freeing ports
+   7880–7882. It also removes any other containers in the project whose services
+   are missing from the selected Compose files.
+
 ### Deployment build
+
+If you previously ran LiveKit, apply the [LiveKit upgrade steps](#upgrading-from-a-stack-with-livekit) to the command below.
 
 Check out the version you want to run and configure `.env` as above. On the
 Docker host, run the following from the repository root.

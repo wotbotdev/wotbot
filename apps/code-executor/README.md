@@ -107,7 +107,7 @@ The authenticated `/artifacts/{id}/metadata` route describes an artifact;
 `/artifacts/{id}/content` returns its original bytes as an attachment. The existing
 `/artifacts/{id}` route also serves new exports as attachments, including JSON
 and HTML, while legacy charts retain their preview behavior. The UI streams
-downloads and displays filenames, sizes and expiry in chat, jobs and live mode.
+downloads and displays filenames, sizes and expiry in chat and jobs.
 
 Each artifact belongs to the tenant it was made for. WoTBot names the tenant as
 `owner` when it runs code or stores an interface, and as `X-Artifact-Owner` when it
@@ -152,7 +152,7 @@ The server also keeps its secrets out of reach of executed code:
 - Workers start as fresh interpreters, holding none of the server's memory, with only an allowlist of environment variables (`PATH`, `HOME`, locale, a few Python and Matplotlib settings; see `SANDBOX_ENV_NAMES` in [`constants.py`](./code_executor/constants.py)).
 - The server marks itself non-dumpable, so its `/proc` entries (environment with `INTERNAL_API_KEY`, memory) are unreadable to other processes of that user.
 - The container has no init process holding the environment; the server adopts and reaps the worker processes it retires. Start it with `python -m code_executor`, which also covers the `--reload` supervisor.
-- Compose gives the container only the settings it needs (no `env_file`) and puts it on its own internal `sandbox` network, which only its callers (wotbot, job-worker, livekit-agent, ui) share. Code cannot reach the database, Valkey or the WoT runtime.
+- Compose gives the container only the settings it needs (no `env_file`) and puts it on its own internal `sandbox` network, which only its callers (wotbot, job-worker, ui) share. Code cannot reach the database, Valkey or the WoT runtime.
 - Device access goes through WoTBot with a per-execution token (see [Device Access](#device-access)).
 
 User code still runs through Python `exec(...)`, can import installed packages, and can call the services on the `sandbox` network, which require their own credentials.
