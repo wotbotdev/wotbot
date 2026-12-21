@@ -284,6 +284,56 @@ class LinkingTestCase(LoginGroupsCase):
         )
 
 
+class GroupAdminsFromTheLoginTestCase(LoginGroupsCase):
+    def _admins(self, group_id: str) -> set[str]:
+        with all_tenants_scope(), self.sessions() as session:
+            return set(
+                session.scalars(
+                    select(GroupMember.user_id).where(
+                        GroupMember.group_id == group_id, GroupMember.is_admin
+                    )
+                )
+            )
+
+    def test_the_login_names_the_admins_of_a_group(self) -> None:
+        ada, mia = self._admin(), self._invite("alpha", "mia@example.org")
+        lakeside = self._group("Lakeside", "/lakeside")
+        url = f"/api/groups/{lakeside}"
+        self._me(self._arrive("mia", "/lakeside"))
+        self.client.patch(url, headers=ada, json={"admin_login_group": "/lakeside/admins"})
+        self.assertEqual((self._in_groups(mia), self._admins(lakeside)), ({lakeside}, set()))
+
+        self._me(self._arrive("mia", "/lakeside/admins"))
+        self.assertEqual(self._admins(lakeside), {mia})
+        for method in ("PUT", "DELETE"):
+            refused = self.client.request(method, f"{url}/admins/{mia}", headers=ada)
+            self.assertEqual(refused.status_code, 409, refused.text)
+        self._me(self._arrive("mia", "/lakeside"))
+        self.assertEqual((self._in_groups(mia), self._admins(lakeside)), ({lakeside}, set()))
+        # An admin group need not lie below the group: its people are members anyway.
+        self.client.patch(url, headers=ada, json={"admin_login_group": "lakeside-admins"})
+        self._me(self._arrive("mia", "lakeside-admins"))
+        self.assertEqual((self._in_groups(mia), self._admins(lakeside)), ({lakeside}, {mia}))
+        self._me(self._arrive("mia"))
+        self.assertEqual(self._in_groups(mia), set())
+
+    def test_linking_the_admins_resets_them(self) -> None:
+        ada, mia = self._admin(), self._invite("alpha", "mia@example.org")
+        lakeside = self._group("Lakeside", "/lakeside")
+        url = f"/api/groups/{lakeside}"
+        self._me(self._arrive("mia", "/lakeside"))
+        self.assertEqual(self.client.put(f"{url}/admins/{mia}", headers=ada).status_code, 204)
+        linked = self.client.patch(url, headers=ada, json={"admin_login_group": "/admins"})
+        self.assertEqual(linked.json()["admins"], [])
+        self._me(self._arrive("mia", "/lakeside", "/admins"))
+        # Unlinking the group keeps who is in it and who administers it.
+        unlinked = self.client.patch(url, headers=ada, json={"login_group": None}).json()
+        self.assertEqual(
+            (unlinked["admin_login_group"], unlinked["members"], unlinked["admins"]),
+            (None, [mia], [mia]),
+        )
+
+
 class RuleAdministrationTestCase(LoginGroupsCase):
     def test_only_the_platform_sets_the_rule(self) -> None:
         root, ada = self._platform_admin(), self._admin()

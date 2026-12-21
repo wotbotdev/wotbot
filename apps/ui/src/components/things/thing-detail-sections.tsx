@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { DatabaseZap, ExternalLink, Pencil, Trash2 } from 'lucide-react';
 
+import { useSession } from '@/components/session-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/confirm-dialog';
@@ -80,9 +81,18 @@ export interface ThingDetailLayoutProps {
 /** Who may see the Thing (for its managers), or what the user may do. */
 function AccessBadge({ thing }: { thing: ThingRecord }) {
   if (managesThing(thing)) {
-    return thing.sharing ? (
-      <Badge variant="outline">{describeSharing(thing.sharing)}</Badge>
-    ) : null;
+    return (
+      <>
+        {thing.group ? (
+          <Badge variant="secondary" title="Its admins manage it">
+            {thing.group.name}
+          </Badge>
+        ) : null}
+        {thing.sharing ? (
+          <Badge variant="outline">{describeSharing(thing.sharing)}</Badge>
+        ) : null}
+      </>
+    );
   }
   return (
     <Badge variant="outline">
@@ -122,6 +132,7 @@ export function ThingDetailPageLayout({
   onSharingChanged,
 }: ThingDetailLayoutProps) {
   const pathname = usePathname();
+  const { can } = useSession();
   const manages = managesThing(thing);
   const operates = operatesThing(thing);
   const editHref = withReturnTo(
@@ -182,6 +193,7 @@ export function ThingDetailPageLayout({
             <VirtualThingStatusToggle thingId={thing.id} />
           ) : null}
           {manages &&
+          can('sources:manage') &&
           isDiscoveredOrigin(thing.origin) &&
           thing.origin.source_id ? (
             <Button asChild variant="outline">

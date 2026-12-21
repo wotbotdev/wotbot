@@ -79,8 +79,8 @@ def test_alembic_metadata_has_no_pending_schema_drift(jobs_integration_environme
 
 def test_panel_migrations_extend_the_agent_execution_schema() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0016_session_checks"]
-    assert script.get_revision("head").down_revision == "0015_login_groups"
+    assert script.get_heads() == ["0017_group_admins"]
+    assert script.get_revision("head").down_revision == "0016_session_checks"
     revisions = list(script.iterate_revisions("0008_agent_execution", "0007_add_thing_origin"))
     assert [revision.revision for revision in revisions] == ["0008_agent_execution"]
 
@@ -947,3 +947,37 @@ def test_session_checks_migration_keeps_sessions_and_starts_the_clock(two_tenant
     finally:
         command.upgrade(config, "head")
         two_tenants.execute("DELETE FROM users")
+
+
+def test_group_admins_migration_keeps_things_and_drops_lost_credentials(two_tenants) -> None:
+    config = _alembic_config()
+    two_tenants.execute("DELETE FROM users")
+    command.downgrade(config, "0016_session_checks")
+    try:
+        _register(two_tenants, "beta", "urn:test:lamp")
+        # Left behind by a Thing that is gone, as older versions could.
+        two_tenants.execute(
+            "INSERT INTO thing_credentials (id, tenant_id, thing_id, security_name, scheme, "
+            "credentials) VALUES ('lost', 'beta', 'urn:test:gone', 'basic_sc', 'basic', '{}')"
+        )
+        two_tenants.execute(
+            "INSERT INTO user_groups (tenant_id, id, name) VALUES ('beta', 'g', 'Lab')"
+        )
+        command.upgrade(config, "head")
+        command.check(config)
+        assert two_tenants.execute(
+            "SELECT thing_id FROM thing_credentials ORDER BY 1"
+        ).fetchall() == [("urn:test:lamp",)]
+        assert two_tenants.execute("SELECT group_id FROM things").fetchall() == [(None,)]
+        before = _rows(two_tenants)
+        two_tenants.execute("UPDATE things SET group_id = 'g'")
+        command.downgrade(config, "0016_session_checks")
+        assert two_tenants.execute("SELECT count(*) FROM things").fetchone() == (1,)
+        assert two_tenants.execute(
+            "SELECT count(*) FROM pg_proc WHERE proname LIKE 'wotbot_administers_%'"
+        ).fetchone() == (0,)
+        command.upgrade(config, "head")
+        assert _rows(two_tenants) == before
+    finally:
+        command.upgrade(config, "head")
+        two_tenants.execute("DELETE FROM user_groups")

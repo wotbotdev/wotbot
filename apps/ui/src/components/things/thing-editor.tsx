@@ -33,6 +33,10 @@ import {
 import { isVirtualThingId } from '@/lib/virtual-things';
 import { deleteVirtualThing } from '@/lib/virtual-things-api';
 import { CodeEditor } from '@/components/code-editor';
+import {
+  NewThingGroupSelect,
+  useNewThingGroup,
+} from '@/components/things/new-thing-group';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -140,6 +144,7 @@ export function ThingEditor({ mode, returnTo, thingId }: ThingEditorProps) {
   const [enrichment, setEnrichment] = useState<EnrichmentResult | null>(null);
   const [thing, setThing] = useState<ThingRecord | null>(null);
   const [isPending, setIsPending] = useState(mode === 'edit');
+  const newGroup = useNewThingGroup();
 
   // Load thing for edit mode
   useEffect(() => {
@@ -168,7 +173,8 @@ export function ThingEditor({ mode, returnTo, thingId }: ThingEditorProps) {
     mode === 'create'
       ? documentText !== THING_TEMPLATE
       : documentText !== (thing?.json ?? '');
-  const canSave = !('error' in summary) && (mode === 'create' || isDirty);
+  const canSave =
+    !('error' in summary) && (mode === 'create' ? !newGroup.missing : isDirty);
   const canEnrich = !('error' in summary) && Boolean(summary.document);
   const fallbackDetailHref = thingId
     ? `/things/${encodeURIComponent(thingId)}`
@@ -219,7 +225,7 @@ export function ThingEditor({ mode, returnTo, thingId }: ThingEditorProps) {
     try {
       const result =
         mode === 'create'
-          ? await createThing(summary.document)
+          ? await createThing(summary.document, newGroup.groupId)
           : await updateThing(thingId ?? '', summary.document);
       const savedDetailHref = `/things/${encodeURIComponent(result.id)}`;
       const saveHref =
@@ -236,7 +242,16 @@ export function ThingEditor({ mode, returnTo, thingId }: ThingEditorProps) {
     } finally {
       setIsSubmitting(false);
     }
-  }, [canSave, isSubmitting, summary, mode, returnTo, thingId, router]);
+  }, [
+    canSave,
+    isSubmitting,
+    summary,
+    mode,
+    newGroup.groupId,
+    returnTo,
+    thingId,
+    router,
+  ]);
 
   const closeEnrichment = useCallback(() => {
     setEnrichOpen(false);
@@ -483,6 +498,13 @@ export function ThingEditor({ mode, returnTo, thingId }: ThingEditorProps) {
             </div>
 
             <div className="flex items-center gap-2">
+              {mode === 'create' ? (
+                <NewThingGroupSelect
+                  choices={newGroup.choices}
+                  value={newGroup.groupId}
+                  onChange={newGroup.setGroupId}
+                />
+              ) : null}
               <Button type="button" variant="outline" size="sm" asChild>
                 <Link href={cancelHref}>Cancel</Link>
               </Button>

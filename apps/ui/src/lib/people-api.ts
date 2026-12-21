@@ -21,6 +21,10 @@ export interface UserGroup {
   login_group: string | null;
   /** The IDs of its members. */
   members: string[];
+  /** Those of its members who manage the Things that belong to it. */
+  admins?: string[];
+  /** The provider's group that decides who administers it; null if chosen by hand. */
+  admin_login_group?: string | null;
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -55,7 +59,9 @@ export async function createGroup(name: string): Promise<UserGroup> {
 
 export async function updateGroup(
   groupId: string,
-  change: Partial<Pick<UserGroup, 'name' | 'login_group'>>,
+  change: Partial<
+    Pick<UserGroup, 'name' | 'login_group' | 'admin_login_group'>
+  >,
 ): Promise<UserGroup> {
   return httpJson<UserGroup>(groupPath(groupId), {
     method: 'PATCH',
@@ -76,5 +82,17 @@ export async function setGroupMember(
   await httpClient(
     `${groupPath(groupId)}/members/${encodeURIComponent(userId)}`,
     { method: isMember ? 'PUT' : 'DELETE' },
+  );
+}
+
+/** Lets a member manage the Things that belong to the group, or no longer. */
+export async function setGroupAdmin(
+  groupId: string,
+  userId: string,
+  isAdmin: boolean,
+): Promise<void> {
+  await httpClient(
+    `${groupPath(groupId)}/admins/${encodeURIComponent(userId)}`,
+    { method: isAdmin ? 'PUT' : 'DELETE' },
   );
 }

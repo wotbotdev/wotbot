@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
+import { Switch } from '@/components/ui/switch';
 import {
   Table,
   TableBody,
@@ -40,6 +41,7 @@ import {
   fetchGroups,
   fetchUsers,
   personName,
+  setGroupAdmin,
   setGroupMember,
   updateGroup,
   type TenantUser,
@@ -102,7 +104,8 @@ export function GroupsPanel() {
           </div>
           <p className="text-sm text-muted-foreground">
             Share a Thing with a group, and everyone in it can see it. Someone
-            who leaves the group loses that access.
+            who leaves the group loses that access. A group&apos;s admins add,
+            change and share the Things that belong to it.
           </p>
         </div>
         <Button onClick={() => setOpenId('new')}>
@@ -146,6 +149,16 @@ export function GroupsPanel() {
                       From login group {group.login_group}
                     </div>
                   ) : null}
+                  {group.admins?.length ? (
+                    <div className="whitespace-normal text-xs text-muted-foreground">
+                      Admins:{' '}
+                      {listMembers(
+                        group.admins
+                          .map((id) => personName(usersById.get(id), id))
+                          .sort((a, b) => a.localeCompare(b)),
+                      )}
+                    </div>
+                  ) : null}
                 </TableCell>
                 <TableCell className="whitespace-normal text-sm text-muted-foreground">
                   {listMembers(
@@ -165,7 +178,7 @@ export function GroupsPanel() {
                   </Button>
                   <ConfirmDialog
                     title={`Delete ${group.name}?`}
-                    description="Its members stay in the tenant but lose access to the Things shared only with this group."
+                    description="Its members stay in the tenant but lose access to the Things shared only with this group. The Things that belong to it stay, managed by the tenant's admins."
                     confirmLabel="Delete group"
                     destructive
                     trigger={
@@ -297,6 +310,7 @@ function GroupDialog({
   const [name, setName] = useState(group.name);
   const [saving, setSaving] = useState(false);
   const members = users.filter((user) => group.members.includes(user.id));
+  const admins = new Set(group.admins ?? []);
   const others = users.filter((user) => !group.members.includes(user.id));
 
   async function change(action: () => Promise<unknown>, failure: string) {
@@ -317,8 +331,9 @@ function GroupDialog({
         <DialogHeader>
           <DialogTitle>{group.name}</DialogTitle>
           <DialogDescription>
-            Members see the Things shared with this group. Changes apply at
-            once.
+            Members see the Things shared with this group. Its admins also add,
+            change and share the Things that belong to it, and keep their
+            credentials. Changes apply at once.
           </DialogDescription>
         </DialogHeader>
 
@@ -366,6 +381,20 @@ function GroupDialog({
           />
         ) : null}
 
+        {group.login_group ? (
+          <AdminLoginGroupField
+            key={group.admin_login_group}
+            group={group}
+            saving={saving}
+            onSave={(admin_login_group) =>
+              void change(
+                () => updateGroup(group.id, { admin_login_group }),
+                'Failed to change the admin login group',
+              )
+            }
+          />
+        ) : null}
+
         <div className="space-y-2">
           <p className="text-sm font-medium">Members</p>
           {members.length === 0 ? (
@@ -394,22 +423,38 @@ function GroupDialog({
                       </p>
                     ) : null}
                   </div>
-                  {group.login_group ? null : (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      disabled={saving}
-                      aria-label={`Remove ${personName(user, user.id)} from ${group.name}`}
-                      onClick={() =>
-                        void change(
-                          () => setGroupMember(group.id, user.id, false),
-                          'Failed to remove the member',
-                        )
-                      }
-                    >
-                      <X className="size-4" />
-                    </Button>
-                  )}
+                  <div className="flex shrink-0 items-center gap-2">
+                    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Switch
+                        checked={admins.has(user.id)}
+                        disabled={saving || Boolean(group.admin_login_group)}
+                        aria-label={`${personName(user, user.id)} administers ${group.name}`}
+                        onCheckedChange={(checked) =>
+                          void change(
+                            () => setGroupAdmin(group.id, user.id, checked),
+                            'Failed to change the admins',
+                          )
+                        }
+                      />
+                      Admin
+                    </label>
+                    {group.login_group ? null : (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        disabled={saving}
+                        aria-label={`Remove ${personName(user, user.id)} from ${group.name}`}
+                        onClick={() =>
+                          void change(
+                            () => setGroupMember(group.id, user.id, false),
+                            'Failed to remove the member',
+                          )
+                        }
+                      >
+                        <X className="size-4" />
+                      </Button>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -516,6 +561,79 @@ function LoginGroupField({
         onOpenChange={setConfirming}
         title={`Take the members from ${wanted}?`}
         description={`The ${count === 1 ? 'current member is' : `${count} current members are`} removed and lose access to the Things shared with this group. Those who are in ${wanted} get it back at their next sign-in.`}
+        confirmLabel="Link group"
+        onConfirm={() => onSave(wanted)}
+      />
+    </form>
+  );
+}
+
+/** Let a group of the sign-in provider decide who administers the group. */
+function AdminLoginGroupField({
+  group,
+  saving,
+  onSave,
+}: {
+  group: UserGroup;
+  saving: boolean;
+  onSave: (loginGroup: string | null) => void;
+}) {
+  const [value, setValue] = useState(group.admin_login_group ?? '');
+  const [confirming, setConfirming] = useState(false);
+  const wanted = value.trim();
+  const count = group.admins?.length ?? 0;
+
+  return (
+    <form
+      className="space-y-1.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (count > 0 && !group.admin_login_group) setConfirming(true);
+        else onSave(wanted);
+      }}
+    >
+      <label className="text-sm font-medium" htmlFor="admin-login-group">
+        Admin login group
+      </label>
+      <div className="flex items-center gap-2">
+        <Input
+          id="admin-login-group"
+          className="flex-1"
+          maxLength={512}
+          placeholder="Such as /lakeside/admins"
+          autoCapitalize="none"
+          spellCheck={false}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+        />
+        <Button
+          type="submit"
+          variant="outline"
+          disabled={saving || !wanted || wanted === group.admin_login_group}
+        >
+          {group.admin_login_group ? 'Change' : 'Link'}
+        </Button>
+        {group.admin_login_group ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={() => onSave(null)}
+          >
+            Unlink
+          </Button>
+        ) : null}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {group.admin_login_group
+          ? 'Your sign-in provider decides who administers this group, at each sign-in. Its people are members too. Unlink it to choose admins by hand.'
+          : 'Optional. Takes the admins from a group of your sign-in provider; they become members too. Without it, choose them among the members below.'}
+      </p>
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title={`Take the admins from ${wanted}?`}
+        description={`The ${count === 1 ? 'current admin stops' : `${count} current admins stop`} administering this group. Those who are in ${wanted} become admins at their next sign-in.`}
         confirmLabel="Link group"
         onConfirm={() => onSave(wanted)}
       />

@@ -297,8 +297,11 @@ def things_validate(document: dict[str, Any]) -> dict[str, Any]:
 
 
 @tool
-async def things_upsert(thing_id: str, document: dict[str, Any]) -> dict[str, Any]:
-    """Create or update a Thing Description in the catalog."""
+async def things_upsert(
+    thing_id: str, document: dict[str, Any], group_id: str | None = None
+) -> dict[str, Any]:
+    """Create or update a Thing Description in the catalog. ``group_id`` is the group
+    that a new Thing belongs to; leave it out unless you are asked for one."""
     if _looks_like_abstract_virtual_thing(document):
         return {
             "error": (
@@ -313,7 +316,9 @@ async def things_upsert(thing_id: str, document: dict[str, Any]) -> dict[str, An
     payload = await _run_with_session(
         lambda session: _thing_summary(
             serialize_thing(
-                ThingCatalogWriteService(session).update(decoded_thing_id, sanitized),
+                ThingCatalogWriteService(session).update(
+                    decoded_thing_id, sanitized, group_id=group_id
+                ),
                 include_document=True,
             )
         )

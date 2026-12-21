@@ -19,7 +19,7 @@ any query the filter does not see are limited as well:
   (``wotbot.thing_access`` and ``wotbot.user_id``, see ``catalog.sharing``).
   Without them, a connection sees only Things shared with the whole tenant.
 * ``verify_tenant_isolation`` refuses to start the service when any of this is
-  not in effect, or when a policy is missing or was changed.
+  not in effect, or when a policy or one of their functions is missing or was changed.
 """
 
 from __future__ import annotations
@@ -63,8 +63,8 @@ TENANT_TABLES: tuple[str, ...] = (
     "group_members",
 )
 
-# The policies of ``0012_multi_tenancy`` as changed by ``0013_things_per_tenant`` and
-# ``0014_groups``, in the form Postgres prints them.
+# The policies of ``0012_multi_tenancy`` as changed by ``0013_things_per_tenant``,
+# ``0014_groups`` and ``0017_group_admins``, in the form Postgres prints them.
 # A migration that changes a policy must change it here as well: the service
 # does not start with any others.
 _ANY_TENANT = "(current_setting('wotbot.all_tenants'::text, true) = 'on'::text)"
@@ -77,6 +77,18 @@ _CALLERS_GROUPS = (
 _FOR_CALLER = (
     f"((user_id IS NULL) AND (group_id IS NULL)) OR (user_id = {_CALLER}) "
     f"OR (group_id IN {_CALLERS_GROUPS})"
+)
+_AS_GROUP_ADMIN = "(current_setting('wotbot.thing_access'::text, true) = 'groups'::text)"
+_OWN_THING = (
+    f"({_AS_GROUP_ADMIN} AND (group_id IN ( SELECT member.group_id FROM group_members member "
+    f"WHERE ((member.user_id = {_CALLER}) AND member.is_admin))))"
+)
+_ITS_THING = f"({_AS_GROUP_ADMIN} AND wotbot_administers_thing(tenant_id, thing_id))"
+_SHARE_WITH_OWN_PEOPLE = (
+    f"({_AS_GROUP_ADMIN} AND wotbot_administers_thing(tenant_id, thing_id) "
+    "AND (wotbot_administers_group(tenant_id, group_id) OR (EXISTS ( SELECT 1 "
+    "FROM group_members member WHERE ((member.user_id = thing_shares.user_id) "
+    "AND wotbot_administers_group(member.tenant_id, member.group_id))))))"
 )
 _SHARED = (
     "(EXISTS ( SELECT 1 FROM thing_shares share WHERE ((share.tenant_id = things.tenant_id) AND "
@@ -98,17 +110,39 @@ POLICIES: dict[tuple[str, str], Policy] = {
     ("things", "thing_sharing"): (
         "restrictive",
         "all",
-        f"({_MANAGER} OR {_SHARED})",
-        f"({_MANAGER})",
+        f"({_MANAGER} OR {_OWN_THING} OR {_SHARED})",
+        f"({_MANAGER} OR {_OWN_THING})",
     ),
-    ("things", "thing_sharing_delete"): ("restrictive", "delete", f"({_MANAGER})", None),
+    ("things", "thing_sharing_update"): (
+        "restrictive",
+        "update",
+        f"({_MANAGER} OR {_OWN_THING})",
+        None,
+    ),
+    ("things", "thing_sharing_delete"): (
+        "restrictive",
+        "delete",
+        f"({_MANAGER} OR {_OWN_THING})",
+        None,
+    ),
     ("thing_shares", "thing_sharing"): (
         "restrictive",
         "all",
-        f"({_MANAGER} OR {_FOR_CALLER})",
-        f"({_MANAGER})",
+        f"({_MANAGER} OR {_FOR_CALLER} OR {_ITS_THING})",
+        f"({_MANAGER} OR {_SHARE_WITH_OWN_PEOPLE})",
     ),
-    ("thing_shares", "thing_sharing_delete"): ("restrictive", "delete", f"({_MANAGER})", None),
+    ("thing_shares", "thing_sharing_update"): (
+        "restrictive",
+        "update",
+        f"({_MANAGER} OR {_ITS_THING})",
+        None,
+    ),
+    ("thing_shares", "thing_sharing_delete"): (
+        "restrictive",
+        "delete",
+        f"({_MANAGER} OR {_ITS_THING})",
+        None,
+    ),
     ("search_index_chunks", "thing_sharing"): (
         "restrictive",
         "select",
@@ -118,19 +152,26 @@ POLICIES: dict[tuple[str, str], Policy] = {
     ("thing_credentials", "thing_sharing"): (
         "restrictive",
         "all",
-        f"({_MANAGER})",
-        f"({_MANAGER})",
+        f"({_MANAGER} OR {_ITS_THING})",
+        f"({_MANAGER} OR {_ITS_THING})",
     ),
     ("user_groups", "group_management"): (
         "restrictive",
         "all",
+        f"({_MANAGER} OR ({_AS_GROUP_ADMIN} AND wotbot_administers_group(tenant_id, id)))",
         f"({_MANAGER})",
+    ),
+    ("user_groups", "group_management_delete"): (
+        "restrictive",
+        "delete",
         f"({_MANAGER})",
+        None,
     ),
     ("group_members", "group_management"): (
         "restrictive",
         "all",
-        f"({_MANAGER} OR (user_id = {_CALLER}))",
+        f"({_MANAGER} OR (user_id = {_CALLER}) "
+        f"OR ({_AS_GROUP_ADMIN} AND wotbot_administers_group(tenant_id, group_id)))",
         f"({_MANAGER})",
     ),
     ("group_members", "group_management_delete"): (
@@ -138,6 +179,25 @@ POLICIES: dict[tuple[str, str], Policy] = {
         "delete",
         f"({_MANAGER})",
         None,
+    ),
+}
+
+# What these policies ask. They run with the rights of the tables' owner, whom no
+# policy limits, so what they answer matters as much as the policies themselves.
+FUNCTIONS: dict[str, str] = {
+    "wotbot_administers_group": (
+        "BEGIN ATOMIC SELECT (EXISTS ( SELECT 1 FROM group_members member "
+        "WHERE ((member.tenant_id = wotbot_administers_group.of_tenant) "
+        "AND (member.group_id = wotbot_administers_group.of_group) "
+        f'AND (member.user_id = {_CALLER}) AND member.is_admin))) AS "exists"; END'
+    ),
+    "wotbot_administers_thing": (
+        "BEGIN ATOMIC SELECT (EXISTS ( SELECT 1 FROM (things thing "
+        "JOIN group_members member ON (((member.tenant_id = thing.tenant_id) "
+        "AND (member.group_id = thing.group_id)))) "
+        "WHERE ((thing.tenant_id = wotbot_administers_thing.of_tenant) "
+        "AND (thing.id = wotbot_administers_thing.of_thing) "
+        f'AND (member.user_id = {_CALLER}) AND member.is_admin))) AS "exists"; END'
     ),
 }
 
@@ -300,6 +360,20 @@ def _policies(connection: Connection) -> dict[tuple[str, str], Policy]:
     }
 
 
+def _functions(connection: Connection) -> dict[str, str]:
+    """The functions of the policies, without any that could be led astray."""
+    rows = connection.execute(
+        text(
+            "SELECT p.proname, pg_get_function_sqlbody(p.oid) AS body FROM pg_proc AS p "
+            "WHERE p.proname = ANY(:names) "
+            "AND p.pronamespace = to_regnamespace(current_schema()) "
+            "AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']"
+        ),
+        {"names": list(FUNCTIONS)},
+    )
+    return {row.proname: " ".join((row.body or "").split()) for row in rows}
+
+
 def verify_tenant_isolation(engine: Engine) -> None:
     """Raise ``TenantIsolationError`` unless Postgres enforces the tenant boundary."""
     try:
@@ -337,6 +411,7 @@ def verify_tenant_isolation(engine: Engine) -> None:
             ).scalars()
         )
         policies = _policies(connection)
+        functions = _functions(connection)
     unprotected = sorted(set(TENANT_TABLES) - protected)
     if unprotected:
         raise TenantIsolationError(
@@ -353,5 +428,12 @@ def verify_tenant_isolation(engine: Engine) -> None:
         raise TenantIsolationError(
             "These row-level security policies are missing or not the ones WoTBot "
             f"creates: {', '.join(different)}. Restore them as in the migrations "
-            "0012_multi_tenancy, 0013_things_per_tenant and 0014_groups."
+            "0012_multi_tenancy, 0013_things_per_tenant, 0014_groups and 0017_group_admins."
+        )
+    changed = sorted(name for name, body in FUNCTIONS.items() if functions.get(name) != body)
+    if changed:
+        raise TenantIsolationError(
+            "These functions of the row-level security policies are missing or not the ones "
+            f"WoTBot creates: {', '.join(changed)}. Restore them as in the migration "
+            "0017_group_admins."
         )

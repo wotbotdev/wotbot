@@ -3,9 +3,10 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends
 from pydantic import BaseModel
 
-from wotbot.auth import User, require_scopes, require_service
+from wotbot.auth import User, require_service
 from wotbot.catalog.addressing import ThingInPath
 from wotbot.catalog.credentials.service import CredentialService
+from wotbot.catalog.rights import manages_this_thing
 from wotbot.core.api_dependencies import SessionDep
 
 router = APIRouter(tags=["thing credentials"])
@@ -22,7 +23,7 @@ def upsert_credential(
     security_name: str,
     session: SessionDep,
     body: SetCredentialBody = Body(...),
-    _user: User = Depends(require_scopes(["credentials:write"])),
+    _user: User = Depends(manages_this_thing("credentials:write")),
 ) -> dict[str, str]:
     CredentialService(session).upsert(
         thing_id=thing_id,
@@ -37,7 +38,7 @@ def upsert_credential(
 def list_thing_credentials(
     thing_id: ThingInPath,
     session: SessionDep,
-    _user: User = Depends(require_scopes(["credentials:read"])),
+    _user: User = Depends(manages_this_thing("credentials:read")),
 ) -> dict[str, Any]:
     items = CredentialService(session).list_for_thing(thing_id)
     return {"items": items}
@@ -48,7 +49,7 @@ def remove_credential(
     thing_id: ThingInPath,
     security_name: str,
     session: SessionDep,
-    _user: User = Depends(require_scopes(["credentials:write"])),
+    _user: User = Depends(manages_this_thing("credentials:write")),
 ) -> dict[str, str]:
     CredentialService(session).delete(
         thing_id=thing_id,

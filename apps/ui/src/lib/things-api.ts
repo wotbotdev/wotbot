@@ -20,8 +20,33 @@ export interface ThingShare {
   user_id: string | null;
   group_id?: string | null;
   level: ShareLevel;
+  /** The person's or group's name, where the caller may know it. */
+  name?: string | null;
   created_by?: string | null;
   created_at?: string | null;
+}
+
+/** A group a Thing can belong to; its admins manage the Thing. */
+export interface ThingGroup {
+  id: string;
+  name: string;
+}
+
+/** Whom the caller may share a Thing with. */
+export interface ShareCandidates {
+  /** Whether they may share it with everyone in the tenant. */
+  everyone: boolean;
+  groups: (ThingGroup & { members: number })[];
+  people: { id: string; name: string; email?: string }[];
+}
+
+/** Who has access to a Thing, and who could get it. */
+export interface ThingSharing {
+  /** The group the Thing belongs to, or null. */
+  group: ThingGroup | null;
+  shares: ThingShare[];
+  /** Missing for callers who may not know the tenant's people. */
+  may_share_with: ShareCandidates | null;
 }
 
 export interface ThingRecord {
@@ -41,6 +66,8 @@ export interface ThingRecord {
   access?: ThingAccess;
   /** Only for those who manage the Thing. */
   sharing?: ThingSharingSummary;
+  /** The group whose admins manage it besides the tenant's; only for its managers. */
+  group?: ThingGroup | null;
 }
 
 /** Whether the user may change, share and remove the Thing. */
@@ -146,10 +173,13 @@ export async function fetchThing(id: string): Promise<ThingRecord> {
   return parseThingRecord(json);
 }
 
+/** Adds a Thing; `groupId` is the group it belongs to. */
 export async function createThing(
   document: Record<string, unknown>,
+  groupId?: string,
 ): Promise<ThingRecord> {
-  const json = await httpJson('/things', {
+  const query = groupId ? `?group_id=${encodeURIComponent(groupId)}` : '';
+  const json = await httpJson(`/things${query}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(document),
@@ -187,25 +217,24 @@ export async function deleteThing(id: string): Promise<void> {
   await httpClient(`/things/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export async function fetchThingShares(id: string): Promise<ThingShare[]> {
-  const json = await httpJson<{ shares: ThingShare[] }>(
-    `/things/${encodeURIComponent(id)}/shares`,
-  );
-  return json.shares;
+export async function fetchThingSharing(id: string): Promise<ThingSharing> {
+  return httpJson<ThingSharing>(`/things/${encodeURIComponent(id)}/shares`);
 }
 
-/** Replaces all of a Thing's shares; an empty list shares it with nobody. */
+/**
+ * Replaces all of a Thing's shares; an empty list shares it with nobody.
+ * `groupId` moves it to another group, or to none with null; left out, it stays.
+ */
 export async function saveThingShares(
   id: string,
   shares: Pick<ThingShare, 'user_id' | 'group_id' | 'level'>[],
-): Promise<ThingShare[]> {
-  const json = await httpJson<{ shares: ThingShare[] }>(
-    `/things/${encodeURIComponent(id)}/shares`,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ shares }),
-    },
-  );
-  return json.shares;
+  groupId?: string | null,
+): Promise<ThingSharing> {
+  return httpJson<ThingSharing>(`/things/${encodeURIComponent(id)}/shares`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(
+      groupId === undefined ? { shares } : { shares, group_id: groupId },
+    ),
+  });
 }

@@ -2,7 +2,7 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import Text, cast, func, literal_column, or_, select
+from sqlalchemy import Text, cast, func, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -68,6 +68,7 @@ def to_record(thing: Thing) -> ThingRecord:
         document=dict(thing.document),
         document_hash=thing.document_hash,
         tenant_id=thing.tenant_id,
+        group_id=thing.group_id,
     )
 
 
@@ -156,9 +157,11 @@ def create_thing(
     origin_provider: str | None = None,
     origin_external_id: str | None = None,
     origin_source_id: str | None = None,
+    group_id: str | None = None,
 ) -> ThingRecord:
     sanitized = sanitize_document(document)
     thing = Thing(
+        group_id=group_id,
         **_thing_values(
             sanitized,
             include_created_at=True,
@@ -166,7 +169,7 @@ def create_thing(
             origin_provider=origin_provider,
             origin_external_id=origin_external_id,
             origin_source_id=origin_source_id,
-        )
+        ),
     )
     session.add(thing)
     try:
@@ -183,7 +186,22 @@ def put_thing(session: Session, thing_id: str, document: ThingDocument) -> tuple
     if document_id != thing_id:
         raise ValueError("Thing id in path and document body must match")
 
-    stmt = insert(Thing).values(**_thing_values(sanitized, include_created_at=True))
+    values = _thing_values(sanitized, include_created_at=True)
+    changed = {
+        key: values[key]
+        for key in ("title", "description", "tags", "document", "document_hash", "updated_at")
+    }
+    # An existing Thing is updated by itself first: for an insert, Postgres checks
+    # the new row against the policies even where it would update one instead, and
+    # group admins may not add a Thing of no group.
+    existing = session.scalars(
+        update(Thing).where(Thing.id == thing_id).values(**changed).returning(Thing),
+        execution_options={"populate_existing": True},
+    ).one_or_none()
+    if existing is not None:
+        return to_record(existing), False
+
+    stmt = insert(Thing).values(**values)
     stmt = stmt.on_conflict_do_update(
         index_elements=[Thing.tenant_id, Thing.id],
         set_={

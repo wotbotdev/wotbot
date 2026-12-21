@@ -14,13 +14,23 @@ from wotbot.catalog.enrichment import (
     load_enrichment_config,
 )
 from wotbot.catalog.models import Thing
-from wotbot.catalog.sharing import Share, ThingShare, list_shares, replace_shares
+from wotbot.catalog.rights import manages_things, manages_this_thing
+from wotbot.catalog.sharing import (
+    Share,
+    ThingShare,
+    describe_access,
+    list_shares,
+    move_thing,
+    people_to_share_with,
+    replace_shares,
+)
 from wotbot.catalog.service import (
     ThingCatalogQueryService,
     ThingCatalogWriteService,
 )
 from wotbot.core.api_dependencies import SessionDep
 from wotbot.core.llm import make_llm
+from wotbot.core.scopes import GROUP_ADMIN_SCOPE
 from wotbot.core.settings import Settings
 
 router = APIRouter(prefix="/api", tags=["things"])
@@ -35,21 +45,56 @@ class ShareBody(BaseModel):
 
 class SharesBody(BaseModel):
     shares: list[ShareBody] = Field(default_factory=list)
-
-
-def _share_view(share: ThingShare) -> dict[str, Any]:
-    return {
-        "user_id": share.user_id,
-        "group_id": share.group_id,
-        "level": share.level,
-        "created_by": share.created_by,
-        "created_at": share.created_at.isoformat() if share.created_at else None,
-    }
+    # The group the Thing belongs to, or null for none. Left out: as it is.
+    group_id: str | None = None
 
 
 def _require_thing(session: Any, thing_id: str) -> None:
     if session.scalar(select(Thing.id).where(Thing.id == thing_id)) is None:
         raise HTTPException(status_code=404, detail=f"Thing '{thing_id}' was not found")
+
+
+def _sharing_view(session: Any, thing_id: str, user: User) -> dict[str, Any]:
+    """Who has access. Names are for those who may know the people they share with."""
+    from wotbot.users.groups import UserGroup
+    from wotbot.users.models import UserAccount
+
+    shares = list_shares(session, thing_id)
+    knows_people = {"users:manage", GROUP_ADMIN_SCOPE}.intersection(user.scopes or [])
+    people, groups = {}, {}
+    if knows_people:
+        people = {
+            account.id: account.display_name or account.email
+            for account in session.scalars(
+                select(UserAccount).where(UserAccount.id.in_([s.user_id for s in shares]))
+            )
+        }
+        groups = dict(
+            session.execute(
+                select(UserGroup.id, UserGroup.name).where(
+                    UserGroup.id.in_([s.group_id for s in shares])
+                )
+            ).all()
+        )
+    return {
+        "thing_id": thing_id,
+        "group": describe_access(session, [thing_id])[thing_id].get("group"),
+        "shares": [_share_view(share, people, groups) for share in shares],
+        "may_share_with": people_to_share_with(session) if knows_people else None,
+    }
+
+
+def _share_view(
+    share: ThingShare, people: dict[str, str], groups: dict[str, str]
+) -> dict[str, Any]:
+    return {
+        "user_id": share.user_id,
+        "group_id": share.group_id,
+        "name": people.get(share.user_id or "") or groups.get(share.group_id or ""),
+        "level": share.level,
+        "created_by": share.created_by,
+        "created_at": share.created_at.isoformat() if share.created_at else None,
+    }
 
 
 @router.get("/things/{thing_id}/properties")
@@ -152,12 +197,11 @@ def list_owned_things(
 def get_thing_shares(
     thing_id: ThingInPath,
     session: SessionDep,
-    _user: User = Depends(require_scopes(["things:write"])),
+    user: User = Depends(manages_this_thing("things:write")),
 ) -> dict[str, Any]:
-    """Who may view or use the Thing, besides those who may change Things."""
+    """Who may view or use the Thing besides those who manage it, and who could."""
     _require_thing(session, thing_id)
-    shares = list_shares(session, thing_id)
-    return {"thing_id": thing_id, "shares": [_share_view(s) for s in shares]}
+    return _sharing_view(session, thing_id, user)
 
 
 @router.put("/things/{thing_id:path}/shares")
@@ -165,9 +209,12 @@ def put_thing_shares(
     thing_id: ThingInPath,
     body: SharesBody,
     session: SessionDep,
-    user: User = Depends(require_scopes(["things:write"])),
+    user: User = Depends(manages_this_thing("things:write")),
 ) -> dict[str, Any]:
-    """Replace the Thing's shares: a user, a group or everyone (neither), to view or use it."""
+    """Replace the Thing's shares: a user, a group or everyone (neither), to view or use it.
+
+    Also says which group it belongs to, if ``group_id`` is given.
+    """
     from wotbot.users.groups import UserGroup, unknown_ids
     from wotbot.users.models import UserAccount
 
@@ -179,9 +226,13 @@ def put_thing_shares(
         raise HTTPException(
             status_code=422, detail="Each user, each group and everyone may appear once"
         )
+    # Group admins keep shares with groups that they cannot look up.
+    new = set(grantees) - {
+        (share.user_id, share.group_id) for share in list_shares(session, thing_id)
+    }
     for kind, model, named in (
-        ("users", UserAccount, {user_id for user_id, _ in grantees if user_id is not None}),
-        ("groups", UserGroup, {group_id for _, group_id in grantees if group_id is not None}),
+        ("users", UserAccount, {user_id for user_id, _ in new if user_id is not None}),
+        ("groups", UserGroup, {group_id for _, group_id in new if group_id is not None}),
     ):
         unknown = unknown_ids(session, model, named)
         if unknown:
@@ -189,14 +240,16 @@ def put_thing_shares(
                 status_code=422,
                 detail=f"Unknown {kind} in this tenant: " + ", ".join(sorted(unknown)),
             )
-    shares = replace_shares(
+    if "group_id" in body.model_fields_set:
+        move_thing(session, thing_id, body.group_id)
+    replace_shares(
         session,
         thing_id,
         [Share(share.user_id, share.level, share.group_id) for share in body.shares],
         created_by=user.account_id or user.user_id,
     )
     session.commit()
-    return {"thing_id": thing_id, "shares": [_share_view(s) for s in shares]}
+    return _sharing_view(session, thing_id, user)
 
 
 @router.post("/things/{thing_id:path}/enrich")
@@ -204,7 +257,7 @@ async def enrich_owned_thing(
     thing_id: ThingInPath,
     request: Request,
     body: dict[str, Any] = Body(...),
-    _user: User = Depends(require_scopes(["things:write"])),
+    _user: User = Depends(manages_things("things:write")),
 ) -> dict[str, Any]:
     document = body.get("document")
     if not isinstance(document, dict):
@@ -269,11 +322,14 @@ def _from_service(session: Any, thing_id: str, document: dict[str, Any]) -> dict
 def create_owned_thing(
     session: SessionDep,
     document: dict[str, Any] = Body(...),
-    user: User = Depends(require_scopes(["things:write"])),
+    group_id: str | None = Query(default=None),
+    user: User = Depends(manages_things("things:write")),
 ) -> dict[str, Any]:
     if is_service(user):
         raise HTTPException(status_code=403, detail="Services write a Thing under its own address")
-    record = ThingCatalogWriteService(session).create(validate_document(document))
+    record = ThingCatalogWriteService(session).create(
+        validate_document(document), group_id=group_id
+    )
     return serialize_thing(record, include_document=True)
 
 
@@ -282,11 +338,14 @@ def update_owned_thing(
     thing_id: ThingInPath,
     session: SessionDep,
     document: dict[str, Any] = Body(...),
-    user: User = Depends(require_scopes(["things:write"])),
+    group_id: str | None = Query(default=None),
+    user: User = Depends(manages_things("things:write")),
 ) -> dict[str, Any]:
     if is_service(user):
         document = _from_service(session, thing_id, document)
-    record = ThingCatalogWriteService(session).update(thing_id, validate_document(document))
+    record = ThingCatalogWriteService(session).update(
+        thing_id, validate_document(document), group_id=group_id
+    )
     return serialize_thing(record, include_document=True, internal=is_service(user))
 
 
@@ -294,7 +353,7 @@ def update_owned_thing(
 def delete_owned_thing(
     thing_id: ThingInPath,
     session: SessionDep,
-    _user: User = Depends(require_scopes(["things:delete"])),
+    _user: User = Depends(manages_things("things:delete")),
 ) -> dict[str, str]:
     ThingCatalogWriteService(session).delete(thing_id)
     return {"id": thing_id, "status": "deleted"}

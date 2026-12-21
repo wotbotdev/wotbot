@@ -7,6 +7,10 @@ import { toast } from 'sonner';
 import { createThing } from '@/lib/things-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import {
+  NewThingGroupSelect,
+  useNewThingGroup,
+} from '@/components/things/new-thing-group';
 
 interface FileEntry {
   name: string;
@@ -50,6 +54,7 @@ export function ThingFileUpload({ onUploadComplete }: ThingFileUploadProps) {
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [isUploading, setIsUploading] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const newGroup = useNewThingGroup();
 
   const addFiles = useCallback((fileList: FileList) => {
     const jsonFiles = Array.from(fileList).filter(
@@ -143,7 +148,7 @@ export function ThingFileUpload({ onUploadComplete }: ThingFileUploadProps) {
 
       try {
         const document = await parseJsonFile(file);
-        const result = await createThing(document);
+        const result = await createThing(document, newGroup.groupId);
         setFiles((prev) =>
           prev.map((f) =>
             f.name === entry.name
@@ -186,7 +191,7 @@ export function ThingFileUpload({ onUploadComplete }: ThingFileUploadProps) {
         totalCount: files.length,
       });
     }
-  }, [files, onUploadComplete]);
+  }, [files, newGroup.groupId, onUploadComplete]);
 
   const pendingCount = files.filter(
     (f) => f.status === 'pending' || f.status === 'error',
@@ -195,11 +200,16 @@ export function ThingFileUpload({ onUploadComplete }: ThingFileUploadProps) {
   return (
     <div className="space-y-4">
       {files.length > 0 && (
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-2">
+          <NewThingGroupSelect
+            choices={newGroup.choices}
+            value={newGroup.groupId}
+            onChange={newGroup.setGroupId}
+          />
           <Button
             size="sm"
             onClick={() => void handleUploadAll()}
-            disabled={isUploading || pendingCount === 0}
+            disabled={isUploading || pendingCount === 0 || newGroup.missing}
           >
             {isUploading ? (
               <Loader2 className="h-4 w-4 animate-spin" />

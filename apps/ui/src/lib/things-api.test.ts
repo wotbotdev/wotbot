@@ -15,6 +15,7 @@ import {
   managesThing,
   operatesThing,
   isForEveryone,
+  createThing,
   saveThingShares,
 } from './things-api';
 
@@ -307,25 +308,51 @@ test('a share with a group is not one for everyone', () => {
 test('saveThingShares replaces the shares of the encoded Thing', async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
   const originalFetch = globalThis.fetch;
+  const answer = {
+    thing_id: 'urn:thing:lamp',
+    group: { id: 'g-1', name: 'Lakeside' },
+    shares: [{ user_id: null, level: 'view' }],
+    may_share_with: null,
+  };
   globalThis.fetch = (async (input, init) => {
     calls.push({ url: String(input), init });
-    return Response.json({
-      thing_id: 'urn:thing:lamp',
-      shares: [{ user_id: null, level: 'view' }],
-    });
+    return Response.json(answer);
   }) as typeof fetch;
   try {
-    const shares = await saveThingShares('urn:thing:lamp', [
-      { user_id: null, level: 'view' },
-    ]);
-    assert.deepEqual(shares, [{ user_id: null, level: 'view' }]);
+    const shares = [{ user_id: null, level: 'view' as const }];
+    assert.deepEqual(await saveThingShares('urn:thing:lamp', shares), answer);
+    // Naming a group moves the Thing there; null moves it to none.
+    await saveThingShares('urn:thing:lamp', shares, 'g-1');
+    await saveThingShares('urn:thing:lamp', shares, null);
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 3);
   assert.match(calls[0].url, /\/things\/urn%3Athing%3Alamp\/shares$/);
   assert.equal(calls[0].init?.method, 'PUT');
-  assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
-    shares: [{ user_id: null, level: 'view' }],
-  });
+  assert.deepEqual(
+    calls.map((call) => JSON.parse(String(call.init?.body))),
+    [
+      { shares: [{ user_id: null, level: 'view' }] },
+      { shares: [{ user_id: null, level: 'view' }], group_id: 'g-1' },
+      { shares: [{ user_id: null, level: 'view' }], group_id: null },
+    ],
+  );
+});
+
+test('createThing names the group of the new Thing', async () => {
+  const urls: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input) => {
+    urls.push(String(input));
+    return Response.json({ id: 'urn:thing:lamp' }, { status: 201 });
+  }) as typeof fetch;
+  try {
+    await createThing({ id: 'urn:thing:lamp' });
+    await createThing({ id: 'urn:thing:lamp' }, 'g 1');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.match(urls[0], /\/things$/);
+  assert.match(urls[1], /\/things\?group_id=g%201$/);
 });

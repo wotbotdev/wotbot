@@ -7,7 +7,7 @@ from wotbot.auth.models import User
 from wotbot.auth.run_tokens import RUN_TOKEN_PREFIX, RUN_TOKEN_ROUTES, resolve_run_token
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
-from wotbot.core.scopes import ROLE_SCOPES, SERVICE_SCOPES
+from wotbot.core.scopes import GROUP_ADMIN_SCOPE, ROLE_SCOPES, SERVICE_SCOPES
 from wotbot.core.time import utc_now
 from wotbot.tenants.models import Tenant
 from wotbot.users.models import PAUSE_AFTER, UserAccount, UserSession
@@ -76,13 +76,20 @@ def get_api_key_user(request: Request, *, allow_session: bool = True) -> User | 
         raise HTTPException(403, str(exc)) from exc
 
 
-def principal_for_account(account: UserAccount) -> User:
+def principal_for_account(session, account: UserAccount) -> User:
+    """Whom a person's session, or work of theirs, acts for, with their rights now."""
+    from wotbot.users.groups import administers_groups
+
     role = current_role(account)
+    scopes = list(ROLE_SCOPES[role])
+    # Admins of the tenant manage every Thing anyway.
+    if role == "member" and administers_groups(session, account.id):
+        scopes.append(GROUP_ADMIN_SCOPE)
     return User(
         user_id=account.id,
         email=account.email,
         preferred_username=account.display_name or account.email,
-        scopes=list(ROLE_SCOPES[role]),
+        scopes=scopes,
         auth_type="session",
         tenant_id=account.tenant_id,
         account_id=account.id,
@@ -102,7 +109,7 @@ def get_account_principal(user_id: str, *, session_factory=None) -> User | None:
             return None
         if account.is_paused:
             return None
-        return principal_for_account(account)
+        return principal_for_account(session, account)
 
 
 def get_session_user_from_token(
@@ -120,7 +127,8 @@ def get_session_user_from_token(
         found = _live_session(sessions, token, route) if goes_on else None
     if found is None or not is_confirmed(found[1]):
         return None
-    return principal_for_account(found[0])
+    with sessions() as session:
+        return principal_for_account(session, found[0])
 
 
 def _live_session(

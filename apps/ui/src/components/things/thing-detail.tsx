@@ -153,7 +153,7 @@ export function ThingDetail({
   const isVirtual = isVirtualThingId(thingId);
   // Credentials and virtual-Thing definitions are for those who manage the
   // Thing; everyone else operates it through the runtime, which checks shares.
-  const { enabled } = useSession();
+  const { can, enabled } = useSession();
   const manages =
     thing !== null &&
     managesThing(thing) &&
@@ -191,7 +191,8 @@ export function ThingDetail({
 
   useEffect(() => {
     const sourceId = thing?.origin.source_id;
-    if (!sourceId || !manages) {
+    // Sources, and refreshing from them, are for the tenant's admins.
+    if (!sourceId || !manages || !can('sources:manage')) {
       setRefreshSupported(false);
       return;
     }
@@ -208,7 +209,7 @@ export function ThingDetail({
     return () => {
       cancelled = true;
     };
-  }, [manages, thing]);
+  }, [can, manages, thing]);
 
   useEffect(() => {
     if (!thing?.id) return;

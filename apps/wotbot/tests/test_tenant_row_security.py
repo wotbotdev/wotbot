@@ -180,7 +180,9 @@ class TenantRowSecurityTestCase(unittest.TestCase):
 
     def test_startup_check_refuses_missing_changed_or_added_policies(self) -> None:
         damage = {
-            "thing_sharing_delete on things": "DROP POLICY thing_sharing_delete ON things",
+            "group_management_delete on group_members": (
+                "DROP POLICY group_management_delete ON group_members"
+            ),
             "tenant_isolation on jobs": "ALTER POLICY tenant_isolation ON jobs USING (true)",
             "thing_sharing on thing_credentials": (
                 "ALTER POLICY thing_sharing ON thing_credentials WITH CHECK (true)"
@@ -194,6 +196,27 @@ class TenantRowSecurityTestCase(unittest.TestCase):
                 connection.commit()
                 try:
                     with self.assertRaisesRegex(TenantIsolationError, f": {policy}\\."):
+                        verify_tenant_isolation(get_sqlalchemy_engine())
+                finally:
+                    self._restore_policies()
+                verify_tenant_isolation(get_sqlalchemy_engine())
+
+    def test_startup_check_refuses_missing_or_changed_functions(self) -> None:
+        signature = "wotbot_administers_thing(of_tenant text, of_thing text)"
+        yes = f"CREATE OR REPLACE FUNCTION {signature} RETURNS boolean LANGUAGE sql STABLE STRICT "
+        damage = (
+            f"{yes} SECURITY DEFINER SET search_path = pg_catalog, pg_temp RETURN true",
+            f"ALTER FUNCTION {signature} RESET ALL",
+        )
+        url = os.environ["WOTBOT_TEST_DATABASE_URL"]
+        for statement in damage:
+            with self.subTest(statement), psycopg.connect(url) as connection:
+                connection.execute(statement)
+                connection.commit()
+                try:
+                    with self.assertRaisesRegex(
+                        TenantIsolationError, ": wotbot_administers_thing\\."
+                    ):
                         verify_tenant_isolation(get_sqlalchemy_engine())
                 finally:
                     self._restore_policies()

@@ -221,6 +221,20 @@ class GroupApiTestCase(GroupTestCase):
         self.assertEqual(self.client.delete(url, headers=ada).status_code, 204)
         self.assertEqual(self.client.delete(url, headers=ada).status_code, 404)
 
+    def test_admins_choose_group_admins_among_the_members(self) -> None:
+        ada, url = self._signed_in(self.ada), f"/api/groups/{self.workshop}"
+        max_, mia = f"{url}/admins/{self.ids['max']}", f"{url}/admins/{self.ids['mia']}"
+        self.assertEqual(self.client.put(max_, headers=ada).status_code, 204)
+        self.assertEqual(self.client.put(mia, headers=ada).status_code, 404)  # not a member
+        listed = self.client.get("/api/groups", headers=ada).json()["items"]
+        self.assertEqual(listed[0]["admins"], [self.ids["max"]])
+        self.assertEqual(self.client.delete(max_, headers=ada).status_code, 204)
+        listed = self.client.get("/api/groups", headers=ada).json()["items"]
+        self.assertEqual(listed[0]["admins"], [])
+        # Only a group that takes its members from the login can take its admins from it.
+        refused = self.client.patch(url, headers=ada, json={"admin_login_group": "/admins"})
+        self.assertEqual(refused.status_code, 422, refused.text)
+
     def test_members_do_not_manage_or_list_groups(self) -> None:
         max_, url = self._signed_in(self.max), f"/api/groups/{self.workshop}"
         mine = f"{url}/members/{self.ids['mia']}"
@@ -231,6 +245,8 @@ class GroupApiTestCase(GroupTestCase):
             ("DELETE", url, None),
             ("PUT", mine, None),
             ("DELETE", mine, None),
+            ("PUT", f"{url}/admins/{self.ids['max']}", None),
+            ("DELETE", f"{url}/admins/{self.ids['max']}", None),
         ):
             with self.subTest(f"{method} {path}"):
                 response = self.client.request(method, path, headers=max_, json=body)

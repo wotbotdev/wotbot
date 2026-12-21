@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from wotbot.tenants.policy import current_policy
 from wotbot.auth.actor import Actor, current_actor
+from wotbot.core.scopes import GROUP_ADMIN_SCOPE
 
 TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     # Always available: they reach no data the person could not see anyway.
@@ -70,6 +71,10 @@ TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     "onboard_candidate": ("sources:manage", "things:write"),
 }
 
+# Group admins may use these as well. The catalog lets them change only the Things of
+# their own groups (``catalog.sharing.require_thing_right``).
+GROUP_ADMIN_TOOLS = frozenset({"things_validate", "things_upsert", "things_delete"})
+
 # What the person cannot do without a scope, for telling the model why tools
 # are missing. Only scopes some tool needs are listed.
 _SCOPE_ABILITIES: dict[str, str] = {
@@ -92,7 +97,7 @@ def tool_allowed(name: str, actor: Actor | None = None) -> bool:
     return (
         actor is not None
         and required is not None
-        and actor.can(*required)
+        and (actor.can(*required) or (name in GROUP_ADMIN_TOOLS and actor.can(GROUP_ADMIN_SCOPE)))
         and current_policy().permits_tool(name)
     )
 
@@ -131,6 +136,12 @@ def rights_note() -> str | None:
     )
     from wotbot.catalog.sharing import manages_things
 
+    if actor.can(GROUP_ADMIN_SCOPE) and not manages_things(actor):
+        note += (
+            " They are an admin of one or more groups, though: they may add Things to these "
+            "groups, and change or delete the Things that belong to them, through your tools "
+            "for that. Sharing Things and storing credentials is done in the UI."
+        )
     if not manages_things(actor):
         note += (
             " You see only the Things shared with them. They may write properties and "

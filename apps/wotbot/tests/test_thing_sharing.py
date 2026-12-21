@@ -189,9 +189,12 @@ class ThingSharingTestCase(SharedThings):
 
     def test_members_cannot_change_things_or_shares_even_with_raw_sql(self) -> None:
         with tenant_scope("alpha"), actor_scope(self.mia), self.sessions() as session:
-            with self.assertRaisesRegex(DBAPIError, "row-level security"):
-                session.execute(text(f"UPDATE things SET title = 'mine' WHERE id = '{HEATER}'"))
-            session.rollback()
+            # The heater is shared with Mia, so she sees what she cannot change.
+            changed = session.execute(
+                text(f"UPDATE things SET title = 'mine' WHERE id = '{HEATER}'")
+            ).rowcount
+            changed += session.execute(text("UPDATE thing_shares SET level = 'use'")).rowcount
+            self.assertEqual(changed, 0)
             with self.assertRaisesRegex(DBAPIError, "row-level security"):
                 session.execute(
                     text(

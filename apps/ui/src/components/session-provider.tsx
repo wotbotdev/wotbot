@@ -35,6 +35,8 @@ export interface CurrentUser {
   role: string | null;
   /** Their API keys and jobs pause after so many days without a sign-in. */
   pause_after_days?: number | null;
+  /** The groups whose Things they manage, if not every Thing of the tenant. */
+  administers?: { id: string; name: string }[];
 }
 
 interface SessionContextValue extends Session {

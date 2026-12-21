@@ -8,7 +8,14 @@ from wotbot.catalog.events import build_change_event, build_remove_event
 from wotbot.catalog.events.outbox import enqueue_thing_event
 from wotbot.catalog.models import ThingConflictError, ThingDocument, ThingRecord
 from wotbot.catalog.presentation import serialize_thing
-from wotbot.catalog.sharing import describe_access
+from wotbot.catalog.sharing import (
+    Share,
+    describe_access,
+    group_for_new_thing,
+    refuse_virtual_thing,
+    replace_shares,
+    require_thing_right,
+)
 from wotbot.catalog.store import (
     create_thing,
     delete_thing,
@@ -90,17 +97,32 @@ class ThingCatalogQueryService:
 
 
 class ThingCatalogWriteService:
+    """Changes Things as the current actor, who may be limited to those of their groups."""
+
     def __init__(self, session: Session):
         self._session = session
 
-    def create(self, document: ThingDocument) -> ThingRecord:
+    def create(self, document: ThingDocument, *, group_id: str | None = None) -> ThingRecord:
+        """Add a Thing, of a group or (for the tenant's admins) of none.
+
+        The group may view it from the start; its admins can change that.
+        """
+        group_id = group_for_new_thing(self._session, group_id)
         if _contains_provider_binding(document):
             raise HTTPException(
                 status_code=422,
                 detail="Provider-backed Things must be created through discovery onboarding",
             )
         try:
-            record = create_thing(self._session, document)
+            record = create_thing(self._session, document, group_id=group_id)
+            if group_id is not None:
+                refuse_virtual_thing(self._session, record.id)
+                replace_shares(
+                    self._session,
+                    record.id,
+                    [Share(None, "view", group_id)],
+                    created_by=None,
+                )
             enqueue_thing_event(
                 self._session,
                 build_change_event("create", record),
@@ -164,8 +186,25 @@ class ThingCatalogWriteService:
             raise
         return record, True
 
-    def update(self, thing_id: str, document: ThingDocument) -> ThingRecord:
+    def update(
+        self, thing_id: str, document: ThingDocument, *, group_id: str | None = None
+    ) -> ThingRecord:
+        """Change a Thing, or add it if there is none. ``group_id`` is for a new one."""
         current = get_thing(self._session, thing_id)
+        if current is not None:
+            require_thing_right(self._session, thing_id, "things:write")
+            if group_id not in (None, current.group_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The Thing exists and does not belong to this group. "
+                    "Whoever manages it can move it when sharing it.",
+                )
+        elif (group_id := group_for_new_thing(self._session, group_id)) is not None:
+            if document.get("id") != thing_id:
+                raise HTTPException(
+                    status_code=400, detail="Thing id in path and document body must match"
+                )
+            return self.create(document, group_id=group_id)
         if (current is None or current.origin_kind == "manual") and _contains_provider_binding(
             document
         ):
@@ -233,14 +272,14 @@ class ThingCatalogWriteService:
         self._delete(thing_id)
 
     def _delete(self, thing_id: str) -> None:
+        require_thing_right(self._session, thing_id, "things:delete")
         try:
             current = get_thing(self._session, thing_id)
+            # Takes its credentials and shares along (foreign keys).
             deleted = delete_thing(self._session, thing_id)
             if not deleted:
                 self._session.rollback()
                 raise HTTPException(status_code=404, detail="Thing not found")
-
-            delete_credentials_for_thing(self._session, thing_id)
 
             enqueue_thing_event(
                 self._session,

@@ -19,9 +19,11 @@ from wotbot.users.groups import (
     delete_group,
     get_group,
     link_group,
+    link_group_admins,
     list_groups,
     remove_member,
     rename_group,
+    set_group_admin,
 )
 from wotbot.users.store import get_user
 
@@ -43,6 +45,8 @@ class UpdateGroupRequest(BaseModel):
     name: str | None = None
     # null: the group is filled by hand again.
     login_group: str | None = None
+    # Its people administer the group. null: its admins are chosen by hand again.
+    admin_login_group: str | None = None
 
 
 def _serialize(record: GroupRecord) -> dict[str, Any]:
@@ -50,7 +54,9 @@ def _serialize(record: GroupRecord) -> dict[str, Any]:
         "id": record.id,
         "name": record.name,
         "login_group": record.login_group,
+        "admin_login_group": record.admin_login_group,
         "members": record.members,
+        "admins": record.admins,
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
     }
@@ -108,6 +114,8 @@ def update_group_route(
             rename_group(session, group, body.name)
         if "login_group" in body.model_fields_set:
             link_group(session, group, body.login_group)
+        if "admin_login_group" in body.model_fields_set:
+            link_group_admins(session, group, body.admin_login_group)
     except ValueError as exc:
         raise _refused(exc) from exc
     session.commit()
@@ -145,3 +153,31 @@ def remove_member_route(
         raise HTTPException(status_code=404, detail="This person is not in the group")
     session.commit()
     return Response(status_code=204)
+
+
+def _change_admin(session, group_id: str, user_id: str, is_admin: bool) -> Response:
+    group = _group(session, group_id)
+    if group.admin_login_group is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The admins of this group come from the login group {group.admin_login_group}",
+        )
+    if not set_group_admin(session, group_id, user_id, is_admin):
+        raise HTTPException(status_code=404, detail="This person is not in the group")
+    session.commit()
+    return Response(status_code=204)
+
+
+@router.put("/{group_id}/admins/{user_id}", status_code=204)
+def add_admin_route(
+    group_id: str, user_id: str, session: SessionDep, _caller: User = Depends(_MANAGE)
+) -> Response:
+    """Let a member manage the Things that belong to the group."""
+    return _change_admin(session, group_id, user_id, True)
+
+
+@router.delete("/{group_id}/admins/{user_id}", status_code=204)
+def remove_admin_route(
+    group_id: str, user_id: str, session: SessionDep, _caller: User = Depends(_MANAGE)
+) -> Response:
+    return _change_admin(session, group_id, user_id, False)
