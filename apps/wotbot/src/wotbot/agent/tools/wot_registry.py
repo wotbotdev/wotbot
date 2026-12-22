@@ -358,9 +358,26 @@ def _looks_like_abstract_virtual_thing(document: dict[str, Any]) -> bool:
 
 @tool
 async def things_delete(thing_id: str) -> dict[str, str]:
-    """Delete a discovered Thing by id. Manually created Things must be
-    deleted by the user through the UI."""
+    """Delete a discovered Thing by id. Pauses until the user confirms.
+    Manually created Things must be deleted by the user through the UI."""
     decoded_thing_id = decode_thing_id(thing_id)
+
+    # Before anything else: a resumed turn runs all its tool calls again and
+    # hands out the answers in the order of the questions. If a Thing deleted
+    # by then no longer asked, its answer would go to the next one.
+    answer = interrupt(
+        {
+            "kind": "confirmation",
+            "question": f"Delete the Thing '{decoded_thing_id}' from the catalog?",
+            "thing_id": decoded_thing_id,
+        }
+    )
+    if not isinstance(answer, dict) or answer.get("approved") is not True:
+        return {
+            "id": decoded_thing_id,
+            "status": "cancelled",
+            "message": "The user did not confirm. The Thing was not deleted.",
+        }
 
     # Only allow deletion of provider-discovered Things.
     thing_record = await _get_thing_record(decoded_thing_id)

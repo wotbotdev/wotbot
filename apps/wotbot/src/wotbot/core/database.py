@@ -13,6 +13,12 @@ from wotbot.core.config import get_settings
 DatabaseConnection = psycopg.Connection[DictRow]
 _MIGRATION_LOCK_KEY = (1_936_286_819, 1)
 
+# As many as threads that use them: 40 of FastAPI's and those of asyncio.to_thread.
+# A request keeps its connection while it moves between threads. With fewer
+# connections, the threads can all be waiting for one, and none is left to finish
+# a request that holds one.
+_MAX_CONNECTIONS = 50
+
 
 def psycopg_conninfo(database_url: str) -> str:
     if database_url.startswith("postgresql+psycopg://"):
@@ -47,7 +53,12 @@ def get_sqlalchemy_engine() -> Engine:
     """Runtime engine. Its connections act as the row-level security role."""
     from wotbot.tenants.rls import install_app_role
 
-    engine = create_engine(sqlalchemy_url(get_settings().registry_database_url), pool_pre_ping=True)
+    engine = create_engine(
+        sqlalchemy_url(get_settings().registry_database_url),
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=_MAX_CONNECTIONS - 5,
+    )
     install_app_role(engine)
     return engine
 

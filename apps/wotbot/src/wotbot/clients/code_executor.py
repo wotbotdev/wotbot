@@ -32,6 +32,10 @@ class CodeExecutionUncertainError(RuntimeError):
         )
 
 
+class CodeNotRunError(RuntimeError):
+    """The executor refused the program before running any of it."""
+
+
 def build_code_artifacts(images: list[str], plotly: list[str]) -> list[dict[str, Any]]:
     artifacts: list[dict[str, Any]] = []
 
@@ -60,6 +64,13 @@ def build_code_artifacts(images: list[str], plotly: list[str]) -> list[dict[str,
     return artifacts
 
 
+def _detail(response: httpx.Response) -> str:
+    try:
+        return str(response.json()["detail"])
+    except (ValueError, KeyError, TypeError):
+        return "The code executor is busy. Nothing was run."
+
+
 def format_code_execution_result(data: dict[str, Any]) -> dict[str, object]:
     stdout = str(data.get("stdout", "")).rstrip()
     raw_images = data.get("images", [])
@@ -79,16 +90,12 @@ def format_code_execution_result(data: dict[str, Any]) -> dict[str, object]:
         result["ok"] = data["ok"]
     if data.get("error"):
         result["error"] = data["error"]
-    deadline = data.get("available_data_until")
-    # A confirmed rollback returns the surviving inventory with a new deadline.
-    if (
-        data.get("available_data")
-        and not data.get("execution_uncertain")
-        and (data.get("ok") is True or (data.get("ok") is False and deadline is not None))
-    ):
-        result["available_data"] = data["available_data"]
-        if deadline is not None:
-            result["available_data_until"] = deadline
+    if "saved_data" in data:
+        # Also when empty: it then says that nothing is saved any more.
+        result["saved_data"] = data["saved_data"]
+        result["saved_data_until"] = data.get("saved_data_until")
+    if data.get("not_saved"):
+        result["not_saved"] = data["not_saved"]
     if stdout:
         result["stdout"] = stdout
     if artifacts:
@@ -149,7 +156,7 @@ class CodeExecutorClient:
             yield response
 
     async def delete_session(self, session_id: str) -> None:
-        """Stop the conversation worker and discard its variables."""
+        """Stop what the conversation runs and delete the data it saved."""
         async with httpx.AsyncClient(
             timeout=self._settings.code_executor_timeout_seconds
         ) as client:
@@ -192,10 +199,11 @@ class CodeExecutorClient:
     async def execute(
         self,
         *,
-        session_id: str,
+        session_id: str | None,
         code: str,
         timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
+        """Run code. Without a session it keeps no data for a later run."""
         timeout = (
             self._settings.code_executor_timeout_seconds
             if timeout_seconds is None
@@ -215,7 +223,7 @@ class CodeExecutorClient:
                     await asyncio.to_thread(self._run_tokens.revoke, wot_token)
 
     async def _execute(
-        self, *, session_id: str, code: str, timeout: float, wot_token: str | None
+        self, *, session_id: str | None, code: str, timeout: float, wot_token: str | None
     ) -> dict[str, Any]:
         attempts = max(1, self._settings.code_executor_retry_attempts)
         base_backoff = max(0.0, self._settings.code_executor_retry_backoff_seconds)
@@ -258,6 +266,8 @@ class CodeExecutorClient:
                 except (httpx.TransportError, httpx.DecodingError) as exc:
                     raise CodeExecutionUncertainError() from exc
                 except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code == 429:
+                        raise CodeNotRunError(_detail(exc.response)) from exc
                     if exc.response.status_code >= 500 or exc.response.status_code == 408:
                         raise CodeExecutionUncertainError() from exc
                     raise

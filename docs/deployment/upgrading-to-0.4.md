@@ -87,6 +87,18 @@ What changed for clients:
     or the [Thing API](../integrations/thing-api.md) directly. A virtual Thing can still compute a value on every read, or check a
     condition or calculate an average on an interval (see
     [scheduling and automation](../integrations/a2a-mcp.md#scheduling-and-automation)).
+- The agent's Python code runs in a new process every time. DataFrames, arrays,
+    lists and dicts a run leaves are saved for the conversation; variables,
+    functions and imports no longer carry over (see
+    [saved data](../development/code-executor.md#saved-data)).
+- `IDLE_TIMEOUT_SECONDS` and `MAX_SESSIONS` are ignored and can be deleted. The
+    limits per run and of the container are settings now (see
+    [runs](../development/code-executor.md#runs)).
+- Each `wotbot` process that serves requests may open up to 50 database
+    connections, 15 before. Postgres allows 100 by default; raise
+    `max_connections` if other applications share it.
+- Deleting a Thing through the agent asks for confirmation (`confirmation`, see
+    [A2A and MCP](../integrations/a2a-mcp.md)).
 - The `automation` tenant feature and the `jobs:manage` key scope are gone.
 - A per-turn reasoning level can no longer be chosen; `REASONING_EFFORT_DEFAULT`
     applies.

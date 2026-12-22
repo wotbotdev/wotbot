@@ -140,13 +140,13 @@ services:
     # Executed code shares this container with the server. So it gets no
     # env_file and no init process: nothing in it may hold more than the
     # settings below. The server hides its own environment from executed code
-    # and reaps the workers it starts.
+    # and reaps the processes it starts.
     volumes:
       - executor-artifacts:/tmp/code-executor-artifacts
     read_only: true
     tmpfs:
       - /tmp:size=100M
-    # The server starts each session as a Unix user of its own, so code of one
+    # The server starts each run as a Unix user of its own, so code of one
     # tenant cannot reach the files or processes of another. Only the server
     # has these capabilities; executed code has none and cannot gain any.
     user: "0:0"
@@ -165,9 +165,10 @@ services:
       replicas: ${CODE_EXECUTION_ENABLED:-1}
       resources:
         limits:
-          cpus: '0.50'
-          memory: 1024M
-          pids: 64
+          cpus: "${CODE_EXECUTOR_CPUS:-0.50}"
+          memory: "${CODE_EXECUTOR_MEMORY:-1024M}"
+          # MAX_CONCURRENT_RUNS times RUN_MAX_PROCESSES, plus the server itself.
+          pids: ${CODE_EXECUTOR_PIDS:-320}
     # Only its callers, not the database, Valkey or the WoT runtime.
     networks:
       - sandbox
@@ -175,8 +176,13 @@ services:
       # From the shell or Compose's own .env, not from an env_file as elsewhere.
       INTERNAL_API_KEY: "${INTERNAL_API_KEY:?Set it in .env and start Compose with --env-file .env}"
       ISOLATE_SESSIONS: "true"
-      IDLE_TIMEOUT_SECONDS: "1800"
-      MAX_SESSIONS: "50"
+      MAX_CONCURRENT_RUNS: "${MAX_CONCURRENT_RUNS:-8}"
+      RESERVED_HANDLER_RUNS: "${RESERVED_HANDLER_RUNS:-2}"
+      RUN_WAIT_SECONDS: "${RUN_WAIT_SECONDS:-5}"
+      RUN_MEMORY_MB: "${RUN_MEMORY_MB:-512}"
+      RUN_MAX_PROCESSES: "${RUN_MAX_PROCESSES:-32}"
+      SAVED_DATA_MAX_BYTES: "${SAVED_DATA_MAX_BYTES:-268435456}"
+      SAVED_DATA_TTL_SECONDS: "${SAVED_DATA_TTL_SECONDS:-604800}"
       LOG_LEVEL: "INFO"
       # Code reaches devices through WoTBot, with a token per execution.
       WOTBOT_URL: "http://wotbot:8123"

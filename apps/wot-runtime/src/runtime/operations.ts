@@ -1,5 +1,5 @@
 import log from '../logger/index.js';
-import { annotateThingDescriptionSecurityNames } from '../runtime/credentials.js';
+import { annotateThingDescriptionSecurityNames, MissingCredentialsError } from '../runtime/credentials.js';
 import { ensureWotReady, getServient, getWotClient } from '../runtime/servient.js';
 import { buildCacheKey, deleteCached, getCached, setCached } from '../services/cache.js';
 import { fetchThingDescription, type ThingDescription } from '../services/thing-catalog-client.js';
@@ -104,7 +104,13 @@ function buildInteractionResponse(value: unknown, contentType?: string): { respo
   );
 }
 
-function interactionError(operation: string, thingId: string, affordanceName: string, error: unknown): never {
+/**
+ * Turns a failed interaction into an error that says what to change.
+ */
+export function interactionError(operation: string, thingId: string, affordanceName: string, error: unknown): never {
+  if (error instanceof MissingCredentialsError) {
+    throw createRuntimeError('failed_precondition', `${error.message} of Thing '${thingId}'. Nothing was sent.`);
+  }
   if (isDataSchemaError(error) || formatError(error) === 'Invalid value according to DataSchema') {
     throw createRuntimeError(
       'invalid_argument',

@@ -78,7 +78,6 @@ services:
       - ../apps/code-executor/code_executor:/app/code_executor:cached
     environment:
       LOG_LEVEL: "DEBUG"
-      IDLE_TIMEOUT_SECONDS: "600"
     entrypoint: ["python", "-m", "code_executor", "--reload"]
 
   wot-runtime:

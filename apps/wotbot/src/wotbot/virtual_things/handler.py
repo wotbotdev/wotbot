@@ -12,7 +12,11 @@ from typing import Any, Protocol
 import httpx
 
 from wotbot.auth.actor import Actor, actor_scope
-from wotbot.clients.code_executor import CodeExecutionUncertainError, CodeExecutorClient
+from wotbot.clients.code_executor import (
+    CodeExecutionUncertainError,
+    CodeExecutorClient,
+    CodeNotRunError,
+)
 from wotbot.tenants.context import current_tenant_id, tenant_scope
 from wotbot.virtual_things.schemas import json_safe
 
@@ -135,11 +139,11 @@ class VirtualThingHandlerRunner:
         try:
             with tenant_scope(tenant_id), actor_scope(VIRTUAL_THING_ACTOR):
                 response = await self._code_executor.execute(
-                    session_id=f"virtual-thing:{binding.id}",
+                    session_id=None,
                     code=code,
                     timeout_seconds=getattr(binding, "timeout_seconds", None),
                 )
-        except CodeExecutionUncertainError as exc:
+        except (CodeExecutionUncertainError, CodeNotRunError) as exc:
             raise VirtualThingHandlerError(str(exc)) from exc
         except httpx.TimeoutException as exc:
             raise TimeoutError("computed handler timed out") from exc

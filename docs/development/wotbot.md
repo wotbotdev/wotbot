@@ -27,7 +27,8 @@ ui
 
 MCP and A2A clients reuse the returned `contextId` to continue a conversation
 with the same API key. It identifies the LangGraph thread and code-executor
-session. Python variables remain available until the executor evicts the session.
+session. Data a run leaves is saved for later runs of the same thread, see
+[saved data](code-executor.md#saved-data).
 
 ## Agent Architecture
 

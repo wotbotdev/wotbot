@@ -1,4 +1,4 @@
-"""Runtime environment for code executed inside an isolated worker."""
+"""Runtime environment of a run: globals, captured output and artifacts."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from code_executor.constants import MAX_STDOUT_CHARS
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models.settings import Settings
 from code_executor.processes import sandbox_environment
+from code_executor.run_data import RunData
 from code_executor.wot_client import SandboxWotClient
 
 _LAST_EXPR_GLOBAL = "__code_executor_last_expr__"
@@ -27,7 +28,12 @@ _MACHINE_READABLE_STDOUT_PREFIXES = ("__VIRTUAL_THING_RESULT__",)
 
 
 class ExecutionEnvironment:
-    """Owns imports, globals, and captured artifacts for one live worker."""
+    """Owns the imports, globals and captured artifacts of a run.
+
+    The loader creates it once; every run works with its own forked copy.
+    """
+
+    _saved_data: RunData | None = None
 
     def __init__(
         self,
@@ -39,7 +45,6 @@ class ExecutionEnvironment:
         self.plotly: list[str] = []
         self.files: list[dict[str, Any]] = []
         self.wot_calls: list[dict[str, Any]] = []
-        self.available_data: dict[str, str] = {}
 
         self._prepare_process_environment()
         self.file_store = FileArtifacts(
@@ -53,6 +58,21 @@ class ExecutionEnvironment:
         self.wot = SandboxWotClient(wotbot_url, self.wot_calls.append)
         self._register_wot_module()
         self.user_globals = self._build_user_globals()
+        self._own_globals = set(self.user_globals)
+
+    def use_saved_data(self, data: RunData) -> None:
+        """Offer ``load(name)`` for what the chat saved."""
+        self._saved_data = data
+        self.user_globals["load"] = data.load
+        self._own_globals.add("load")
+
+    def user_variables(self) -> dict[str, Any]:
+        """What the code assigned, without the globals it was given."""
+        return {
+            name: value
+            for name, value in self.user_globals.items()
+            if name not in self._own_globals and type(name) is str
+        }
 
     def execute_code(
         self, code: str, execution_id: str | None = None, wot_token: str | None = None
@@ -104,7 +124,18 @@ class ExecutionEnvironment:
             # SystemExit/KeyboardInterrupt in user code are failed executions
             # too; retain stdout and run the same artifact cleanup.
             success = False
+            exc = sys.exception()
             error = self._print_short_traceback(stdout_buffer, code, compiled_code)
+            if (
+                self._saved_data is not None
+                and isinstance(exc, NameError)
+                and exc.name in self._saved_data.names
+            ):
+                print(
+                    f"Variables end with their run. {exc.name!r} is saved: "
+                    f"{exc.name} = load({exc.name!r})",
+                    file=stdout_buffer,
+                )
         finally:
             self.plt.show = original_plt_show
             self.pio.show = original_pio_show
@@ -116,21 +147,6 @@ class ExecutionEnvironment:
             images = []
             plotly = []
             self.files.clear()
-        if execution_id is None:
-            try:
-                self.files = self.file_store.publish(self.execution_id, self.files)
-                self.file_store.publish_previews(self.execution_id, images + plotly)
-            finally:
-                self.file_store.discard(self.execution_id)
-
-        if success:
-            # Inventory is optional. Even a broken pandas object must not undo
-            # an otherwise successful execution or leave stale hints behind.
-            try:
-                self.available_data = self._available_data()
-            except BaseException:
-                self.available_data = {}
-
         return {
             "ok": success,
             "error": error,
@@ -139,7 +155,6 @@ class ExecutionEnvironment:
             "plotly": plotly,
             "files": self.files.copy(),
             "wot_calls": self.wot_calls.copy(),
-            "available_data": self.available_data if success else {},
         }
 
     @staticmethod
@@ -170,7 +185,7 @@ class ExecutionEnvironment:
 
     @staticmethod
     def _prepare_process_environment() -> None:
-        # Workers already start with only these; this keeps it so wherever
+        # The loader already starts with only these; this keeps it so wherever
         # an environment is created.
         allowed = sandbox_environment(os.environ)
         for key in list(os.environ):
@@ -215,27 +230,6 @@ class ExecutionEnvironment:
         wot_module.write_property = self.wot.write_property
         wot_module.invoke_action = self.wot.invoke_action
         sys.modules["wot"] = wot_module
-
-    def _available_data(self) -> dict[str, str]:
-        """List reusable session variables without printing records or object reprs."""
-        inventory = {}
-        pd = getattr(self, "pd", None)
-        for name, obj in reversed(self.user_globals.items()):
-            if (
-                type(name) is not str
-                or name.startswith("_")
-                or len(name) > 48
-                or not name.isidentifier()
-            ):
-                continue
-            kind = type(obj)
-            if kind is dict or kind is list or kind is tuple:
-                inventory[name] = f"{kind.__name__}[{len(obj)}]"
-            elif pd is not None and (kind is pd.DataFrame or kind is pd.Series):
-                inventory[name] = f"{kind.__name__}{obj.shape}"
-            if len(inventory) == 12:
-                break
-        return inventory
 
     def _build_user_globals(self) -> dict[str, Any]:
         return {

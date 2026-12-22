@@ -7,6 +7,7 @@ from wotbot.agent.tools.contracts import tool
 from wotbot.clients.code_executor import (
     CodeExecutionUncertainError,
     CodeExecutorClient,
+    CodeNotRunError,
     format_code_execution_result,
 )
 from wotbot.core.settings import Settings
@@ -17,13 +18,15 @@ _code_executor_client = CodeExecutorClient(_settings)
 
 @tool
 async def run_code(code: str, config: RunnableConfig) -> dict:
-    """Execute Python code in an isolated Python session.
+    """Execute Python code in a new, isolated Python process.
 
     Use for multiple Thing reads, history, joins, calculations or static charts.
     Inspect affordances first. import wot exposes synchronous read_property,
     write_property and invoke_action calls; do not await them. pandas, numpy,
-    matplotlib and plotly are available. Imports and variables persist until
-    the session is evicted; virtual Thing handlers use separate sessions.
+    matplotlib and plotly are available. Variables, functions and imports end with
+    the run. DataFrames, Series, arrays, dicts and lists assigned at top level are
+    saved after a successful run; read them in a later run of this conversation
+    with load("name"). The result lists them in saved_data.
 
     Keep datasets in Python and print summaries or small samples. Capture charts
     with fig.show() or plt.show(), images with save_image(image), and export files
@@ -52,6 +55,8 @@ async def run_code(code: str, config: RunnableConfig) -> dict:
         return format_code_execution_result(response)
     except CodeExecutionUncertainError as exc:
         return {"ok": False, "error": str(exc), "execution_uncertain": True}
+    except CodeNotRunError as exc:
+        return {"ok": False, "error": str(exc)}
     except httpx.ConnectError:
         return {"error": "Code executor service is unavailable. Please try again later."}
     except httpx.TimeoutException:

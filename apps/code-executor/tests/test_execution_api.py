@@ -1,8 +1,10 @@
-"""Exercise the execution contract through HTTP, the pool and real workers."""
+"""Exercise the execution contract through HTTP and real runs."""
 
 import hashlib
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -13,79 +15,99 @@ from code_executor.api.app import app
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import Settings
 
+HEADERS = {"Authorization": "Bearer test-execution"}
 
-@pytest.mark.skipif(
-    not hasattr(os, "fork"), reason="Session rollback requires POSIX fork"
-)
-def test_failed_run_keeps_status_actions_and_previous_session_state(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
-    settings = Settings(
-        _env_file=None,
-        artifacts_dir=str(tmp_path / "artifacts"),
-        internal_api_key="test-execution",
-        wotbot_url="http://wotbot.invalid",
-        execution_timeout_seconds=20,
+
+@pytest.fixture
+def api(tmp_path):
+    def start(**values):
+        settings = Settings(
+            _env_file=None,
+            artifacts_dir=str(tmp_path / "artifacts"),
+            internal_api_key="test-execution",
+            wotbot_url="http://wotbot.invalid",
+            execution_timeout_seconds=20,
+            **values,
+        )
+        stack.enter_context(
+            patch("code_executor.api.app.Settings", return_value=settings)
+        )
+        return stack.enter_context(TestClient(app, headers=HEADERS))
+
+    with ExitStack() as stack:
+        yield start
+
+
+def test_failed_run_reports_status_actions_and_what_is_still_saved(tmp_path, api):
+    client = api()
+
+    def execute(code):
+        response = client.post("/execute", json={"session_id": "chat", "code": code})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    initial = execute("rows = [1]; print('Error: example text')")
+    assert initial["ok"] is True
+    assert initial["error"] is None
+    assert initial["saved_data"]["rows"]["type"] == "list[1]"
+
+    # Record a simulated completed action without contacting a device.
+    failed = execute(
+        "rows = load('rows'); rows.append(2); transient = [1]\n"
+        "wot._record_call({'type': 'invoke_action', 'thing_id': 'urn:test:device', "
+        "'name': 'toggle', 'ok': True})\n"
+        "plt.plot([1, 2]); plt.show()\n"
+        "print('x' * 3000)\n"
+        "raise ValueError('after action')\n"
     )
-    headers = {"Authorization": "Bearer test-execution"}
-    with (
-        patch("code_executor.api.app.Settings", return_value=settings),
-        TestClient(app) as client,
-    ):
+    assert failed["ok"] is False
+    assert failed["saved_data"] == initial["saved_data"]
+    assert failed["saved_data_until"] > initial["saved_data_until"]
+    assert failed["error"] == "ValueError: after action"
+    assert "ValueError" not in failed["stdout"]
+    assert failed["wot_calls"][0]["name"] == "toggle"
+    for key in ("images", "plotly"):
+        assert failed[key] == []
+    assert list((tmp_path / "artifacts").glob("*.png")) == []
 
-        def execute(code):
-            response = client.post(
-                "/execute",
-                json={"session_id": "rollback-test", "code": code},
-                headers=headers,
-            )
-            assert response.status_code == 200, response.text
-            return response.json()
+    after = execute("print(load('rows'))")
+    assert after["stdout"] == "[1]\n"
+    assert after["wot_calls"] == []
 
-        initial = execute("state_marker = 1; rows = [1]; print('Error: example text')")
-        assert initial["ok"] is True
-        assert initial["error"] is None
-        assert initial["available_data"] == {"rows": "list[1]"}
+    exported = execute(
+        "save_artifact('column\\r\\nvalue\\r\\n', filename='data.csv', mime_type='text/csv')"
+    )
+    assert exported["ok"] is True
+    assert exported["stdout"] == ""
+    descriptor = exported["files"][0]
+    downloaded = client.get(f"/artifacts/{descriptor['id']}/content")
+    assert downloaded.content == b"column\r\nvalue\r\n"
+    assert hashlib.sha256(downloaded.content).hexdigest() == descriptor["sha256"]
 
-        # Record a simulated completed action without contacting a device.
-        failed = execute(
-            "state_marker = 2\n"
-            "rows.append(2); transient = []\n"
-            "wot._record_call({'type': 'invoke_action', 'thing_id': 'urn:test:device', "
-            "'name': 'toggle', 'ok': True})\n"
-            "plt.plot([1, 2]); plt.show()\n"
-            "print('x' * 3000)\n"
-            "raise ValueError('after action')\n"
-        )
-        assert failed["ok"] is False
-        assert failed["available_data"] == initial["available_data"]
-        assert failed["available_data_until"] > initial["available_data_until"]
-        assert failed["error"] == "ValueError: after action"
-        assert "ValueError" not in failed["stdout"]
-        assert failed["wot_calls"][0]["name"] == "toggle"
-        for key in ("images", "plotly"):
-            assert failed[key] == []
-        assert list((tmp_path / "artifacts").glob("*.png")) == []
+    assert client.delete("/sessions/chat").status_code == 200
+    assert execute("print(1)")["saved_data"] == {}
 
-        after = execute("print(state_marker); del rows")
-        assert after["ok"] is True
-        assert after["available_data"] == {}
-        assert execute("rows = []; raise ValueError()")["available_data"] == {}
-        assert after["stdout"].strip() == "1"
-        assert after["wot_calls"] == []
 
-        exported = execute(
-            "save_artifact('column\\r\\nvalue\\r\\n', filename='data.csv', mime_type='text/csv')"
-        )
-        assert exported["ok"] is True
-        assert exported["stdout"] == ""
-        descriptor = exported["files"][0]
-        downloaded = client.get(
-            f"/artifacts/{descriptor['id']}/content", headers=headers
-        )
-        assert downloaded.content == b"column\r\nvalue\r\n"
-        assert hashlib.sha256(downloaded.content).hexdigest() == descriptor["sha256"]
+def test_a_busy_executor_refuses_without_running_anything(tmp_path, api):
+    client = api(max_concurrent_runs=2, reserved_handler_runs=1, run_wait_seconds=0.2)
+    marker = tmp_path / "ran"
+
+    def execute(session_id, code):
+        body = {"session_id": session_id, "code": code}
+        return client.post("/execute", json=body)
+
+    with ThreadPoolExecutor() as threads:
+        long = threads.submit(execute, "long", "import time; time.sleep(2)")
+        while client.get("/health").json()["active_runs"] == 0:
+            time.sleep(0.05)
+        refused = execute("other", f"open({str(marker)!r}, 'w')")
+        assert refused.status_code == 429
+        assert "Nothing was run" in refused.json()["detail"]
+        # A virtual Thing still answers.
+        assert execute(None, "print(1)").json()["stdout"] == "1\n"
+        assert long.result().json()["ok"] is True
+    assert not marker.exists()
+    assert execute("other", "print(2)").json()["ok"] is True
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,6 @@
-"""Code of one session cannot reach what other sessions and tenants made.
+"""Code of one run cannot reach what other runs and tenants made.
 
-The tests that start sessions as their own Unix users need root with a few
+The tests that run code as other Unix users need root with a few
 capabilities, as ``deploy/compose.yaml`` grants, and are skipped otherwise.
 """
 
@@ -17,14 +17,10 @@ from fastapi.testclient import TestClient
 from code_executor.api.app import app
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import Settings
-from code_executor.session_pool import SessionPool
-from code_executor.session_users import SessionUsers, can_isolate, processes_of
+from code_executor.run_users import FIRST_UID, RunUsers, processes_of
+from code_executor.runner import Runner
 
 KEY = {"Authorization": "Bearer isolation"}
-needs_root = pytest.mark.skipif(
-    not (can_isolate() and os.path.isdir("/proc")),
-    reason="Sessions get their own users only with root on Linux",
-)
 
 
 def _settings(tmp_path, **values):
@@ -37,36 +33,33 @@ def _settings(tmp_path, **values):
     )
 
 
-def _with_pool(tmp_path, exercise):
-    # Session users pass through the directories above the artifacts.
-    for path in (tmp_path, *tmp_path.parents):
-        if not path.stat().st_mode & 0o001:
-            path.chmod(path.stat().st_mode | 0o011)
-
-    async def run():
-        pool = SessionPool(_settings(tmp_path, isolate_sessions=True))
-        try:
-            return await exercise(pool)
-        finally:
-            await pool.shutdown_all()
-
-    return asyncio.run(run())
-
-
-@needs_root
-def test_code_cannot_list_read_or_change_what_another_session_made(tmp_path):
+@pytest.mark.needs_root
+def test_code_cannot_reach_what_another_run_made_or_still_runs(tmp_path, with_runner):
     root = tmp_path / "artifacts"
 
-    async def exercise(pool):
-        made = await pool.execute(
+    async def exercise(runner):
+        made = await runner.execute(
             "victim",
             "save_artifact('secret', filename='secret.csv')\n"
             "plt.plot([1, 2]); plt.show()\n"
-            "open('/tmp/victim.txt', 'w').write('secret')",
+            "rows = ['secret']",
             owner="alpha",
         )
         assert made["ok"], made
         file_id, image = made["files"][0]["id"], made["images"][0]
+        saved = next((root / ".data").glob("*/*/*.pkl"))
+        working = asyncio.create_task(
+            runner.execute(
+                "victim",
+                "import time\n"
+                "open('/tmp/victim.txt', 'w').write('secret')\n"
+                "time.sleep(2); print('done')",
+                owner="alpha",
+            )
+        )
+        while not os.path.exists("/tmp/victim.txt"):
+            await asyncio.sleep(0.05)
+        [(_, victim)] = runner._running.values()
         # Even an attacker that learned the names gets nowhere.
         attack = f"""
 import os
@@ -78,102 +71,78 @@ def attempt(name, action):
         print(name, type(exc).__name__)
 root = {str(root)!r}
 for path in (root, root + '/.files', root + '/.manifests', root + '/.staging',
-             root + '/.owners'):
+             root + '/.owners', root + '/.data'):
     attempt('list', lambda: os.listdir(path))
-for path in (root + '/.files/{file_id}', root + '/{image}', '/tmp/victim.txt'):
+for path in (root + '/.files/{file_id}', root + '/{image}', {str(saved)!r},
+             '/tmp/victim.txt'):
     attempt('read', lambda: open(path).read())
     attempt('write', lambda: open(path, 'a').write('x'))
     attempt('delete', lambda: os.remove(path))
 attempt('plant', lambda: open(root + '/planted.html', 'w'))
+attempt('signal', lambda: os.kill({victim.pid}, 9))
+attempt('memory', lambda: open('/proc/{victim.pid}/mem'))
+attempt('loader', lambda: os.kill({runner._loader.pid}, 9))
 """
-        probe = await pool.execute("attacker", attack, owner="beta")
+        probe = await runner.execute("attacker", attack, owner="beta")
         assert probe["ok"], probe
         assert "ALLOWED" not in probe["stdout"], probe["stdout"]
-        assert probe["stdout"].count("PermissionError") == 15, probe["stdout"]
-        store = FileArtifacts(pool._settings)
+        assert probe["stdout"].count("PermissionError") == 22, probe["stdout"]
+        assert (await working)["stdout"] == "done\n"
+        store = FileArtifacts(runner._settings)
         assert store.path(file_id).read_bytes() == b"secret"
         assert store.path(image).stat().st_size > 0
 
-    _with_pool(tmp_path, exercise)
+    with_runner(exercise, isolate_sessions=True)
 
 
-@needs_root
-def test_code_cannot_signal_another_session_and_leaves_nothing_behind(tmp_path):
-    async def exercise(pool):
-        first = await pool.execute("victim", "import os\nprint(os.getpid())")
-        victim_uid = pool._sessions["victim"].user.uid
-        probe = await pool.execute(
-            "attacker",
+@pytest.mark.needs_root
+def test_a_run_leaves_nothing_behind(with_runner):
+    async def exercise(runner):
+        result = await runner.execute(
+            "chat",
             "import os, subprocess\n"
             "open('/tmp/left-over', 'w').close()\n"
             "subprocess.Popen(['sleep', '300'], start_new_session=True)\n"
-            f"try:\n    os.kill({first['stdout'].strip()}, 9)\n    print('ALLOWED')\n"
-            "except PermissionError:\n    print('refused', os.getuid())",
+            "status = open('/proc/self/status').read()\n"
+            "print(os.getuid(), os.getcwd(), status.split('CapEff:')[1].split()[0])",
         )
-        attacker = pool._sessions["attacker"].user
-        assert probe["stdout"].split() == ["refused", str(attacker.uid)]
-        assert attacker.uid != victim_uid
-        # Its worker and the process it left running.
-        assert len(processes_of(attacker.uid)) >= 2
-
-        await pool.shutdown("attacker")
-        assert processes_of(attacker.uid) == []
-        assert not attacker.home.exists()
+        uid, home, capabilities = result["stdout"].split()
+        assert int(uid) >= FIRST_UID
+        assert int(capabilities, 16) == 0
+        assert processes_of(int(uid)) == []
+        assert not os.path.exists(home)
         assert not os.path.exists("/tmp/left-over")
-        # The other session carries on.
-        assert (await pool.execute("victim", "print('here')"))["stdout"] == "here\n"
 
-    _with_pool(tmp_path, exercise)
+    with_runner(exercise, isolate_sessions=True)
 
 
-@needs_root
-def test_sessions_keep_their_state_and_their_own_files(tmp_path):
-    async def exercise(pool):
-        assert (await pool.execute("chat", "value = 41"))["ok"]
-        saved = await pool.execute(
-            "chat",
-            "import tempfile\n"
-            "path = tempfile.mkstemp()[1]\n"
-            "open(path, 'w').write('kept')\n"
-            "fig = __import__('plotly.graph_objects').graph_objects.Figure()\n"
-            "fig.show()\n"
-            "save_image(b'png')",
-        )
-        assert saved["ok"], saved
-        assert len(saved["plotly"]) == len(saved["images"]) == 1
-        result = await pool.execute("chat", "print(value + 1, open(path).read())")
-        assert result["stdout"].split() == ["42", "kept"]
-
-    _with_pool(tmp_path, exercise)
-
-
-@needs_root
-def test_restart_locks_up_what_earlier_versions_left_readable(tmp_path):
+@pytest.mark.needs_root
+def test_restart_locks_up_what_earlier_versions_left_readable(tmp_path, with_runner):
     root = tmp_path / "artifacts"
     (root / ".staging" / uuid4().hex).mkdir(parents=True)
     (root / "old.png").write_bytes(b"old")
     (root / "old.png").chmod(0o644)
 
-    async def exercise(pool):
+    async def exercise(runner):
         assert (root / "old.png").stat().st_mode & 0o777 == 0o600
         assert list((root / ".staging").iterdir()) == []
 
-    _with_pool(tmp_path, exercise)
+    with_runner(exercise, isolate_sessions=True)
 
 
 def test_isolation_refuses_to_start_without_the_rights_for_it(tmp_path):
     with (
-        patch("code_executor.session_pool.can_isolate", return_value=False),
+        patch("code_executor.runner.can_isolate", return_value=False),
         pytest.raises(RuntimeError, match="ISOLATE_SESSIONS"),
     ):
-        SessionPool(_settings(tmp_path, isolate_sessions=True))
+        Runner(_settings(tmp_path, isolate_sessions=True))
 
 
-@needs_root
-def test_users_are_not_reused_while_a_session_has_them(tmp_path):
-    users = SessionUsers(tmp_path / "sessions")
+@pytest.mark.needs_root
+def test_users_are_not_reused_while_a_run_has_them(tmp_path):
+    users = RunUsers(tmp_path / "runs")
     first = users.acquire()
-    with patch("code_executor.session_users.LAST_UID", first.uid + 1):
+    with patch("code_executor.run_users.LAST_UID", first.uid + 1):
         second = users.acquire()
         assert second.uid == first.uid + 1
         with pytest.raises(RuntimeError):
@@ -182,33 +151,30 @@ def test_users_are_not_reused_while_a_session_has_them(tmp_path):
         assert users.acquire().uid == first.uid
 
 
-# -- what a worker reports is not trusted ---------------------------------------
+# -- what a run reports is not trusted ------------------------------------------
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="Workers fork on POSIX")
-def test_the_server_does_not_unpickle_what_code_writes_to_its_pipe(tmp_path):
+def test_the_server_does_not_unpickle_what_code_writes_to_its_pipe(
+    tmp_path, with_runner
+):
     marker = tmp_path / "ran-in-server"
     payload = pickle.dumps(_Exploit(str(marker)))
 
-    async def run():
-        pool = SessionPool(_settings(tmp_path))
-        try:
-            with pytest.raises(RuntimeError, match="crashed"):
-                await pool.execute(
-                    "pipe",
-                    "import gc, os\n"
-                    "from multiprocessing.connection import Connection\n"
-                    "conns = [o for o in gc.get_objects() if isinstance(o, Connection)\n"
-                    "         and o.readable and o.writable]\n"
-                    "assert conns\n"
-                    f"for conn in conns:\n    conn.send_bytes({payload!r})",
-                )
-            # The session starts afresh instead of staying broken.
-            assert (await pool.execute("pipe", "print(1)"))["ok"]
-        finally:
-            await pool.shutdown_all()
+    async def exercise(runner):
+        result = await runner.execute(
+            "pipe",
+            "import gc, os\n"
+            "from multiprocessing.connection import Connection\n"
+            "conns = [o for o in gc.get_objects() if isinstance(o, Connection)\n"
+            "         and o.readable and o.writable]\n"
+            "assert conns\n"
+            f"for conn in conns:\n    conn.send_bytes({payload!r})",
+        )
+        assert result["ok"] is False
+        assert "ended unexpectedly" in result["error"]
+        assert (await runner.execute("pipe", "print(1)"))["ok"]
 
-    asyncio.run(run())
+    with_runner(exercise)
     assert not marker.exists()
 
 

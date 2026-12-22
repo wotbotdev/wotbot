@@ -46,4 +46,4 @@ nav:
       - WoT runtime: development/wot-runtime.md
       - Virtual servient: development/virtual-servient.md
       - Panel browser tests: development/panel-tests.md
-      - Execution model proposal: development/execution-model.md
+      - Execution model: development/execution-model.md

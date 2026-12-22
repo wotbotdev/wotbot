@@ -140,13 +140,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # As root, so the tests of session isolation can switch users.
+      # As root, so the tests of isolation between runs can switch users, and as an
+      # ordinary user, as which the service runs outside Compose.
       - name: Run the tests
         run: |
           docker run --rm -v "$PWD/apps/code-executor":/src:ro python:3.12-slim sh -c '
             cp -r /src /work && cd /work &&
             pip install -q --root-user-action=ignore . pytest &&
-            python -m pytest -q -p no:cacheprovider tests'
+            python -m pytest -q -p no:cacheprovider --basetemp=/tmp/root tests &&
+            useradd -m tester && chown -R tester /work &&
+            su tester -c "python -m pytest -q -p no:cacheprovider --basetemp=/tmp/tester tests"'
 
   test-node:
     name: Test ${{ matrix.app }}

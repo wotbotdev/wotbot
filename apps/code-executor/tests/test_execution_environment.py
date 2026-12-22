@@ -1,20 +1,13 @@
 import shutil
 import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from code_executor.constants import MAX_STDOUT_CHARS
 from code_executor.execution_environment import ExecutionEnvironment
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import Settings
 from code_executor.models.schemas import ExecuteResponse
-from code_executor.worker import (
-    _receive_child_result,
-    _run_child_code,
-    _session_response,
-)
 from code_executor.wot_client import SandboxWotClient
 
 RESULT_PREFIX = "__VIRTUAL_THING_RESULT__"
@@ -48,73 +41,6 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self._tmp, ignore_errors=True)
 
-    def test_session_inventory_exposes_shapes_but_no_values(self) -> None:
-        import pandas as pd
-
-        self.env.pd = pd
-        self.env.user_globals["pd"] = pd
-        result = self.env.execute_code(
-            "rows = [{'value': 'private'}]\n"
-            "table = pd.DataFrame(rows)\n"
-            "column = table['value']\n"
-            "record = rows[0]\n"
-            "pair = (record, record)\n"
-            "_hidden = []\n"
-            "text = 'private'"
-        )
-        response = ExecuteResponse(**_session_response(result))
-        self.assertEqual(
-            response.available_data,
-            {
-                "table": "DataFrame(1, 1)",
-                "column": "Series(1,)",
-                "rows": "list[1]",
-                "record": "dict[1]",
-                "pair": "tuple[2]",
-            },
-        )
-        failed = self.env.execute_code("raise ValueError('failed')")
-        self.assertEqual(failed["available_data"], {})
-        failed["available_data"] = response.available_data
-        self.assertEqual(_session_response(failed)["available_data"], {})
-
-    def test_session_inventory_is_bounded_and_skips_custom_types(self) -> None:
-        class Unsafe(list):
-            def __len__(self):
-                raise AssertionError("Unexpected call to user code")
-
-        for i in range(15):
-            self.env.user_globals[f"items{i}"] = []
-        self.env.user_globals.update(
-            {"custom": Unsafe(), "x" * 49: [], "invalid name": []}
-        )
-        result = self.env.execute_code("pass")
-        self.assertEqual(
-            result["available_data"], {f"items{i}": "list[0]" for i in range(3, 15)}
-        )
-
-    def test_inventory_does_not_compare_user_defined_types(self):
-        class Meta(type):
-            def __eq__(self, other):
-                raise AssertionError("Unexpected type comparison")
-
-        class Custom(metaclass=Meta):
-            pass
-
-        self.env.user_globals["custom"] = Custom()
-        result = self.env.execute_code("rows = [1]")
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["available_data"], {"rows": "list[1]"})
-
-    def test_inventory_failure_cannot_undo_success_or_reuse_old_hints(self):
-        self.env.execute_code("rows = [1]")
-        with patch.object(self.env, "_available_data", side_effect=RuntimeError):
-            result = self.env.execute_code("del rows; print(42)")
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["stdout"], "42\n")
-        self.assertEqual(result["available_data"], {})
-        self.assertEqual(self.env.available_data, {})
-
     def test_device_access_lasts_only_for_its_execution(self) -> None:
         seen = []
         self.env.user_globals["token"] = lambda: seen.append(self.env.wot._token)
@@ -142,9 +68,7 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
 
         self.assertEqual(result["stdout"], "{'ok': True}\n")
 
-    def test_failure_preserves_status_and_completed_calls_through_worker_and_api(
-        self,
-    ) -> None:
+    def test_failure_preserves_status_and_completed_calls_through_the_api(self) -> None:
         completed = {
             "type": "write_property",
             "thing_id": "urn:test:device",
@@ -161,12 +85,7 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
         self.assertNotIn(
             "ValueError", result["stdout"], "Exercise a truncated error line"
         )
-        with patch("code_executor.worker.os.waitpid", return_value=(123, 0)):
-            failed, promoted = _receive_child_result(
-                SimpleNamespace(recv=lambda: result), 123
-            )
-        self.assertFalse(promoted)
-        wire = ExecuteResponse(**failed).model_dump()
+        wire = ExecuteResponse(**result).model_dump()
         self.assertFalse(wire["ok"])
         self.assertEqual(wire["error"], "ValueError: after write")
         self.assertEqual(wire["wot_calls"][0]["thing_id"], "urn:test:device")
@@ -258,7 +177,7 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
 
     def test_successful_output_containing_error_text_stays_successful(self) -> None:
         result = self.env.execute_code("print('Error: an example, not an exception')")
-        wire = ExecuteResponse(**_session_response(result))
+        wire = ExecuteResponse(**result)
         self.assertTrue(wire.ok)
         self.assertIsNone(wire.error)
 
@@ -272,21 +191,18 @@ class ExecutionEnvironmentOutputTestCase(unittest.TestCase):
         self.env.user_globals["write"] = lambda: self.env.wot_calls.append(completed)
         self.env.user_globals["save_artifact"] = self.env.save_artifact
         self.env.user_globals["save_image"] = self.env.save_image
-        sent = []
-        _run_child_code(
-            self.env,
+        result = self.env.execute_code(
             "write(); print('before exit'); "
             "save_artifact('partial', filename='partial.txt'); save_image(b'partial'); "
-            "raise SystemExit('after write')",
-            SimpleNamespace(send=sent.append),
+            "raise SystemExit('after write')"
         )
-        wire = ExecuteResponse(**_session_response(sent[0])).model_dump()
+        wire = ExecuteResponse(**result).model_dump()
         self.assertFalse(wire["ok"])
         self.assertEqual(wire["error"], "SystemExit: after write")
         self.assertEqual(wire["wot_calls"][0]["name"], "toggle")
         self.assertIn("before exit", wire["stdout"])
-        self.assertEqual(list(Path(self._tmp).glob("*.png")), [])
-        self.assertEqual(list((Path(self._tmp) / ".staging").iterdir()), [])
+        for key in ("images", "plotly", "files"):
+            self.assertEqual(wire[key], [])
 
     def test_ignores_none_final_expression(self) -> None:
         result = self.env.execute_code("None")

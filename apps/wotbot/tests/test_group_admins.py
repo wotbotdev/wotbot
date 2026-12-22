@@ -687,7 +687,11 @@ class AgentTestCase(GroupAdminCase):
                     self._refused(actor, things_upsert, thing_id=thing_id, document=document)
                 )
                 self.assertRegex(answer, "not belong|already exists|lacks the rights")
-        self._refused(self.lea, things_delete, thing_id=WEIR)
+        with patch(
+            "wotbot.agent.tools.wot_registry.interrupt", return_value={"approved": True}
+        ) as asked:
+            self._refused(self.lea, things_delete, thing_id=WEIR)
+        asked.assert_called_once()
         self.assertEqual(self._rows("SELECT id FROM things WHERE title = 'stolen'"), [])
         self.assertEqual(len(self._rows(f"SELECT 1 FROM things WHERE id = '{WEIR}'")), 1)
 

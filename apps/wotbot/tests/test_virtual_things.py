@@ -1,7 +1,9 @@
+import asyncio
 import base64
 import contextlib
 import io
 import re
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -912,6 +914,40 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(executor.calls, 1)
         self.assertEqual(executor.kwargs[0]["timeout_seconds"], 7)
+        # Handlers are self-contained: no session, so nothing is kept for them.
+        self.assertIsNone(executor.kwargs[0]["session_id"])
+
+    async def test_a_slow_database_does_not_stop_the_event_loop(self):
+        binding = SimpleNamespace(
+            id="binding-1",
+            thing_id="virtual:things:comfort",
+            affordance_type="property",
+            affordance_name="temperature",
+            kind="computed",
+            handler_code="def handle(input, state, context):\n    return 21",
+            capabilities=[],
+            config={},
+            state=None,
+            timeout_seconds=7,
+            cache_ttl_seconds=0,
+        )
+        released = threading.Event()
+
+        class WaitingStore(_FakeStore):
+            def get_runtime_binding(self, **kwargs):
+                if not released.wait(5):
+                    raise TimeoutError("The event loop stood still")
+                return super().get_runtime_binding(**kwargs)
+
+        dispatcher = VirtualThingDispatcher(
+            store=WaitingStore(binding), code_executor=_FakeExecutor(["21"])
+        )
+        read = asyncio.create_task(
+            dispatcher.read_property("virtual:things:comfort", "temperature")
+        )
+        await asyncio.sleep(0.05)
+        released.set()
+        self.assertEqual(await read, 21)
 
     async def test_action_shared_state_is_visible_to_cached_property(self):
         property_binding = SimpleNamespace(

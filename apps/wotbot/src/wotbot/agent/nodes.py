@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any, NotRequired, Optional, cast
 
 from langchain_core.messages import (
@@ -56,31 +57,36 @@ class IntentClassification(BaseModel):
     intent: IntentId = Field(description="The classified intent")
 
 
-def _current_inventory(result: dict[str, Any]) -> dict[str, str]:
-    inventory = result.get("available_data")
-    if not isinstance(inventory, dict) or result.get("execution_uncertain"):
-        return {}
-    if "available_data_until" in result:
-        deadline = result["available_data_until"]
-        if type(deadline) not in (int, float) or not deadline > utc_now().timestamp():
-            return {}
-    elif result.get("ok") is not True:
-        # Legacy failures carry no confirmation of the surviving session state.
-        return {}
-    if type(result.get("ok")) is not bool:
+def _saved_data(result: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """What the conversation can load again. Names and types come from executed code."""
+    entries = result.get("saved_data")
+    deadline = result.get("saved_data_until")
+    if (
+        not isinstance(entries, dict)
+        or type(deadline) not in (int, float)
+        or deadline <= utc_now().timestamp()
+    ):
         return {}
     public = {}
-    for name, shape in inventory.items():
+    for name, entry in entries.items():
         if (
             len(name) <= 48
             and name.isidentifier()
             and not name.startswith("_")
-            and isinstance(shape, str)
+            and isinstance(entry, dict)
+            and isinstance(entry.get("type"), str)
+            and all(type(entry.get(key)) in (int, float) for key in ("saved_at", "data_from"))
         ):
-            public[name] = shape
-            if len(public) == 12:
-                break
+            public[name] = {
+                "type": entry["type"][:64],
+                "saved_at": _utc_minute(entry["saved_at"]),
+                "data_from": _utc_minute(entry["data_from"]),
+            }
     return public
+
+
+def _utc_minute(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _prepare_tool_message(message: BaseMessage, *, latest_run: bool = True) -> BaseMessage:
@@ -102,12 +108,12 @@ def _prepare_tool_message(message: BaseMessage, *, latest_run: bool = True) -> B
         return message
     stripped = {k: v for k, v in parsed.items() if k != "wot_calls"}
     if message.name == "run_code":
-        # Only the newest run describes the current session, even when it
-        # reports a rollback, an empty inventory or an uncertain outcome.
-        stripped.pop("available_data_until", None)
-        stripped.pop("available_data", None)
-        if latest_run and (inventory := _current_inventory(parsed)):
-            stripped["available_data"] = inventory
+        # Only the newest run describes what is saved now. Runs from before
+        # version 0.4 list variables of a session that no longer exists.
+        for key in ("saved_data", "saved_data_until", "available_data", "available_data_until"):
+            stripped.pop(key, None)
+        if latest_run and (saved := _saved_data(parsed)):
+            stripped["saved_data"] = saved
     if message.name == "run_code" and isinstance(parsed.get("artifacts"), list):
         stripped["artifacts"] = [
             {k: v for k, v in artifact.items() if k not in {"uri", "content_uri"}}
@@ -218,7 +224,11 @@ def _trim_conversation(messages: Sequence[BaseMessage], max_tokens: int) -> list
         (
             msg
             for msg in reversed(messages)
-            if isinstance(msg, ToolMessage) and msg.name == "run_code"
+            # A run that was refused or got lost says nothing about saved data.
+            if isinstance(msg, ToolMessage)
+            and msg.name == "run_code"
+            and isinstance(msg.content, str)
+            and '"saved_data"' in msg.content
         ),
         None,
     )

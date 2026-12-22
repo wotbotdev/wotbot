@@ -4,7 +4,9 @@ from pydantic import BaseModel, Field
 
 
 class ExecuteRequest(BaseModel):
-    session_id: str
+    # The chat, whose saved data the code can use. None for handlers of virtual
+    # Things, which keep nothing between runs.
+    session_id: str | None = None
     code: str
     # Lets this execution's ``wot`` calls act for whoever runs it; without one
     # the code cannot reach devices.
@@ -23,6 +25,13 @@ class WotCall(BaseModel):
     uri_variables: dict[str, Any] | None = None
 
 
+class SavedEntry(BaseModel):
+    type: str
+    saved_at: float
+    # When the oldest data it was calculated from was fetched.
+    data_from: float
+
+
 class ExecuteResponse(BaseModel):
     ok: bool
     error: str | None = None
@@ -31,5 +40,8 @@ class ExecuteResponse(BaseModel):
     plotly: list[str]
     files: list[dict[str, Any]] = Field(default_factory=list)
     wot_calls: list[WotCall] = Field(default_factory=list)
-    available_data: dict[str, str] = Field(default_factory=dict, max_length=12)
-    available_data_until: float | None = None
+    # Everything the chat has saved, also after a failed run.
+    saved_data: dict[str, SavedEntry] = Field(default_factory=dict)
+    saved_data_until: float | None = None
+    # Data of this run that was too large or could not be saved.
+    not_saved: list[str] = Field(default_factory=list)

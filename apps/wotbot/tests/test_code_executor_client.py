@@ -12,6 +12,7 @@ from wotbot.auth.actor import Actor, actor_scope
 from wotbot.clients.code_executor import (
     CodeExecutionUncertainError,
     CodeExecutorClient,
+    CodeNotRunError,
     format_code_execution_result,
 )
 from wotbot.core.settings import Settings
@@ -114,12 +115,12 @@ def test_failures_before_sending_can_retry(failure):
     assert len(applied) == 1
 
 
-def test_http_rejection_is_not_retried():
+def test_a_busy_executor_says_that_nothing_ran_and_is_not_retried():
     attempts = []
 
     def reject(request):
         attempts.append(request)
-        return httpx.Response(429)
+        return httpx.Response(429, json={"detail": "Busy. Nothing was run."})
 
     real_client = httpx.AsyncClient
     with (
@@ -127,7 +128,7 @@ def test_http_rejection_is_not_retried():
             "wotbot.clients.code_executor.httpx.AsyncClient",
             side_effect=lambda **kw: real_client(transport=httpx.MockTransport(reject), **kw),
         ),
-        pytest.raises(httpx.HTTPStatusError),
+        pytest.raises(CodeNotRunError, match="Nothing was run"),
     ):
         asyncio.run(_client().execute(session_id="test", code="pass"))
     assert len(attempts) == 1
@@ -221,29 +222,14 @@ def test_cancelled_artifact_read_closes_upstream():
     asyncio.run(run())
 
 
-def test_inventory_reaches_tool_result_on_success_or_confirmed_rollback():
-    inventory = {"rows": "list[3]"}
-    response = format_code_execution_result({"ok": True, "available_data": inventory})
-    assert response["available_data"] == inventory
-    assert "available_data_until" not in response
-    response = format_code_execution_result(
-        {"ok": True, "available_data": inventory, "available_data_until": 123.5}
-    )
-    assert response["available_data_until"] == 123.5
-    rollback = {
-        "ok": False,
-        "error": "KeyError: unknown",
-        "available_data": inventory,
-        "available_data_until": 456.0,
-    }
-    assert format_code_execution_result(rollback) == rollback
-    for data in (
-        {"ok": True},
-        {"ok": True, "available_data": {}},
-        {"ok": False, "available_data": inventory},
-        {**rollback, "execution_uncertain": True},
-    ):
-        assert "available_data" not in format_code_execution_result(data)
+def test_saved_data_reaches_the_tool_result():
+    saved = {"rows": {"type": "list[3]", "saved_at": 2.0, "data_from": 1.0}}
+    for ok in (True, False):
+        data = {"ok": ok, "saved_data": saved, "saved_data_until": 9.0, "not_saved": ["model"]}
+        assert format_code_execution_result(data) == data
+    # Empty means that nothing is saved any more, which the conversation has to learn.
+    assert format_code_execution_result({"ok": True, "saved_data": {}})["saved_data"] == {}
+    assert "saved_data" not in format_code_execution_result({"ok": True})
 
 
 def _run(client: CodeExecutorClient, respond) -> list[dict]:

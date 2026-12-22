@@ -10,19 +10,24 @@ from code_executor.models import (
     ExecuteRequest,
     ExecuteResponse,
 )
+from code_executor.runner import NotStartedError
 
 
 @app.post(
     "/execute", response_model=ExecuteResponse, dependencies=[Depends(verify_api_key)]
 )
 async def execute(req: ExecuteRequest, request: Request):
-    pool = request.app.state.pool
     try:
-        result = await pool.execute(
-            req.session_id, req.code, wot_token=req.wot_token, owner=req.owner
+        result = await request.app.state.runner.execute(
+            req.session_id,
+            req.code,
+            wot_token=req.wot_token,
+            owner=req.owner,
+            abandoned=request.is_disconnected,
         )
-    except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=str(e)) from e
+    except NotStartedError as e:
+        # Not a 5xx: callers take those to mean that the code may have run.
+        raise HTTPException(status_code=429, detail=str(e)) from e
     return ExecuteResponse(**result)
 
 
@@ -83,12 +88,10 @@ async def get_artifact_content(filename: str, request: Request):
 
 @app.delete("/sessions/{session_id}", dependencies=[Depends(verify_api_key)])
 async def delete_session(session_id: str, request: Request):
-    pool = request.app.state.pool
-    await pool.shutdown(session_id)
+    await request.app.state.runner.delete_session(session_id)
     return {"ok": True}
 
 
 @app.get("/health")
 async def health(request: Request):
-    pool = request.app.state.pool
-    return {"status": "ok", "active_sessions": pool.active_count}
+    return {"status": "ok", "active_runs": request.app.state.runner.active_count}

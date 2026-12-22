@@ -1,10 +1,10 @@
-"""Unix users that keep the code of different sessions apart.
+"""Unix users that keep the code of different runs apart.
 
-Executed code can do whatever its Unix user can. If every session ran as the
-same user, code of one tenant could list, change and delete the files another
-tenant exports, and signal its processes. With ``ISOLATE_SESSIONS`` the server
-runs as root with a few capabilities, and gives each session a user of its own:
-the server owns everything published, and a session reaches only its own files.
+Executed code can do whatever its Unix user can. If every run had the same user,
+code of one tenant could list, change and delete the files another tenant
+exports, and signal its processes. With ``ISOLATE_SESSIONS`` the server runs as
+root with a few capabilities, and gives each run a user of its own: the server
+owns everything published, and a run reaches only its own files.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 # Away from the image's accounts, and within the 65536 IDs a user namespace
 # usually maps. IDs are handed out in order, so one is only used again after
-# 40000 sessions; until then, nothing an ended session left can be reached.
+# 40000 runs; until then, nothing an ended run left can be reached.
 FIRST_UID = 20000
 LAST_UID = 59999
 
@@ -33,7 +33,7 @@ _KILL_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
-class SessionUser:
+class RunUser:
     uid: int
     home: Path
 
@@ -43,18 +43,18 @@ def can_isolate() -> bool:
     return os.name == "posix" and os.geteuid() == 0
 
 
-class SessionUsers:
-    """Hands out one Unix user per session and cleans up after it."""
+class RunUsers:
+    """Hands out one Unix user per run and cleans up after it."""
 
     def __init__(self, base: Path | None = None) -> None:
-        self._base = base or Path(tempfile.gettempdir()) / "code-executor-sessions"
+        self._base = base or Path(tempfile.gettempdir()) / "code-executor-runs"
         self._next = FIRST_UID
         self._active: set[int] = set()
-        # Sessions may pass through, but not see which others exist.
+        # Runs may pass through, but not see which others exist.
         self._base.mkdir(mode=0o711, exist_ok=True)
         self._base.chmod(0o711)
 
-    def acquire(self) -> SessionUser:
+    def acquire(self) -> RunUser:
         uid = self._next_uid()
         home = self._base / str(uid)
         if home.is_symlink() or home.exists():
@@ -62,7 +62,7 @@ class SessionUsers:
         home.mkdir(mode=0o700)
         os.chown(home, uid, uid)
         self._active.add(uid)
-        return SessionUser(uid=uid, home=home)
+        return RunUser(uid=uid, home=home)
 
     def verify(self) -> None:
         """Fail now, not at the first execution, if a capability is missing."""
@@ -86,13 +86,13 @@ class SessionUsers:
             self._next = FIRST_UID if uid == LAST_UID else uid + 1
             if uid not in self._active:
                 return uid
-        raise RuntimeError("No Unix user is left for another session")
+        raise RuntimeError("No Unix user is left for another run")
 
-    def release(self, user: SessionUser) -> None:
-        """Stop everything the session started and remove what it left."""
+    def release(self, user: RunUser) -> None:
+        """Stop everything the run started and remove what it left."""
         if not kill_processes(user.uid):
-            # The ID stays taken, so no later session can meet what is left.
-            logger.error("Processes of session user %s did not stop", user.uid)
+            # The ID stays taken, so no later run can meet what is left.
+            logger.error("Processes of run user %s did not stop", user.uid)
             return
         remove(user.home)
         for directory in _SHARED_DIRS:
@@ -104,7 +104,7 @@ def processes_of(uid: int) -> list[int]:
     """The live processes running as ``uid``.
 
     Read from ``status``: the owner of ``/proc/<pid>`` is root for processes
-    that are not dumpable, as workers are.
+    that are not dumpable, as runs are.
     """
     found = []
     for entry in os.listdir("/proc"):
