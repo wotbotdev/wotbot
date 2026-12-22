@@ -5,10 +5,10 @@ from typing import Any
 
 import aiohttp
 
+from wotbot.auth.actor import OPERATOR, current_actor
+from wotbot.catalog.sharing import require_usable_thing, require_writable_property
 from wotbot.clients._base import setting_value as _setting_value
 from wotbot.core.config import Settings
-from wotbot.auth.actor import OPERATOR, current_actor
-from wotbot.catalog.sharing import require_usable_thing
 from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.thing_ids import (
     internal_thing_id,
@@ -31,10 +31,11 @@ def subscriber() -> str:
     if actor == OPERATOR:
         return ""
     tenant = current_tenant_id()
-    if actor is not None and actor.user_id:
-        return f"user:{tenant}:{actor.user_id}"
+    # Personal keys also carry their owner's user ID for Thing sharing.
     if actor is not None and actor.api_key_id:
         return f"key:{tenant}:{actor.api_key_id}"
+    if actor is not None and actor.user_id:
+        return f"user:{tenant}:{actor.user_id}"
     return f"tenant:{tenant}"
 
 
@@ -185,6 +186,7 @@ class WotRuntimeClient:
         form_index: int | None = None,
     ) -> dict[str, Any]:
         await self._require_usable(thing_id)
+        await asyncio.to_thread(require_writable_property, thing_id, property_name)
         return await self._request(
             "POST",
             "/runtime/write-property",
@@ -301,6 +303,17 @@ class WotRuntimeClient:
                 "cancellation_input_base64": cancellation_input_base64,
             },
             timeout=self._subscription_timeout,
+        )
+
+    async def renew_subscription(self, *, subscription_id: str) -> dict[str, Any]:
+        """Extend the idle lease of one of the caller's subscriptions.
+
+        Only while the caller may still read its Thing: otherwise it lapses.
+        """
+        if not await self.readable_subscription(subscription_id):
+            return {"renewed": False}
+        return await self._request(
+            "POST", "/runtime/renew-subscription", {"subscription_id": subscription_id}
         )
 
     async def _request(

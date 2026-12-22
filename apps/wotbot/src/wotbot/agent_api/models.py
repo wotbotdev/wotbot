@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, LargeBinary, String, Text, text
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -18,11 +18,10 @@ RESERVED_STATES_SQL = (
 
 
 class AgentTaskRecord(Base):
-    """One assistant or raw task. Physical table names preserve existing deployments.
+    """One assistant task, from A2A or MCP.
 
-    ``context_id`` is the conversation's thread ID: A2A contexts are ordinary
-    hidden threads (``kind='a2a'`` or ``kind='mcp_raw'``), the way jobs attach to threads through
-    ``Thread.job_id``. There is no separate context table.
+    ``context_id`` is the conversation's thread ID: A2A and MCP contexts are
+    ordinary hidden threads (``kind='a2a'``). There is no separate context table.
     """
 
     __tablename__ = "a2a_tasks"
@@ -42,12 +41,6 @@ class AgentTaskRecord(Base):
         String, ForeignKey("threads.id", ondelete="CASCADE"), nullable=False, index=True
     )
     owner: Mapped[str] = mapped_column(Text, nullable=False)
-    family: Mapped[str] = mapped_column(
-        Text, nullable=False, default="assistant", server_default="assistant"
-    )
-    operation: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default="{}"
-    )
     origin: Mapped[str] = mapped_column(Text, nullable=False, default="a2a", server_default="a2a")
     state: Mapped[str] = mapped_column(Text, nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
@@ -59,17 +52,10 @@ class AgentTaskRecord(Base):
 
 
 class AgentMessageRecord(Base):
-    """Retry identity within one family, including messages that resume tasks.
-
-    Assistant conversations and raw tool contexts are separate surfaces, so the
-    same ``messageId`` may be in flight on each without colliding.
-    """
+    """Retry identity of a message, including messages that resume tasks."""
 
     __tablename__ = "a2a_messages"
     owner: Mapped[str] = mapped_column(Text, primary_key=True)
-    family: Mapped[str] = mapped_column(
-        Text, primary_key=True, default="assistant", server_default="assistant"
-    )
     message_id: Mapped[str] = mapped_column(Text, primary_key=True)
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     task_id: Mapped[str] = mapped_column(
@@ -97,9 +83,6 @@ class AgentArtifactRecord(Base):
     owner: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     # The code executor's identifier, streamed on demand. Null for panels.
     executor_artifact_id: Mapped[str | None] = mapped_column(Text)
-    # Only populated by the upgrade from the original A2A storage. New exports
-    # remain in the executor. Deferred so listings never load old file bytes.
-    legacy_content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     panel_version_id: Mapped[str | None] = mapped_column(
         Text, ForeignKey("panel_versions.id", ondelete="CASCADE"), index=True
     )
@@ -108,16 +91,3 @@ class AgentArtifactRecord(Base):
     artifact_metadata: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
-
-
-class AgentSubscriptionRecord(Base):
-    __tablename__ = "agent_subscriptions"
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    owner: Mapped[str] = mapped_column(Text, nullable=False, index=True)
-    context_id: Mapped[str] = mapped_column(
-        String, ForeignKey("threads.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    runtime_id: Mapped[str] = mapped_column(Text, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, index=True
-    )

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parsePanelValidation } from '../components/wotbot/chat-tool-calls/panel-validation-model';
+import { parsePanelValidation } from '../components/panels/panel-validation-model';
 import { HttpError } from './http-client';
 import { editPanel } from './panels-api';
 

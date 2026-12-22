@@ -10,10 +10,11 @@ from wotbot.core.database import get_session_factory
 from wotbot.core.scopes import GROUP_ADMIN_SCOPE, ROLE_SCOPES, SERVICE_SCOPES
 from wotbot.core.time import utc_now
 from wotbot.tenants.models import Tenant
+from wotbot.tenants.routing import BrowserRoute, browser_route
 from wotbot.users.models import PAUSE_AFTER, UserAccount, UserSession
 from wotbot.users.roles import current_role
-from wotbot.tenants.routing import BrowserRoute, browser_route
 from wotbot.users.store import SESSION_TOKEN_PREFIX, get_account, resolve_session
+from wotbot.views.tokens import VIEW_TOKEN_PREFIX, VIEW_TOKEN_ROUTES
 
 SERVICE_NAME_HEADER = "X-Registry-Service"
 SERVICE_TOKEN_HEADER = "X-Registry-Service-Token"
@@ -69,6 +70,16 @@ def get_api_key_user(request: Request, *, allow_session: bool = True) -> User | 
             return None
         with (session_factory or get_session_factory())() as session:
             return resolve_run_token(session, token)
+    if token.startswith(VIEW_TOKEN_PREFIX):
+        if not request.url.path.startswith(VIEW_TOKEN_ROUTES):
+            return None
+        from wotbot.views.service import resolve_view
+
+        view = resolve_view(token, session_factory=session_factory)
+        if view is None:
+            return None
+        request.state.view = view
+        return view.principal
     try:
         return _api_key_user(token, session_factory)
     except KeyPausedError as exc:
@@ -99,7 +110,7 @@ def principal_for_account(session, account: UserAccount) -> User:
 
 
 def get_account_principal(user_id: str, *, session_factory=None) -> User | None:
-    """Whom work without a signed-in person acts for, such as a job of theirs.
+    """Whom work without a signed-in person acts for, such as a key of theirs.
 
     None if the account was deleted or deactivated, or is paused.
     """

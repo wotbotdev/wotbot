@@ -47,7 +47,6 @@ def test_grouped_settings_mirror_flat_fields():
     assert settings.registry.database_url.startswith("postgresql://")
     assert settings.indexing.search_vector_dimensions == settings.search_vector_dimensions
     assert settings.rdf.store_path == settings.rdf_store_path
-    assert settings.jobs.redis_url == settings.redis_url
     assert settings.wot_runtime.virtual_servient_registry_token == "registry-token"
     assert settings.logging.level == settings.log_level
 

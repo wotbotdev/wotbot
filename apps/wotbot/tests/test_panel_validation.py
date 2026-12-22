@@ -10,6 +10,7 @@ from wotbot.panels.validate import (
     extract_dependencies,
     extract_scripts,
     find_syntax_error,
+    read_only_properties,
     validate_external_dependencies,
     validate_panel,
 )
@@ -465,6 +466,32 @@ def test_declared_affordances_that_exist_pass():
         capability(["invokeAction"], ["toggle"]),
     ]
     assert validate_panel(panel("const x = 1;"), caps, AFFORDANCES) == []
+
+
+def test_writing_a_read_only_property_is_reported():
+    # A switch on a computed property does nothing: the runtime has no form to write it.
+    affordances = {LIGHT: {**AFFORDANCES[LIGHT], "readOnlyProperties": ["state"]}}
+    caps = [capability(["readProperty", "writeProperty"], ["state", "brightness"])]
+    problems = validate_panel(panel("const x = 1;"), caps, affordances)
+    assert len(problems) == 1
+    assert "'state'" in problems[0] and "read-only" in problems[0]
+    assert "toggle" in problems[0]  # the way to change it instead
+    # Reading and observing it are fine.
+    caps = [capability(["readProperty", "observeProperty"], ["state"])]
+    assert validate_panel(panel("const x = 1;"), caps, affordances) == []
+
+
+def test_read_only_properties_come_from_the_thing_description():
+    document = {
+        "properties": {
+            "level": {"type": "number", "readOnly": True},
+            "setpoint": {"type": "number", "readOnly": False},
+            "mode": {"type": "string"},
+        }
+    }
+    assert read_only_properties(document) == ["level"]
+    assert read_only_properties({}) == []
+    assert read_only_properties({"properties": "broken"}) == []
 
 
 def test_things_absent_from_the_lookup_are_not_complained_about():

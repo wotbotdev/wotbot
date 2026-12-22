@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
@@ -16,27 +15,21 @@ from wotbot.agent.builder import _tool_error_message
 from wotbot.agent.nodes import _active_tools_for_config, _with_caller_context
 from wotbot.agent.tool_access import TOOL_SCOPES, rights_note, tool_allowed
 from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS, wot_registry
-from wotbot.agent.tools.ask_job_user import ask_job_user
 from wotbot.agent.tools.get_current_time import get_current_time
 from wotbot.agent.tools.route_to import make_route_to_tool
-from wotbot.agent.tools.submit_job_record import submit_job_record
-from wotbot.agent_api.catalog import PUBLIC_NAMES
-from wotbot.agent_api.raw import build_raw_graph
 from wotbot.auth import actor as actor_module
 from wotbot.auth.actor import OPERATOR, Actor, actor_for, actor_for_caller, actor_scope
 from wotbot.auth.models import User
 from wotbot.catalog.sharing import ThingNotUsableError
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.scopes import API_KEY_SCOPES, ROLE_SCOPES
-from wotbot.mcp.server import MCPToolRuntime, profile_tools
+from wotbot.mcp.server import MCPToolRuntime, assistant_tools
 
 MEMBER = Actor(scopes=frozenset(ROLE_SCOPES["member"]), user_id="u-member")
 ADMIN = Actor(scopes=frozenset(ROLE_SCOPES["admin"]), user_id="u-admin")
 ALL_TOOLS = [
     *LOCAL_TOOLS,
     *REGISTRY_TOOLS,
-    ask_job_user,
-    submit_job_record,
     make_route_to_tool(),
 ]
 # Offered to members; each call needs the Thing shared with them for use.
@@ -58,7 +51,7 @@ def _call(name: str, args: dict | None = None) -> dict:
 
 
 def test_every_agent_tool_has_an_access_rule() -> None:
-    names = {tool.name for tool in ALL_TOOLS} | set(PUBLIC_NAMES)
+    names = {tool.name for tool in ALL_TOOLS}
     assert names - TOOL_SCOPES.keys() == set()
     assert {scope for scopes in TOOL_SCOPES.values() for scope in scopes} <= set(API_KEY_SCOPES)
 
@@ -70,7 +63,7 @@ def test_members_may_read_and_search_but_not_change_things_or_use_sources() -> N
         "things_get",
         "wot_read_property",
         "run_code",
-        "create_prompt_job",
+        "create_web_interface",
         *OPERATE,
     } <= allowed
     assert allowed & CHANGES == set()
@@ -177,38 +170,14 @@ def test_principals_act_with_their_own_scopes() -> None:
     assert actor_for_caller(None) is OPERATOR
 
 
-def test_raw_calls_check_rights_before_reaching_subscriptions() -> None:
-    subscriptions = SimpleNamespace(
-        TOOLS={"wot_subscribe_event"}, execute=AsyncMock(return_value={"ok": True})
-    )
-    graph = build_raw_graph(
-        InMemorySaver(), subscriptions=subscriptions, tools={"wot_subscribe_event": None}
-    )
-    config = {
-        "configurable": {
-            "thread_id": "raw-1",
-            "task_id": "task-1",
-            "operation": {
-                "kind": "raw",
-                "name": "wot_subscribe_event",
-                "arguments": {"thing_id": "urn:door", "event_name": "opened"},
-            },
-        }
-    }
-
-    with actor_scope(Actor(scopes=frozenset({"agent:invoke"}))):
-        state = asyncio.run(graph.ainvoke({"messages": []}, config=config))
-    subscriptions.execute.assert_not_called()
-    assert "things:read" in state["raw_error"]
-
-
-def test_raw_mcp_lists_only_the_tools_a_key_may_use() -> None:
-    server = SimpleNamespace(tools=profile_tools("raw"))
+def test_mcp_offers_its_tools_to_every_key_and_leaves_rights_to_the_agent() -> None:
+    server = SimpleNamespace(tools=assistant_tools())
     reader = User(user_id="k", api_key_id="k", scopes=list(ROLE_SCOPES["member"]))
     listed = {tool.name for tool in MCPToolRuntime._visible_tools(server, reader)}
 
-    assert {"things_search", "task.get"} <= listed
-    assert listed & CHANGES == set()
+    # Agent tools are not published: the graph checks each call's rights.
+    assert listed == set(server.tools)
+    assert listed & TOOL_SCOPES.keys() == set()
     assert len(
         MCPToolRuntime._visible_tools(server, User(user_id="k", scopes=list(API_KEY_SCOPES)))
     ) == len(server.tools)

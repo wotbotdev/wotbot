@@ -34,7 +34,7 @@ config() { docker compose --env-file .env.example "$@" config --no-env-resolutio
 config -f deploy/compose.yaml | node scripts/check-licenses.mjs compose
 config | jq -e --arg root "$PWD" '
   [.services[] | select(.build)] as $apps |
-  ($apps | length == 10) and
+  ($apps | length == 8) and
   ($apps | map(.image) | unique | length == 5) and
   ($apps | all(.build.context == $root and .pull_policy == "build" and
       (.image | startswith("localhost/") and endswith(":dev")))) and
@@ -49,7 +49,7 @@ check_deployment() {
     (.services.postgres.image | startswith("pgvector/"))' "$tmp/compose" >/dev/null
   while IFS='=' read -r key ref; do
     case "$key" in
-      WOTBOT_IMAGE) services='wotbot job-worker job-scheduler thing-indexer rdf-service panel-validator' ;;
+      WOTBOT_IMAGE) services='wotbot thing-indexer rdf-service panel-validator' ;;
       UI_IMAGE) services=ui ;;
       CODE_EXECUTOR_IMAGE) services=code-executor ;;
       VIRTUAL_SERVIENT_IMAGE) services=virtual-servient ;;

@@ -6,6 +6,7 @@ import warnings
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Annotated, TypedDict
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -20,6 +21,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
+from sqlalchemy import select
 from sqlalchemy.exc import SAWarning
 
 from wotbot.a2a.runtime import A2ARuntime
@@ -32,7 +34,7 @@ from wotbot.core.agent_runs import RunRegistry
 from wotbot.core.database import get_session_factory
 from wotbot.core.settings import Settings
 from wotbot.core.time import utc_now
-from wotbot.threads.store import ThreadStore
+from wotbot.threads.models import Thread
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -43,7 +45,7 @@ def anyio_backend():
 
 
 @pytest.fixture
-def environment(jobs_integration_environment):
+def environment(integration_environment):
     from wotbot.core.database import get_connection_pool
 
     with get_connection_pool().connection() as connection:
@@ -161,7 +163,7 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
     from wotbot.agent.nodes import IntentClassification
 
     class Model:
-        intent = "chat"
+        intent = "analysis"
 
         def with_structured_output(self, schema):
             class Classifier:
@@ -199,12 +201,9 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
             card = await http.get("/.well-known/agent-card.json", headers={"Authorization": ""})
             assert card.status_code == 200
             assert {s["id"] for s in card.json()["skills"]} == {
-                "chat",
-                "control",
+                "things",
                 "analysis",
-                "jobs",
                 "virtual_things",
-                "discovery",
             }
             client = ClientFactory(
                 ClientConfig(
@@ -218,9 +217,9 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
                 task = events[-1].task
                 assert task.status.state == TaskState.TASK_STATE_COMPLETED
                 assert task.history[-1].parts[0].text == f"{skill['id']} completed"
-            assert ThreadStore().list() == []
-            hidden = ThreadStore().list(include_hidden=True)
-            assert len(hidden) == 6 and all(t["kind"] == "a2a" and not t["visible"] for t in hidden)
+            with get_session_factory()() as session:
+                threads = {thread.id: thread.kind for thread in session.scalars(select(Thread))}
+            assert list(threads.values()) == ["a2a"] * 3
             result = await http.get(f"/a2a/v1/tasks/{task.id}")
             assert result.status_code == 200
             assert (
@@ -258,7 +257,7 @@ async def test_sdk_http_binding_skills_and_key_isolation(environment):
             with pytest.raises(InvalidParamsError):
                 await runtime.admit(owner, request(context=str(uuid4())))
             # The context IDs handed out are exactly the hidden thread IDs.
-            assert task.context_id in {t["id"] for t in hidden}
+            assert task.context_id in threads
 
 
 async def test_dedup_concurrency_disconnect_reconnect_and_followup(environment):
@@ -425,8 +424,12 @@ async def test_revocation_stops_running_execution_and_blocks_retrieval(environme
         assert not runtime.registry.is_running(a.thread_id)
 
 
-async def test_artifacts_stream_from_the_executor_and_expire_with_owner_isolation(environment):
+async def test_artifacts_stream_from_the_executor_and_expire_with_owner_isolation(
+    environment, monkeypatch
+):
     owner, token, _other, token2, _ = environment
+    # No browser draws the chart's picture here.
+    monkeypatch.setattr("wotbot.agent_api.outputs.plotly_preview", AsyncMock(return_value=None))
 
     async def node(state):
         return {
@@ -649,67 +652,6 @@ async def test_expired_task_identity_is_reused_without_a_stale_message_row(envir
         assert again.task.id == first.task.id
         assert again.task.context_id != first.task.context_id
         assert runtime.store.get(owner, again.task.id).context_id == again.task.context_id
-
-
-async def test_a2a_contexts_are_not_reachable_through_the_chat_routes(environment):
-    from wotbot.threads.routes import create_threads_router
-
-    async def _trusted_ui(request):
-        return None
-
-    owner = environment[0]
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def node(state):
-        entered.set()
-        await release.wait()
-        return {"messages": [AIMessage(content="Done")]}
-
-    async with running(graph_for(node)) as runtime:
-        runtime.owner = owner
-        admitted = await runtime.admit(owner, request())
-        await asyncio.wait_for(entered.wait(), 3)
-        context_id = admitted.task.context_id
-        app = FastAPI()
-        app.include_router(
-            create_threads_router(
-                get_checkpointer=lambda: runtime.graph.checkpointer,
-                authorize=_trusted_ui,
-                get_graph=lambda: runtime.graph,
-                get_settings=Settings,
-                run_registry=runtime.registry,
-            )
-        )
-        try:
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://localhost:8000"
-            ) as client:
-                # Positive control: this must reach the real router, not a
-                # doubled /threads prefix whose every request would be 404.
-                assert (await client.get("/threads")).status_code == 200
-                assert (await client.post("/threads", json={"id": context_id})).status_code == 404
-                for method, suffix, body in (
-                    ("GET", "", None),
-                    ("PATCH", "", {"title": "Changed", "force": True}),
-                    ("GET", "/state", None),
-                    ("POST", "/runs/stream", {"input": {"messages": []}}),
-                    ("POST", "/runs/fork", {"message_id": "any"}),
-                    ("POST", "/runs/cancel", None),
-                    ("DELETE", "", None),
-                ):
-                    response = await client.request(
-                        method, f"/threads/{context_id}{suffix}", json=body
-                    )
-                    assert response.status_code == 404
-                    assert response.json() == {"detail": "Thread not found"}
-                assert runtime.registry.is_running(context_id)
-                assert (
-                    runtime.store.get(owner, admitted.task.id).status.state
-                    == TaskState.TASK_STATE_WORKING
-                )
-        finally:
-            release.set()
-        assert (await finish(runtime, admitted.task)).status.state == TaskState.TASK_STATE_COMPLETED
 
 
 async def test_generated_panel_is_saved_and_exported_as_a_panel_pointer(environment):

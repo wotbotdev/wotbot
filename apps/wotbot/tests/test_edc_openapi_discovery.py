@@ -14,8 +14,6 @@ from wotbot.discovery.http import HttpPayload
 from wotbot.discovery.models import CandidateDraft, DownloadRecord, SourceDefinition
 from wotbot.discovery.providers.base import (
     provider_action_href,
-    provider_download_action,
-    provider_thing_id,
 )
 from wotbot.discovery.providers.edc_v3 import (
     EDC_PROPERTIES_URI,
@@ -486,46 +484,6 @@ class EdcApiDescriptionRefreshTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(diff["metadata_changed"])
         self.assertEqual(diff["added_actions"], [])
         self.assertEqual(diff["removed_actions"], [])
-
-    def test_first_refresh_recognizes_the_legacy_unmarked_download_action(self) -> None:
-        provider = EdcV3Provider()
-        thing_id = provider_thing_id("edc-v3", edc_source().id, "asset-1")
-        legacy = {
-            "@context": [
-                "https://www.w3.org/2022/wot/td/v1.1",
-                {"wotbot": "https://wotbot.dev/ontology#"},
-            ],
-            "id": thing_id,
-            "title": "Legacy",
-            "security": ["nosec_sc"],
-            "securityDefinitions": {"nosec_sc": {"scheme": "nosec"}},
-            "actions": {
-                "download_asset": provider_download_action(
-                    thing_id,
-                    action_name="download_asset",
-                    title="Download asset",
-                    description=(
-                        "Negotiate access through the dataspace and return the asset content."
-                    ),
-                ),
-                "manualAction": {"forms": [{"href": "https://manual.example.test/run"}]},
-            },
-        }
-        offered = dataset(api_document())
-        generated = provider._onboarding_result(
-            candidate_for(offered),
-            edc_api_description(offered),
-        ).document
-
-        merged, _ = provider.merge_refresh(legacy, generated)
-        diff = provider.refresh_diff(legacy, merged)
-
-        validate_document(merged)
-        self.assertEqual(set(merged["actions"]), {"manualAction", "getOrder0"})
-        self.assertIn("wotbot:apiDescription", merged)
-        self.assertEqual(diff["removed_actions"], ["download_asset"])
-        self.assertEqual(diff["added_actions"], ["getOrder0"])
-        self.assertTrue(diff["metadata_changed"])
 
     def test_generated_api_metadata_is_protected_from_generic_updates(self) -> None:
         provider = EdcV3Provider()

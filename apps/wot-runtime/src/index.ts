@@ -9,7 +9,7 @@ import log from './logger/index.js';
 import { ensureWotReady, shutdownWot } from './runtime/servient.js';
 import { getRuntimeHealth } from './services/runtime-health.js';
 import { closeValkeyClient } from './services/valkey-client.js';
-import { stopAllSubscriptions } from './services/subscriptions.js';
+import { startSubscriptionSweeper, stopAllSubscriptions } from './services/subscriptions.js';
 
 /**
  * Initializes and starts the wot_runtime Express server.
@@ -55,6 +55,7 @@ async function start(): Promise<void> {
   app.use('/runtime', createRuntimeRouter());
 
   const httpServer = http.createServer(app);
+  const stopSweeper = startSubscriptionSweeper();
 
   await new Promise<void>((resolve) => {
     httpServer.listen(config.port, config.host, () => {
@@ -68,6 +69,7 @@ async function start(): Promise<void> {
    */
   const shutdown = (signal: NodeJS.Signals): void => {
     log.info(`Received ${signal}, shutting down wot_runtime`);
+    stopSweeper();
     httpServer.close(() => {
       void stopAllSubscriptions()
         .catch(() => undefined)

@@ -17,9 +17,9 @@ from langgraph.types import Command
 
 from wotbot.agent.tools.contracts import tool
 
-# Intents an action branch may hand off to. Mirrors the dispatch target map in
-# ``builder.build_graph``. ``respond``/chat is intentionally excluded.
-HandoffIntent = Literal["control", "analysis", "jobs", "virtual_things", "discovery"]
+# Intents a branch may hand off to. Mirrors the dispatch target map in
+# ``builder.build_graph``.
+HandoffIntent = Literal["things", "analysis", "virtual_things"]
 
 
 def make_route_to_tool(current_branch: str | None = None) -> Any:
@@ -40,12 +40,10 @@ def make_route_to_tool(current_branch: str | None = None) -> Any:
         Call when this branch lacks tools required for the user's task, or when
         the current part is complete and follow-up work belongs to another area:
 
-        - ``control``: perform a Thing action or build a control panel.
+        - ``things``: perform a Thing action, build a control panel, or find and
+          onboard a Thing from an external source when it is not in the local catalog.
         - ``analysis``: use run_code to prepare data, invoke models, or visualise results.
-        - ``jobs``: create, inspect, run, or debug an automation job.
         - ``virtual_things``: create, update, or test a computed/virtual Thing.
-        - ``discovery``: find and onboard a Thing from a registered external source
-          when it is not in the local catalog.
 
         After calling this, stop — the handoff happens automatically.
         """

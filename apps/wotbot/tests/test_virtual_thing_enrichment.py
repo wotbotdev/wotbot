@@ -142,38 +142,6 @@ async def test_another_tenants_thing_of_the_same_id_supersedes_nothing():
     assert scheduler._tasks == {}
 
 
-def test_record_thing_mint_schedules_enrichment(monkeypatch):
-    from wotbot.jobs.resources import manager
-    from wotbot.virtual_things import enrichment
-
-    calls: list[tuple[str, dict[str, Any], int]] = []
-
-    class _Spy:
-        def schedule(self, thing_id, td, *, base_version):
-            calls.append((thing_id, td, base_version))
-
-    monkeypatch.setattr(enrichment, "_scheduler", _Spy())
-
-    manager._schedule_record_thing_enrichment(
-        {"thing_id": "virtual:things:room", "td": {"properties": {}}, "version": 3}
-    )
-    assert calls == [("virtual:things:room", {"properties": {}}, 3)]
-
-
-def test_record_thing_mint_ignores_incomplete_result(monkeypatch):
-    from wotbot.jobs.resources import manager
-    from wotbot.virtual_things import enrichment
-
-    class _Boom:
-        def schedule(self, *_a, **_k):  # pragma: no cover - must not run
-            raise AssertionError("should not schedule on incomplete result")
-
-    monkeypatch.setattr(enrichment, "_scheduler", _Boom())
-
-    manager._schedule_record_thing_enrichment({"thing_id": "x", "td": {}})  # no version
-    manager._schedule_record_thing_enrichment(None)
-
-
 def test_silent_run_config_suppresses_chat_streaming():
     """Enrichment runs inside the agent turn; its LLM tokens must not stream to the UI."""
     from wotbot.virtual_things.enrichment import _SILENT_RUN_CONFIG

@@ -537,8 +537,6 @@ def test_row_security_covers_every_tenant_scoped_table() -> None:
     import wotbot.catalog.sharing
     import wotbot.discovery.source_models
     import wotbot.search.models
-    import wotbot.jobs.db
-    import wotbot.jobs.records.db
     import wotbot.panels.models
     import wotbot.users.models
     import wotbot.virtual_things.db  # noqa: F401

@@ -4,7 +4,6 @@ import { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   KeyRound,
-  MessageSquareWarning,
   Settings,
   Users,
   UsersRound,
@@ -13,7 +12,6 @@ import {
 
 import { AppShell } from '@/components/app-shell';
 import { ApiKeysPanel } from '@/components/settings/api-keys-panel';
-import { ChatCleanupPanel } from '@/components/settings/chat-cleanup-panel';
 import { GroupsPanel } from '@/components/settings/groups-panel';
 import { UsersPanel } from '@/components/settings/users-panel';
 import { useSession } from '@/components/session-provider';
@@ -23,7 +21,7 @@ import {
   SidebarMenuItem,
 } from '@/components/ui/sidebar';
 
-const SETTINGS_TABS = ['chat-data', 'users', 'groups', 'api-keys'] as const;
+const SETTINGS_TABS = ['users', 'groups', 'api-keys'] as const;
 
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
@@ -39,12 +37,6 @@ const settingsNavItems: Array<{
   /** Hidden from users without this scope. */
   scope?: string;
 }> = [
-  {
-    description: 'Batch delete saved chat history',
-    icon: MessageSquareWarning,
-    label: 'Chat data',
-    tab: 'chat-data',
-  },
   {
     description: 'Invite people and set their roles',
     icon: Users,
@@ -81,14 +73,12 @@ export default function SettingsPage() {
               </h1>
             </div>
             <p className="max-w-3xl text-sm text-muted-foreground">
-              Manage workspace data, access, and integration settings.
+              Manage people, groups and API keys.
             </p>
           </div>
         </div>
 
-        <Suspense
-          fallback={<SettingsTabLayout activeTab="chat-data" loading />}
-        >
+        <Suspense fallback={<SettingsTabLayout activeTab={null} loading />}>
           <SettingsContent />
         </Suspense>
       </div>
@@ -101,11 +91,14 @@ function SettingsContent() {
   const searchParams = useSearchParams();
   const { can } = useSession();
   const requestedTab = searchParams.get('tab');
-  const allowed = settingsNavItems.find((item) => item.tab === requestedTab);
-  const activeTab: SettingsTab =
-    isSettingsTab(requestedTab) && (!allowed?.scope || can(allowed.scope))
+  const permitted = settingsNavItems.filter(
+    (item) => !item.scope || can(item.scope),
+  );
+  const activeTab: SettingsTab | null =
+    isSettingsTab(requestedTab) &&
+    permitted.some((item) => item.tab === requestedTab)
       ? requestedTab
-      : 'chat-data';
+      : (permitted[0]?.tab ?? null);
 
   const handleTabChange = (tab: SettingsTab) => {
     const nextParams = new URLSearchParams(searchParams);
@@ -123,7 +116,7 @@ function SettingsTabLayout({
   loading = false,
   onTabChange,
 }: {
-  activeTab: SettingsTab;
+  activeTab: SettingsTab | null;
   loading?: boolean;
   onTabChange?: (tab: SettingsTab) => void;
 }) {
@@ -157,8 +150,10 @@ function SettingsTabLayout({
       <div className="min-w-0 flex-1">
         {loading ? (
           <p className="text-sm text-muted-foreground">Loading settings...</p>
-        ) : activeTab === 'chat-data' ? (
-          <ChatCleanupPanel />
+        ) : activeTab === null ? (
+          <p className="text-sm text-muted-foreground">
+            Your role has no settings to manage here.
+          </p>
         ) : activeTab === 'users' ? (
           <UsersPanel />
         ) : activeTab === 'groups' ? (

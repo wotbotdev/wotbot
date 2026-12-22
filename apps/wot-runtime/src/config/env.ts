@@ -54,6 +54,9 @@ export const config = {
   streamName: process.env.WOT_RUNTIME_STREAM || 'wot_runtime_events',
   requestTimeoutMs: parseIntEnv('HTTP_REQUEST_TIMEOUT_MS', 10000),
   subscriptionSetupTimeoutMs: parseIntEnv('WOT_SUBSCRIPTION_SETUP_TIMEOUT_MS', 0),
+  // A subscription nobody ensures or renews for this long is stopped. 0 keeps
+  // subscriptions until they are removed or the runtime restarts.
+  subscriptionIdleTtlSeconds: parseNonNegativeIntEnv('WOT_SUBSCRIPTION_IDLE_TTL_SECONDS', 3600),
   secretsRefreshIntervalMs: parseIntEnv('SECRETS_REFRESH_INTERVAL_MS', 60000),
   requestBodyLimit: process.env.REQUEST_BODY_LIMIT || '50mb',
   cacheEnabled: (process.env.WOT_CACHE_ENABLED || 'true').toLowerCase() === 'true',

@@ -25,6 +25,11 @@ def require_visible_thing(thing_id: str) -> None:
     The WoT runtime resolves Things across all tenants with its service
     token, so callers must check visibility before forwarding a Thing ID.
     """
+    from wotbot.auth.actor import current_actor
+
+    actor = current_actor()
+    if actor is not None and not actor.reaches(thing_id):
+        raise ThingNotVisibleError(f"Thing '{thing_id}' was not found")
     if all_tenants_active():
         return
 

@@ -21,3 +21,5 @@ class User:
     joined_automatically: bool = False
     # Sandboxed code of someone who manages every Thing sees every Thing.
     thing_manager: bool = False
+    # Only these Things, whatever else the principal could reach (a view link).
+    things: frozenset[str] | None = None

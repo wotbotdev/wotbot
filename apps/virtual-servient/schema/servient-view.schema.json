@@ -19,7 +19,6 @@
         },
         "kind": {
           "enum": [
-            "record",
             "computed",
             "emitted"
           ],

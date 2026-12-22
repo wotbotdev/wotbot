@@ -178,8 +178,7 @@ export function RunAffordanceDialog({
   const blocked =
     (target?.affordanceType === 'action' && !enabled('thing_operations')) ||
     (target?.source === 'virtual' &&
-      (!enabled('virtual_things') ||
-        (target.kind !== 'record' && !enabled('code_execution'))));
+      (!enabled('virtual_things') || !enabled('code_execution')));
   const needsInput = !!target && target.affordanceType !== 'property';
   const showInput = needsInput && !!inputSchema;
   const showUriVariables = target?.source === 'runtime' && !!uriVariablesSchema;

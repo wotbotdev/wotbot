@@ -111,8 +111,3 @@ def detail(panel_id: str):
 @app.get("/api/panels/{panel_id}/versions")
 def versions(panel_id: str):
     return {"items": []}
-
-
-@app.get("/threads")
-def threads():
-    return []

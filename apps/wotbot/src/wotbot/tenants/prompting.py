@@ -2,7 +2,7 @@
 
 The guidance is read from the tenant registry and cached briefly, because
 it is needed for every model call while changes are rare. The API process
-drops its cache entry on every change; other processes (the job worker)
+drops its cache entry on every change; other processes
 see the change after at most ``CACHE_TTL_SECONDS``.
 """
 

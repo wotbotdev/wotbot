@@ -137,7 +137,7 @@ async def _first_candidates(
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case.id for case in CASES])
-def test_provider_registers_searches_and_onboards(case: Case, jobs_integration_environment) -> None:
+def test_provider_registers_searches_and_onboards(case: Case, integration_environment) -> None:
     async def smoke() -> None:
         service = DiscoveryService(Settings())
         thread_id = f"{case.provider}-smoke"

@@ -13,6 +13,7 @@ import {
   ensureEventSubscription,
   ensurePropertyObservation,
   removeSubscription,
+  renewSubscription,
   subscriptionStatus,
 } from '../services/subscriptions.js';
 
@@ -388,6 +389,11 @@ export function createRuntimeRouter(): Router {
   router.post('/subscription-status', (request, response) => {
     const body = isPlainObject(request.body) ? request.body : {};
     response.json(subscriptionStatus(getStringField(body, 'subscriptionId', 'subscription_id')));
+  });
+
+  router.post('/renew-subscription', (request, response) => {
+    const body = isPlainObject(request.body) ? request.body : {};
+    response.json(renewSubscription(getStringField(body, 'subscriptionId', 'subscription_id')));
   });
 
   router.post('/remove-subscription', async (request, response) => {

@@ -52,7 +52,7 @@ export function ErrorState({
       <div className="flex flex-wrap items-center justify-center gap-2">
         {action}
         <Button asChild variant="outline">
-          <Link href="/chat">Back to chat</Link>
+          <Link href="/things">Back to Things</Link>
         </Button>
       </div>
     </div>

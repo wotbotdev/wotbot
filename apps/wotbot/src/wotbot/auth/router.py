@@ -32,6 +32,6 @@ def get_me(session: SessionDep, user: User = Depends(require_identity)) -> dict[
         "role": user.role,
         # The groups whose Things they manage, if not those of the whole tenant.
         "administers": [{"id": group_id, "name": name} for group_id, name in administers.items()],
-        # Their API keys and jobs pause after so many days without a sign-in.
+        # Their API keys pause after so many days without a sign-in.
         "pause_after_days": PAUSE_AFTER.days if user.joined_automatically else None,
     }

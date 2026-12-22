@@ -1,6 +1,6 @@
 services:
   wotbot:
-    image: &wotbot-image ${WOTBOT_IMAGE:-localhost/wotbot:0.3.0}
+    image: &wotbot-image ${WOTBOT_IMAGE:-localhost/wotbot:0.4.0}
     env_file: ../.env
     command: ["wotbot", "serve"]
     volumes:
@@ -8,7 +8,6 @@ services:
     environment:
       CODE_EXECUTOR_URL: "http://code-executor:8888"
       PANEL_VALIDATOR_URL: "http://panel-validator:8919"
-      JOB_RUNNER_URL: "http://wotbot:8123"
       REDIS_URL: "redis://valkey:6379"
       WOT_RUNTIME_URL: "http://wot-runtime:3003"
       REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://wotbot:8123}"
@@ -30,50 +29,6 @@ services:
       - backend-isolated
       - egress-api
       - sandbox
-    restart: unless-stopped
-
-  job-worker:
-    image: *wotbot-image
-    env_file: ../.env
-    # The worker also hosts the WoT event consumer (formerly the standalone
-    # job-events service), so it needs the WoT stream + consumer-group settings.
-    command: ["wotbot", "job-worker"]
-    environment:
-      CODE_EXECUTOR_URL: "http://code-executor:8888"
-      PANEL_VALIDATOR_URL: "http://panel-validator:8919"
-      REDIS_URL: "redis://valkey:6379"
-      WOT_RUNTIME_URL: "http://wot-runtime:3003"
-      REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://wotbot:8123}"
-    depends_on:
-      panel-validator:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-      code-executor:
-        condition: service_started
-      wot-runtime:
-        condition: service_healthy
-    networks:
-      - backend-isolated
-      - egress-api
-      - sandbox
-    restart: unless-stopped
-
-  job-scheduler:
-    image: *wotbot-image
-    env_file: ../.env
-    command: ["wotbot", "job-scheduler"]
-    # The scheduler reads schedules from Redis only; the API process keeps Redis in
-    # sync with the jobs database, so this container does not need Postgres.
-    environment:
-      REDIS_URL: "redis://valkey:6379"
-    depends_on:
-      valkey:
-        condition: service_healthy
-    networks:
-      - backend-isolated
     restart: unless-stopped
 
   thing-indexer:
@@ -118,14 +73,13 @@ services:
     restart: unless-stopped
 
   ui:
-    image: ${UI_IMAGE:-localhost/wotbot-ui:0.3.0}
+    image: ${UI_IMAGE:-localhost/wotbot-ui:0.4.0}
     env_file: ../.env
     ports:
       - "3000:3000"
     environment:
       NEXT_PUBLIC_API_URL: "http://localhost:8123"
       WOTBOT_URL: "http://wotbot:8123"
-      JOB_RUNNER_URL: "http://wotbot:8123"
       WOT_API_URL: "http://wotbot:8123/api"
       HOSTNAME: "0.0.0.0"
     depends_on:
@@ -173,7 +127,7 @@ services:
     restart: unless-stopped
 
   code-executor:
-    image: ${CODE_EXECUTOR_IMAGE:-localhost/wotbot-code-executor:0.3.0}
+    image: ${CODE_EXECUTOR_IMAGE:-localhost/wotbot-code-executor:0.4.0}
     # Executed code shares this container with the server. So it gets no
     # env_file and no init process: nothing in it may hold more than the
     # settings below. The server hides its own environment from executed code
@@ -256,7 +210,7 @@ services:
     restart: unless-stopped
 
   wot-runtime:
-    image: ${WOT_RUNTIME_IMAGE:-localhost/wotbot-wot-runtime:0.3.0}
+    image: ${WOT_RUNTIME_IMAGE:-localhost/wotbot-wot-runtime:0.4.0}
     env_file: ../.env
     depends_on:
       valkey:
@@ -280,7 +234,7 @@ services:
       REGISTRY_URL: http://wotbot:8123
 
   virtual-servient:
-    image: ${VIRTUAL_SERVIENT_IMAGE:-localhost/wotbot-virtual-servient:0.3.0}
+    image: ${VIRTUAL_SERVIENT_IMAGE:-localhost/wotbot-virtual-servient:0.4.0}
     env_file: ../.env
     depends_on:
       valkey:

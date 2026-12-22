@@ -8,6 +8,10 @@ from wotbot.auth.models import User
 from wotbot.auth.providers import get_agent_principal
 from wotbot.core.artifact_grants import ArtifactGrantStore
 from wotbot.core.time import utc_now
+from wotbot.views.service import view_url
+
+# Kept with the artifact for presenting it, never part of its descriptor.
+PRIVATE_METADATA = frozenset({"previewPng"})
 
 
 class InvalidDownloadLink(ValueError):
@@ -51,8 +55,10 @@ class ArtifactDownloadLinks:
             "artifactId": record.id,
             "name": record.name,
             "mimeType": record.media_type,
-            **record.artifact_metadata,
+            **{k: v for k, v in record.artifact_metadata.items() if k not in PRIVATE_METADATA},
         }
+        if view := view_url(self.settings, record):
+            descriptor["viewUrl"] = view
         if record.expires_at:
             descriptor["expiresAt"] = record.expires_at.isoformat()
         if (

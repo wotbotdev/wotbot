@@ -1,11 +1,9 @@
 'use client';
 
-import { useSession } from '@/components/session-provider';
 import { WorkspaceBanner } from '@/components/tenant-workspace';
 import Link from 'next/link';
 import { Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/theme-provider';
-import { JobNotificationsBell } from '@/components/jobs/job-notifications-bell';
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -29,7 +27,6 @@ interface SiteHeaderProps {
 }
 
 export function SiteHeader({ breadcrumbs = [], children }: SiteHeaderProps) {
-  const { user } = useSession();
   const { resolvedTheme, setTheme } = useTheme();
 
   return (
@@ -87,7 +84,6 @@ export function SiteHeader({ breadcrumbs = [], children }: SiteHeaderProps) {
         {children}
 
         <div className="ml-auto flex items-center gap-1">
-          {user?.context === 'tenant' && <JobNotificationsBell />}
           <Button
             variant="ghost"
             size="icon"

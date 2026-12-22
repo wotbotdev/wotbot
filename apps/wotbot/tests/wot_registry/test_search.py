@@ -53,17 +53,6 @@ def test_thing_search_alias_endpoint_is_available(authenticated_headers):
     }
 
 
-def test_legacy_search_endpoint_is_removed(authenticated_headers):
-    with TestClient(app) as client:
-        response = client.get(
-            "/api/search",
-            headers=authenticated_headers,
-            params={"q": "line temperature monitor", "k": 3},
-        )
-
-    assert response.status_code == 404, response.text
-
-
 def test_index_status_endpoint_returns_semantic_index_details(authenticated_headers):
     thing = sample_thing()
 

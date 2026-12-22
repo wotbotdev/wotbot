@@ -18,7 +18,6 @@ from pydantic import ValidationError
 
 from code_executor.constants import MAX_STDOUT_CHARS
 from code_executor.file_artifacts import FileArtifacts
-from code_executor.models.schemas import StoredRecord
 from code_executor.models.settings import Settings
 from code_executor.processes import sandbox_environment
 from code_executor.wot_client import SandboxWotClient
@@ -40,8 +39,6 @@ class ExecutionEnvironment:
         self.plotly: list[str] = []
         self.files: list[dict[str, Any]] = []
         self.wot_calls: list[dict[str, Any]] = []
-        self.records: list[dict[str, Any]] = []
-        self.reports: list[str] = []
         self.available_data: dict[str, str] = {}
 
         self._prepare_process_environment()
@@ -75,8 +72,6 @@ class ExecutionEnvironment:
         self.images.clear()
         self.plotly.clear()
         self.wot_calls.clear()
-        self.records.clear()
-        self.reports.clear()
         stdout_buffer = io.StringIO()
 
         original_plt_show = self.plt.show
@@ -117,13 +112,9 @@ class ExecutionEnvironment:
 
         images = self.images.copy()
         plotly = self.plotly.copy()
-        records = self.records.copy()
-        reports = self.reports.copy()
         if not success:
             images = []
             plotly = []
-            records = []
-            reports = []
             self.files.clear()
         if execution_id is None:
             try:
@@ -148,9 +139,7 @@ class ExecutionEnvironment:
             "plotly": plotly,
             "files": self.files.copy(),
             "wot_calls": self.wot_calls.copy(),
-            "records": records,
             "available_data": self.available_data if success else {},
-            "reports": reports,
         }
 
     @staticmethod
@@ -171,13 +160,7 @@ class ExecutionEnvironment:
         return compile(tree, "<string>", "exec"), captures_last_expr
 
     def _print_last_expression_value(self, stdout_buffer: io.StringIO) -> None:
-        if (
-            stdout_buffer.getvalue().strip()
-            or self.reports
-            or self.images
-            or self.plotly
-            or self.files
-        ):
+        if stdout_buffer.getvalue().strip() or self.images or self.plotly or self.files:
             return
 
         value = self.user_globals.get(_LAST_EXPR_GLOBAL)
@@ -265,8 +248,6 @@ class ExecutionEnvironment:
             "pio": self.pio,
             "save_image": self.save_image,
             "save_artifact": self.save_artifact,
-            "store_record": self.store_record,
-            "report": self.report,
             "wot": self.wot,
         }
 
@@ -286,50 +267,6 @@ class ExecutionEnvironment:
         )
         self.files.append(artifact)
         return artifact
-
-    def report(self, message: Any) -> None:
-        """Set the human-facing headline for an analysis run.
-
-        Lets deterministic analysis code emit a clean, human-readable summary
-        (e.g. "Line 3 processed 124 units") without an LLM. wotbot prefers this
-        over raw stdout when surfacing the run in toasts and notifications. May be
-        called more than once; the messages are joined in order. Reports are
-        discarded if the run fails, mirroring artifacts and records.
-        """
-        if not isinstance(message, str):
-            raise TypeError(f"report expects a string. Got {type(message)}")
-        self.reports.append(message)
-
-    def store_record(
-        self,
-        data: Any,
-        *,
-        raw_input: Any = None,
-        confidence: float | None = None,
-    ) -> None:
-        """Queue one structured record for a structured-record analysis job.
-
-        The record is only validated against the job's schema and persisted by
-        wotbot after the run succeeds (mirroring image/plotly artifacts, which
-        are discarded on failure). raw_input may be text or a JSON-serializable
-        value; non-text values are stored as JSON text. Validate the transport
-        payload here so invalid records fail inside execution, before the worker
-        commits its state or the HTTP response is built.
-        """
-        if not isinstance(data, dict):
-            raise TypeError(f"store_record expects a dict for data. Got {type(data)}")
-        if raw_input is not None and not isinstance(raw_input, str):
-            raw_input = json.dumps(raw_input, allow_nan=False)
-        try:
-            record = StoredRecord(
-                data=data, raw_input=raw_input, confidence=confidence
-            ).model_dump()
-        except ValidationError as exc:
-            error = exc.errors()[0]
-            raise ValueError(f"store_record {error['loc'][0]}: {error['msg']}") from exc
-        # Reject non-JSON values/non-finite numbers and detach nested containers
-        # so subsequent mutations cannot invalidate the queued record.
-        self.records.append(json.loads(json.dumps(record, allow_nan=False)))
 
     def _capture_matplotlib_figure(self) -> None:
         filename = f"{uuid.uuid4()}.png"

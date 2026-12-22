@@ -19,7 +19,7 @@ from langchain_core.messages import (
 )
 from langgraph.types import Command
 
-from wotbot.threads import suggest_thread_title, sync_thread_after_run
+from wotbot.threads import sync_thread_after_run
 
 logger = logging.getLogger(__name__)
 
@@ -248,16 +248,8 @@ async def _finalize_interrupted_run(
     await graph.aupdate_state(config, {"messages": updates})
 
 
-async def _sync_thread_metadata(
-    graph: Any,
-    thread_id: str,
-    sync_thread: Callable[..., Any],
-) -> None:
-    config = {"configurable": {"thread_id": thread_id}}
-    state = await graph.aget_state(config)
-    messages = state.values.get("messages", []) if state and state.values else []
-    title = suggest_thread_title(messages) if isinstance(messages, list) else None
-    await asyncio.to_thread(sync_thread, thread_id, suggested_title=title)
+async def _sync_thread_metadata(thread_id: str, sync_thread: Callable[..., Any]) -> None:
+    await asyncio.to_thread(sync_thread, thread_id)
 
 
 async def _persist(operation: Any, *, error_message: str) -> None:
@@ -294,7 +286,7 @@ async def _finish_run(
                 thread_id,
                 partial_text=partial_text,
             )
-        await _sync_thread_metadata(graph, thread_id, sync_thread)
+        await _sync_thread_metadata(thread_id, sync_thread)
 
 
 async def stream_run_events(
@@ -397,65 +389,3 @@ async def stream_run_events(
             task.cancel()
         with suppress(asyncio.CancelledError):
             await task
-
-
-async def fork_before_message(
-    *,
-    graph: Any,
-    thread_id: str,
-    message_id: str,
-) -> bool:
-    """Rewind a thread's checkpoint to just before ``message_id``.
-
-    Backs message editing. LangGraph checkpoints are append-only, so editing a
-    turn means forking history rather than mutating it: find the last snapshot
-    that does NOT yet contain the message, then write it back as the new head.
-    A subsequent run continues from there, which is what makes the superseded
-    answer disappear instead of a second one appearing beside it.
-
-    Returns ``False`` when the message is not in this thread's history, so the
-    caller can fall back to appending.
-    """
-    # ``checkpoint_id``/``checkpoint_ns`` must be absent: with either set,
-    # aget_state_history filters to that single pinned checkpoint and the walk
-    # below never finds the message.
-    history_config = {"configurable": {"thread_id": thread_id}}
-
-    snapshots = [snapshot async for snapshot in graph.aget_state_history(history_config)]
-    snapshots.reverse()  # oldest first
-
-    target_index = next(
-        (
-            index
-            for index, snapshot in enumerate(snapshots)
-            if any(
-                getattr(message, "id", None) == message_id
-                for message in (snapshot.values or {}).get("messages", [])
-            )
-        ),
-        None,
-    )
-    if target_index is None:
-        return False
-
-    if target_index == 0:
-        # Nothing precedes it: fork to an empty thread rather than reusing the
-        # snapshot, whose values are an alias we must not mutate in place.
-        await graph.aupdate_state(history_config, {"messages": []}, as_node="__start__")
-        return True
-
-    before = snapshots[target_index - 1]
-    next_nodes = before.next or ()
-    if len(next_nodes) > 1:
-        logger.warning(
-            "Fork point for %s has multiple next nodes %r; forking at %r only",
-            message_id,
-            next_nodes,
-            next_nodes[0],
-        )
-    await graph.aupdate_state(
-        before.config,
-        before.values,
-        as_node=next_nodes[0] if next_nodes else "__start__",
-    )
-    return True

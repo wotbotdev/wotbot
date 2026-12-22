@@ -930,7 +930,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         executor = _FakeExecutor(["21", "22"])
         dispatcher = VirtualThingDispatcher(
             store=_FakeStore(binding),
-            record_store=SimpleNamespace(),
             code_executor=executor,
         )
 
@@ -988,7 +987,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         )
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1033,7 +1031,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store.reject_shared_updates = True
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1057,7 +1054,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_FakeExecutor(
                 ['{"emit": false, "payload": {"ignored": true}, "state": {"was_below": true}}']
             ),
@@ -1094,7 +1090,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1129,7 +1124,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1167,7 +1161,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1194,7 +1187,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         )
         dispatcher = VirtualThingDispatcher(
             store=_FakeStore(binding),
-            record_store=SimpleNamespace(),
             code_executor=_FakeExecutor(["null"]),
         )
 
@@ -1221,7 +1213,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 

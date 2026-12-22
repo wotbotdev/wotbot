@@ -7,12 +7,11 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from wotbot.agent_api.errors import InvalidParamsError, TaskNotFoundError
@@ -20,10 +19,9 @@ from wotbot.agent_api.interrupts import validate_reply
 from wotbot.agent_api.models import (
     AgentArtifactRecord,
     AgentMessageRecord,
-    AgentSubscriptionRecord,
     AgentTaskRecord,
 )
-from wotbot.agent_api.types import Message, Operation, Part, Task, TaskQuery, TaskState
+from wotbot.agent_api.types import Message, Part, Task, TaskQuery, TaskState
 from wotbot.core.cursors import decode_cursor, encode_cursor
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
@@ -43,28 +41,13 @@ def task_from_json(payload: dict) -> Task:
     return Task.model_validate({k: v for k, v in payload.items() if k != "payloadVersion"})
 
 
-def task_identity(owner: str, message_id: str, family: str = "assistant") -> str:
-    """Keep assistant IDs stable and isolate other families by UUID namespace.
-
-    Message records resolve retained retries before this is called, including
-    raw tasks issued under an earlier ID scheme.
-    """
-    namespace = NAMESPACE_URL
-    if family != "assistant":
-        namespace = uuid5(NAMESPACE_URL, f"wotbot:agent-tasks:{family}")
-    return str(uuid5(namespace, f"wotbot:a2a:{owner}:{message_id}"))
+def task_identity(owner: str, message_id: str) -> str:
+    """The task a new message starts. Message records resolve retained retries first."""
+    return str(uuid5(NAMESPACE_URL, f"wotbot:a2a:{owner}:{message_id}"))
 
 
-def request_fingerprint(request: dict, *, legacy: bool = False) -> str:
+def request_fingerprint(request: dict) -> str:
     content = {"message": request["message"], "metadata": request.get("metadata", {})}
-    if request.get("operation"):
-        content["operation"] = request["operation"]
-    if legacy:
-        # Original 0008 records also hashed this configuration field. Do not
-        # invalidate their retry identities during the storage migration.
-        content["acceptedOutputModes"] = request.get("configuration", {}).get(
-            "acceptedOutputModes", []
-        )
     return hashlib.sha256(
         json.dumps(
             content,
@@ -81,7 +64,6 @@ class Admission:
     thread_id: str
     execute: bool
     resume: dict[str, Any] | None = None
-    operation: Operation = dataclass_field(default_factory=Operation)
 
 
 class TaskStore:
@@ -117,8 +99,6 @@ class TaskStore:
                 connection.close()
 
     def admit(self, owner: str, request: dict) -> Admission:
-        operation = Operation.model_validate(request.get("operation") or {})
-        family = operation.family
         message = request["message"]
         message_id = message["messageId"]
         fingerprint = request_fingerprint(request)
@@ -129,29 +109,20 @@ class TaskStore:
             # the winner instead of failing a task/context uniqueness check.
             session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:identity, 0))"),
-                {"identity": f"a2a-message:{owner}:{family}:{message_id}"},
+                {"identity": f"a2a-message:{owner}:{message_id}"},
             )
             prior = session.get(
                 AgentMessageRecord,
-                {"owner": owner, "family": family, "message_id": message_id},
+                {"owner": owner, "message_id": message_id},
             )
             if prior is not None:
                 row = session.get(AgentTaskRecord, prior.task_id)
                 if row.expires_at > now or row.state in ACTIVE:
-                    if prior.request_hash not in {
-                        fingerprint,
-                        request_fingerprint(request, legacy=True),
-                    }:
+                    if prior.request_hash != fingerprint:
                         raise InvalidParamsError(
                             "messageId was already used with different content"
                         )
-                    self._check_family(row, family)
-                    return Admission(
-                        task_from_json(row.payload),
-                        row.context_id,
-                        False,
-                        operation=Operation.model_validate(row.operation or {}),
-                    )
+                    return Admission(task_from_json(row.payload), row.context_id, False)
                 session.delete(row)  # Cascades its expired retry identities.
                 session.flush()
                 # The cascade deleted this record in the database, but the loaded
@@ -160,8 +131,6 @@ class TaskStore:
                 session.expunge(prior)
             if message.get("taskId"):
                 row = self._owned(session, owner, message["taskId"])
-                self._check_family(row, family)
-                operation = Operation.model_validate(row.operation or {})
                 task = task_from_json(row.payload)
                 if message.get("contextId") and message["contextId"] != task.context_id:
                     raise InvalidParamsError("taskId and contextId do not match")
@@ -173,7 +142,7 @@ class TaskStore:
                 row.pending = None
             else:
                 resume = None
-                task_id = task_identity(owner, message_id, family)
+                task_id = task_identity(owner, message_id)
                 row = session.get(AgentTaskRecord, task_id)
                 if row is not None:
                     if row.expires_at > now or row.state in ACTIVE:
@@ -183,16 +152,12 @@ class TaskStore:
                     # Retained only until the next sweep; make way for the retry.
                     session.delete(row)
                     session.flush()
-                thread_id, context_id = self._context(
-                    session, owner, message.get("contextId"), now, family
-                )
+                thread_id, context_id = self._context(session, owner, message.get("contextId"), now)
                 task = Task(id=task_id, context_id=context_id)
                 row = AgentTaskRecord(
                     id=task_id,
                     context_id=thread_id,
                     owner=owner,
-                    family=family,
-                    operation=operation.json(),
                     origin=request.get("origin", "a2a"),
                 )
                 session.add(row)
@@ -217,19 +182,18 @@ class TaskStore:
             session.add(
                 AgentMessageRecord(
                     owner=owner,
-                    family=family,
                     message_id=message_id,
                     request_hash=fingerprint,
                     task_id=row.id,
                 )
             )
-            return Admission(task, row.context_id, True, resume, operation)
+            return Admission(task, row.context_id, True, resume)
 
     def _context(
-        self, session, owner: str, context_id: str | None, now: datetime, family: str = "assistant"
+        self, session, owner: str, context_id: str | None, now: datetime
     ) -> tuple[str, str]:
         """Resolve or open the hidden thread that backs this A2A context."""
-        kind = ThreadKind.MCP_RAW.value if family == "raw" else ThreadKind.A2A.value
+        kind = ThreadKind.A2A.value
         from wotbot.api_keys.models import ApiKey
         from wotbot.tenants.models import Tenant
 
@@ -244,7 +208,7 @@ class TaskStore:
         if context_id:
             thread = session.scalar(
                 select(Thread).where(
-                    func.coalesce(Thread.legacy_a2a_context_id, Thread.id) == context_id,
+                    Thread.id == context_id,
                     Thread.owner_api_key_id == owner,
                     Thread.tenant_id == tenant,
                     Thread.kind == kind,
@@ -258,7 +222,6 @@ class TaskStore:
             id=str(uuid4()),
             title=AGENT_THREAD_TITLE,
             kind=kind,
-            visible=False,
             owner_api_key_id=owner,
             created_at=now.isoformat(),
             updated_at=now.isoformat(),
@@ -267,18 +230,7 @@ class TaskStore:
         session.flush()
         return thread.id, thread.id
 
-    @staticmethod
-    def _check_family(row, family):
-        if row.family != family:
-            raise TaskNotFoundError()
-
-    def operation(self, owner, task_id, *, family=None):
-        with self.session_factory() as session:
-            return Operation.model_validate(
-                self._owned(session, owner, task_id, family).operation or {}
-            )
-
-    def _owned(self, session, owner: str, task_id: str, family=None) -> AgentTaskRecord:
+    def _owned(self, session, owner: str, task_id: str) -> AgentTaskRecord:
         row = session.scalar(
             select(AgentTaskRecord).where(
                 AgentTaskRecord.id == task_id,
@@ -288,13 +240,11 @@ class TaskStore:
         )
         if row is None:
             raise TaskNotFoundError()
-        if family is not None:
-            self._check_family(row, family)
         return row
 
-    def get(self, owner: str, task_id: str, family: str | None = None) -> Task:
+    def get(self, owner: str, task_id: str) -> Task:
         with self.session_factory() as session:
-            row = self._owned(session, owner, task_id, family)
+            row = self._owned(session, owner, task_id)
             return task_from_json(row.payload)
 
     def thread_id(self, owner: str, task_id: str) -> str:
@@ -318,7 +268,6 @@ class TaskStore:
             json.dumps(
                 [
                     owner,
-                    params.family,
                     params.context_id,
                     params.status,
                     params.status_timestamp_after.isoformat()
@@ -340,7 +289,6 @@ class TaskStore:
         query = select(AgentTaskRecord).where(
             AgentTaskRecord.owner == owner,
             AgentTaskRecord.expires_at > utc_now(),
-            AgentTaskRecord.family == params.family,
         )
         if params.context_id:
             query = query.where(
@@ -417,14 +365,6 @@ class TaskStore:
         now = utc_now()
         with self.session_factory() as session, session.begin():
             session.execute(
-                update(AgentArtifactRecord)
-                .where(
-                    AgentArtifactRecord.expires_at <= now,
-                    AgentArtifactRecord.legacy_content.is_not(None),
-                )
-                .values(legacy_content=None)
-            )
-            session.execute(
                 delete(AgentTaskRecord).where(
                     AgentTaskRecord.expires_at <= now, ~AgentTaskRecord.state.in_(ACTIVE)
                 )
@@ -442,9 +382,8 @@ class TaskStore:
             return list(
                 session.scalars(
                     select(Thread.id).where(
-                        Thread.kind.in_([ThreadKind.A2A.value, ThreadKind.MCP_RAW.value]),
+                        Thread.kind == ThreadKind.A2A.value,
                         Thread.id.not_in(select(AgentTaskRecord.context_id)),
-                        Thread.id.not_in(select(AgentSubscriptionRecord.context_id)),
                     )
                 )
             )
@@ -456,10 +395,9 @@ class TaskStore:
         with self.session_factory() as session, session.begin():
             result = session.execute(
                 delete(Thread).where(
-                    Thread.kind.in_([ThreadKind.A2A.value, ThreadKind.MCP_RAW.value]),
+                    Thread.kind == ThreadKind.A2A.value,
                     Thread.id.in_(thread_ids),
                     Thread.id.not_in(select(AgentTaskRecord.context_id)),
-                    Thread.id.not_in(select(AgentSubscriptionRecord.context_id)),
                 )
             )
             return int(result.rowcount or 0)

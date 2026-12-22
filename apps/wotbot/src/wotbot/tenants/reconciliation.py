@@ -1,4 +1,8 @@
-"""Apply committed tenant policy changes to live resources, with durable retries."""
+"""Apply committed tenant policy changes to live resources, with durable retries.
+
+Today that means one thing: when a tenant is suspended, stop its running agent
+turns. The change is acknowledged once that is done, and retried until then.
+"""
 
 import asyncio
 import logging
@@ -16,11 +20,9 @@ logger = logging.getLogger(__name__)
 
 async def reconcile_tenant(state, tenant_id: str) -> None:
     """Only acknowledge the change we read. A concurrent edit stays pending."""
-    if not getattr(state, "service", None):
-        return
     try:
         # Use a session lock across API replicas. No open transaction while
-        # waiting for Redis or the runtime. A crash releases the lock.
+        # cancelling runs. A crash releases the lock.
         async with await AsyncConnection.connect(
             psycopg_conninfo(get_settings().DATABASE_URL), autocommit=True
         ) as conn:
@@ -42,12 +44,10 @@ async def reconcile_tenant(state, tenant_id: str) -> None:
                 threads = await conn.execute(
                     "SELECT id FROM threads WHERE tenant_id = %s", (tenant_id,)
                 )
+                registry = getattr(state, "run_registry", None)
                 for (tid,) in await threads.fetchall():
-                    state.run_registry.cancel(tid)
-                runtime = getattr(state, "agent_runtime", None)
-                if runtime and runtime.subscriptions:
-                    await runtime.subscriptions.sweep()
-            await state.service.reconcile_tenant(tenant_id)
+                    if registry is not None:
+                        registry.cancel(tid)
             await conn.execute(
                 "UPDATE tenants SET reconcile_id = NULL WHERE id = %s AND reconcile_id = %s",
                 (tenant_id, revision),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from datetime import datetime, timedelta
@@ -18,6 +19,7 @@ from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
 from wotbot.panels.models import PanelVersion
 from wotbot.panels.service import PanelService
+from wotbot.views.documents import plotly_preview
 
 logger = logging.getLogger(__name__)
 
@@ -209,16 +211,20 @@ class ArtifactCollector:
             "expiresAt": expiry.isoformat(),
             "downloadUrl": url,
         }
+        stored = metadata
         if figure is not None:
             metadata["figure"] = figure
             metadata["resultKind"] = "wotbot.plotly"
+            # A picture for clients that cannot show the interactive chart.
+            if picture := await plotly_preview(self.settings, figure):
+                stored = {**metadata, "previewPng": base64.b64encode(picture).decode()}
         await self.store.put(
             artifact_id=artifact_id,
             task_id=self.task_id,
             owner=self.owner,
             name=name,
             media_type=media_type,
-            metadata=metadata,
+            metadata=stored,
             executor_artifact_id=descriptor["id"],
         )
         logger.info(

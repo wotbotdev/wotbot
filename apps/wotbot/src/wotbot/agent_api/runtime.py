@@ -87,13 +87,9 @@ class AgentRuntime:
         collector_factory=None,
         sync_thread=sync_thread_after_run,
         is_authorized=None,
-        raw_graph=None,
-        subscriptions=None,
     ):
         self.graph, self.registry, self.settings = graph, registry, settings
         self.graph_for_profile = None
-        self.raw_graph = raw_graph
-        self.subscriptions = subscriptions
         self.store = store or TaskStore(retention_days=settings.a2a_task_retention_days)
         self.collector_factory = collector_factory
         self.sync_thread = sync_thread
@@ -132,8 +128,6 @@ class AgentRuntime:
         sweep sees the same threads again rather than leaving graph state
         behind with nothing pointing at it.
         """
-        if self.subscriptions is not None:
-            await self.subscriptions.sweep()
         # Admission must not attach new work after the retirement snapshot and
         # before checkpoint/thread deletion. This also serializes concurrent sweeps.
         async with self.admission_lock:
@@ -261,14 +255,13 @@ class AgentRuntime:
 
     async def _run(self, owner: str, admission: Admission, message: dict):
         task, thread_id = admission.task, admission.thread_id
-        operation = admission.operation
-        graph = self.raw_graph if operation.family == "raw" else self.graph
+        graph = self.graph
         if graph is None:
             raise RuntimeError("Execution graph is unavailable")
         watcher = asyncio.create_task(self._watch_key(owner, task.id, asyncio.current_task()))
         try:
             await self._bind_owner(owner)
-            if operation.family != "raw" and self.graph_for_profile is not None:
+            if self.graph_for_profile is not None:
                 graph = self.graph_for_profile()
             await self._status(owner, task, TaskState.TASK_STATE_WORKING)
             config = {"configurable": {"thread_id": thread_id}}
@@ -297,9 +290,7 @@ class AgentRuntime:
                     "external_agent": True,
                     "owner": owner,
                     "task_id": task.id,
-                    "operation": operation.json(),
                     "resume_responses": admission.resume,
-                    "forced_intent": operation.name if operation.kind == "intent" else None,
                 },
                 command={"resume": admission.resume} if admission.resume is not None else None,
                 sync_thread=self.sync_thread,
@@ -352,12 +343,7 @@ class AgentRuntime:
                 output = agent_message(task, reply) if reply else None
                 if output is not None:
                     task.history.append(output)
-                if operation.family == "raw":
-                    task.metadata["wotbotResult"] = snapshot.values.get("raw_result")
-                raw_error = snapshot.values.get("raw_error") if operation.family == "raw" else None
-                if raw_error:
-                    await self._status(owner, task, TaskState.TASK_STATE_FAILED, raw_error)
-                elif failures:
+                if failures:
                     await self._status(
                         owner,
                         task,
@@ -395,16 +381,16 @@ class AgentRuntime:
                 await watcher
 
     async def subscribe(
-        self, owner: str, task_id: str, *, terminal_error=False, history_length=None, family=None
+        self, owner: str, task_id: str, *, terminal_error=False, history_length=None
     ):
         queue = asyncio.Queue(maxsize=256)
         try:
             # Atomically take the durable snapshot and join future broadcasts.
-            # The family check reads the same row under the same lock: an await
+            # The ownership check reads the row under the same lock: an await
             # ahead of it would let a fast runner reach a terminal state before
             # this listener joined, leaving the stream with no updates at all.
             async with self.event_locks.thread_lock(task_id):
-                task = await asyncio.to_thread(self.store.get, owner, task_id, family)
+                task = await asyncio.to_thread(self.store.get, owner, task_id)
                 if terminal_error and TaskState.Name(task.status.state) not in RESERVED:
                     raise UnsupportedOperationError("Use GetTask to retrieve a terminal task")
                 self.listeners[task_id].add(queue)
@@ -441,9 +427,9 @@ class AgentRuntime:
             if not self.listeners[task_id]:
                 self.listeners.pop(task_id, None)
 
-    async def cancel(self, owner: str, task_id: str, *, family=None) -> Task:
+    async def cancel(self, owner: str, task_id: str) -> Task:
         async with self.admission_lock:
-            task = await asyncio.to_thread(self.store.get, owner, task_id, family)
+            task = await asyncio.to_thread(self.store.get, owner, task_id)
             if TaskState.Name(task.status.state) not in RESERVED:
                 raise TaskNotCancelableError()
             runner = self.runners.get(task_id)
@@ -456,10 +442,8 @@ class AgentRuntime:
             # Also finalizes a deliberately suspended task, which has no active runner.
             await self.registry.cancel_and_wait(thread_id)
             async with self.registry.thread_lock(thread_id):
-                operation = await asyncio.to_thread(self.store.operation, owner, task_id)
-                graph = self.raw_graph if operation.family == "raw" else self.graph
-                await _finalize_interrupted_run(graph, thread_id)
-            task = await asyncio.to_thread(self.store.get, owner, task_id, family)
+                await _finalize_interrupted_run(self.graph, thread_id)
+            task = await asyncio.to_thread(self.store.get, owner, task_id)
             if stopped_runner and TaskState.Name(task.status.state) not in RESERVED:
                 # The runner's own cancellation path already recorded why it
                 # stopped; a second terminal transition would only overwrite it.
@@ -472,13 +456,13 @@ class AgentRuntime:
             )
             return task
 
-    async def wait(self, owner, task_id, seconds=0, *, family=None):
+    async def wait(self, owner, task_id, seconds=0):
         if seconds:
             try:
                 async with asyncio.timeout(seconds):
-                    async with aclosing(self.subscribe(owner, task_id, family=family)) as events:
+                    async with aclosing(self.subscribe(owner, task_id)) as events:
                         async for _ in events:
                             pass
             except TimeoutError:
                 pass
-        return await asyncio.to_thread(self.store.get, owner, task_id, family)
+        return await asyncio.to_thread(self.store.get, owner, task_id)

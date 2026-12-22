@@ -4,7 +4,7 @@ The ORM filter in ``orm`` keeps ordinary queries inside the active tenant. This
 module makes Postgres enforce the same boundary, so raw SQL, Core statements and
 any query the filter does not see are limited as well:
 
-* Migration ``0012_multi_tenancy`` creates a role for this database, without
+* Migration ``0001_initial`` creates a role for this database, without
   superuser or BYPASSRLS rights, and a policy on every table in
   ``TENANT_TABLES`` that admits only rows of the tenant named by the
   transaction setting ``wotbot.tenant_id`` (or any tenant while
@@ -47,11 +47,6 @@ TENANT_TABLES: tuple[str, ...] = (
     "discovery_source_credentials",
     "search_index_chunks",
     "users",
-    "jobs",
-    "job_runs",
-    "job_run_events",
-    "virtual_record_things",
-    "virtual_records",
     "panels",
     "panel_versions",
     "panel_data",
@@ -63,8 +58,7 @@ TENANT_TABLES: tuple[str, ...] = (
     "group_members",
 )
 
-# The policies of ``0012_multi_tenancy`` as changed by ``0013_things_per_tenant``,
-# ``0015_groups`` and ``0018_group_admins``, in the form Postgres prints them.
+# The policies of ``0001_initial``, in the form Postgres prints them.
 # A migration that changes a policy must change it here as well: the service
 # does not start with any others.
 _ANY_TENANT = "(current_setting('wotbot.all_tenants'::text, true) = 'on'::text)"
@@ -427,13 +421,13 @@ def verify_tenant_isolation(engine: Engine) -> None:
     if different:
         raise TenantIsolationError(
             "These row-level security policies are missing or not the ones WoTBot "
-            f"creates: {', '.join(different)}. Restore them as in the migrations "
-            "0012_multi_tenancy, 0013_things_per_tenant, 0015_groups and 0018_group_admins."
+            f"creates: {', '.join(different)}. Restore them as in "
+            "migrations/versions/0001_initial.sql."
         )
     changed = sorted(name for name, body in FUNCTIONS.items() if functions.get(name) != body)
     if changed:
         raise TenantIsolationError(
             "These functions of the row-level security policies are missing or not the ones "
-            f"WoTBot creates: {', '.join(changed)}. Restore them as in the migration "
-            "0018_group_admins."
+            f"WoTBot creates: {', '.join(changed)}. Restore them as in "
+            "migrations/versions/0001_initial.sql."
         )

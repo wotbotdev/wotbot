@@ -12,10 +12,6 @@ export function getWotbotUrl(): string {
   );
 }
 
-export function getJobRunnerUrl(): string {
-  return cleanBaseUrl(process.env.JOB_RUNNER_URL || getWotbotUrl());
-}
-
 export function getWotApiUrl(): string {
   return cleanBaseUrl(process.env.WOT_API_URL || `${getWotbotUrl()}/api`);
 }

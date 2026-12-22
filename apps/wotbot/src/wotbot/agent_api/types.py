@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from pydantic.alias_generators import to_camel
@@ -91,27 +91,15 @@ class TaskArtifactUpdateEvent(Model):
     last_chunk: bool = True
 
 
-class Operation(Model):
-    kind: Literal["assistant", "intent", "raw"] = "assistant"
-    name: str | None = None
-    arguments: dict[str, Any] = Field(default_factory=dict)
-
-    @property
-    def family(self):
-        return "raw" if self.kind == "raw" else "assistant"
-
-
 class TaskQuery(Model):
     context_id: str = ""
     page_size: int = 50
     page_token: str = ""
     status: str | None = None
     status_timestamp_after: datetime | None = None
-    family: str = "assistant"
 
 
 class Invocation(Model):
     message: Message
-    operation: Operation = Field(default_factory=Operation)
     origin: str = "a2a"
     metadata: dict[str, Any] = Field(default_factory=dict)

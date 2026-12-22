@@ -20,12 +20,12 @@ import {
 import { toast } from 'sonner';
 
 import { CodeEditor } from '@/components/code-editor';
-import { PanelFrame } from '@/components/wotbot/chat-tool-calls/panel-frame';
-import { PanelValidationDetails } from '@/components/wotbot/chat-tool-calls/panel-validation-details';
+import { PanelFrame } from '@/components/panels/panel-frame';
+import { PanelValidationDetails } from '@/components/panels/panel-validation-details';
 import {
   parsePanelValidation,
   type PanelValidation,
-} from '@/components/wotbot/chat-tool-calls/panel-validation-model';
+} from '@/components/panels/panel-validation-model';
 import { HttpError } from '@/lib/http-client';
 import {
   type PanelRecord,

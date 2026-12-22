@@ -19,7 +19,7 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
-from langgraph.graph import END, MessagesState
+from langgraph.graph import MessagesState
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
@@ -29,18 +29,14 @@ from wotbot.agent.device_interactions import (
 from wotbot.agent.intents import IntentId
 from wotbot.agent.prompts import (
     ANALYSIS_PROMPT,
-    CONTROL_PROMPT,
-    DISCOVERY_PROMPT,
-    JOBS_PROMPT,
-    RESPOND_PROMPT,
     ROUTER_PROMPT,
+    THINGS_PROMPT,
     VIRTUAL_THINGS_PROMPT,
 )
 from wotbot.agent.tool_access import rights_note, tool_allowed
 from wotbot.core.reasoning_effort import reasoning_effort_kwargs
 from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle
 from wotbot.core.time import utc_now
-from wotbot.jobs.enums import JobOutputKind
 from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.tenants.prompting import tenant_guidance
 
@@ -50,28 +46,6 @@ logger = logging.getLogger(__name__)
 # "messages" stream mode. This keeps internal classification calls out of the
 # user-visible answer stream.
 NOSTREAM_TAG = "nostream"
-
-BACKGROUND_JOB_PROMPT = """\
-You are executing one background prompt job run for WoTBot.
-
-Follow the runtime instructions in the user message. This is not a foreground
-conversation about creating or managing jobs; it is the job execution itself.
-
-If the run needs human input, call ask_job_user with one concise question and
-then stop. When the user has replied, use that answer to finish the same run.
-Do not ask the same question again unless the answer is unusable or required
-information is still missing.
-
-For structured record jobs, call submit_job_record once the available data
-matches the provided JSON Schema. Do not claim success before submit_job_record
-returns ok=true.
-
-When creating plots or charts with run_code, trigger artifact capture explicitly:
-call plt.show() for Matplotlib figures or fig.show() for Plotly figures. Do not
-only create a figure object and describe it.
-
-Keep final responses concise and factual.
-"""
 
 
 class WotbotState(MessagesState):
@@ -388,19 +362,6 @@ def _prior_analysis_block(messages: Sequence[BaseMessage]) -> str:
     return f"\n\n## Prior Analysis Code\n```python\n{source}\n```"
 
 
-def _current_time_block() -> str:
-    now = utc_now()
-    ts_ms = int(now.timestamp() * 1000)
-    ts_s = int(now.timestamp())
-    return (
-        f"\n\n## Current Time\n"
-        f"Copy-paste these values directly into run_code. Do NOT reconstruct them with datetime.\n"
-        f'- now_iso = "{now.isoformat()}"\n'
-        f"- now_ts_s = {ts_s}\n"
-        f"- now_ts_ms = {ts_ms}"
-    )
-
-
 def _make_node_prompt(system_text: str, max_tokens: int):
     system_message = SystemMessage(content=system_text)
 
@@ -415,16 +376,11 @@ def _active_tools_for_config(tools: list[Any], config: RunnableConfig | None) ->
     if not tools:
         return []
 
-    configurable = config.get("configurable", {}) if config else {}
     return [
         tool
         for tool in tools
-        if (
-            getattr(tool, "name", None) != "submit_job_record"
-            or configurable.get("job_output_kind") == JobOutputKind.STRUCTURED_RECORD.value
-        )
         # The model is only offered what the person it acts for may use.
-        and tool_allowed(getattr(tool, "name", ""))
+        if tool_allowed(getattr(tool, "name", ""))
     ]
 
 
@@ -564,9 +520,6 @@ def make_router_node(llm: ChatOpenAI, max_tokens: int):
 
     async def router(state: WotbotState, config: Optional[RunnableConfig] = None):
         await refresh_policy()
-        forced = (config or {}).get("configurable", {}).get("forced_intent")
-        if forced is not None:
-            return {"intent": IntentId(forced).value}
         tail = _make_router_messages(state["messages"], max_tokens)
         router_config = dict(config or {})
         tags = list(router_config.get("tags") or [])
@@ -603,8 +556,7 @@ def _prepare_branch_runnable(
     """Resolve active tools + reasoning effort for one node invocation, log
 
     the branch entry, and return the bound runnable. Shared by every
-    LLM-calling node body (respond/control/analysis/jobs/virtual_things/
-    background_job).
+    LLM-calling node body (things/analysis/virtual_things).
     """
     active_tools = _active_tools_for_config(tools, config)
     resolved_effort = _resolve_reasoning_effort(state, reasoning_effort)
@@ -663,27 +615,7 @@ def _make_llm_node(
     return node
 
 
-def make_respond_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    reasoning_effort: ReasoningEffortSettings | None = None,
-    response_instructions: str = "",
-):
-    return _make_llm_node(
-        llm,
-        tools=tools,
-        system_text=RESPOND_PROMPT + response_instructions,
-        max_tokens=max_tokens,
-        parallel_tool_calls=parallel_tool_calls,
-        branch_name="respond",
-        reasoning_effort=reasoning_effort,
-    )
-
-
-def make_control_node(
+def make_things_node(
     llm: ChatOpenAI,
     tools: list[Any],
     max_tokens: int,
@@ -693,13 +625,16 @@ def make_control_node(
     reasoning_effort: ReasoningEffortSettings | None = None,
     response_instructions: str = "",
 ):
+    # The current time is deliberately not inlined into the system text; it
+    # comes from the get_current_time tool so the prompt prefix stays
+    # byte-identical and eligible for provider prefix caching.
     return _make_llm_node(
         llm,
         tools=tools,
-        system_text=CONTROL_PROMPT + handoff_note + response_instructions,
+        system_text=THINGS_PROMPT + handoff_note + response_instructions,
         max_tokens=max_tokens,
         parallel_tool_calls=parallel_tool_calls,
-        branch_name="control",
+        branch_name="things",
         reasoning_effort=reasoning_effort,
     )
 
@@ -723,42 +658,6 @@ def make_analysis_node(
         branch_name="analysis",
         reasoning_effort=reasoning_effort,
     )
-
-
-def make_jobs_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
-    response_instructions: str = "",
-):
-    # Static system prompt; see make_analysis_node for why the time is a tool.
-    system_message = SystemMessage(content=JOBS_PROMPT + handoff_note + response_instructions)
-
-    # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
-    async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
-        await refresh_policy()
-        trimmed = _trim_conversation(state["messages"], max_tokens)
-        messages = await _with_call_context(
-            [system_message, *trimmed],
-            config=config,
-        )
-        runnable = _prepare_branch_runnable(
-            llm,
-            tools,
-            state=state,
-            config=config,
-            parallel_tool_calls=parallel_tool_calls,
-            branch_name="jobs",
-            reasoning_effort=reasoning_effort,
-        )
-        response = await runnable.ainvoke(messages)
-        return {"messages": [response]}
-
-    return node
 
 
 def make_virtual_things_node(
@@ -800,72 +699,6 @@ def make_virtual_things_node(
         return {"messages": [response]}
 
     return node
-
-
-def make_discovery_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
-    response_instructions: str = "",
-):
-    # The current time is deliberately not inlined into the system text; it
-    # comes from the get_current_time tool so the prompt prefix stays
-    # byte-identical and eligible for provider prefix caching.
-    return _make_llm_node(
-        llm,
-        tools=tools,
-        system_text=DISCOVERY_PROMPT + handoff_note + response_instructions,
-        max_tokens=max_tokens,
-        parallel_tool_calls=parallel_tool_calls,
-        branch_name="discovery",
-        reasoning_effort=reasoning_effort,
-    )
-
-
-def make_background_job_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    response_instructions: str = "",
-):
-    # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
-    # Background job runs don't expose a reasoning-effort selector (see
-    # WotbotState.reasoning_effort docstring), so this always binds without one.
-    async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
-        await refresh_policy()
-        system_message = SystemMessage(
-            content=BACKGROUND_JOB_PROMPT + response_instructions + _current_time_block()
-        )
-        trimmed = _trim_conversation(state["messages"], max_tokens)
-        runnable = _prepare_branch_runnable(
-            llm,
-            tools,
-            state=state,
-            config=config,
-            parallel_tool_calls=parallel_tool_calls,
-            branch_name="background_job",
-            reasoning_effort=None,
-        )
-        messages = _merge_leading_system_messages(
-            await _with_caller_context([system_message, *trimmed])
-        )
-        response = await runnable.ainvoke(messages)
-        return {"messages": [response]}
-
-    return node
-
-
-def respond_should_continue(state: WotbotState) -> str:
-    last_message = state["messages"][-1]
-    if hasattr(last_message, "tool_calls") and last_message.tool_calls:
-        return "tools"
-    return END
 
 
 def make_dispatch_node(targets: dict[str, str], *, finish_node: str):

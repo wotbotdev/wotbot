@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -115,8 +115,8 @@ def update_tenant(
 
     ``branding`` replaces the stored branding as a whole.
     """
-    # FOR NO KEY UPDATE serializes policy edits but permits the FK key-share
-    # locks taken by a worker that is already holding a job row.
+    # FOR NO KEY UPDATE serializes policy edits but permits FK key-share locks
+    # taken by concurrent writers of the tenant's rows.
     row = session.get(Tenant, tenant_id, with_for_update={"key_share": True})
     if row is None:
         return None
@@ -143,31 +143,10 @@ def update_tenant(
         merged = dict(row.features)
         merged.update(features.items())
         row.features = merged
-    # A pause invalidates work already queued in Redis, including tasks that
-    # will only reach a worker after access has been restored.
-    from wotbot.jobs.db import JobRecord
-
-    after = from_row(row)
-    changes = [
-        feature
-        for feature in ("automation", "code_execution", "virtual_things")
-        if prior.allows(feature) != after.allows(feature)
-    ]
-    if changes or prior.status != after.status:
-        # Keep the intent to update Redis and runtime subscriptions in the
-        # same transaction as the policy. Only this revision can acknowledge it.
+    if prior.status != from_row(row).status:
+        # Keep the intent to stop the tenant's running turns in the same
+        # transaction as the status. Only this revision can acknowledge it.
         row.reconcile_id = str(uuid4())
-    if changes:
-        statement = update(JobRecord).where(JobRecord.tenant_id == tenant_id)
-        if "automation" not in changes:
-            conditions = []
-            if "code_execution" in changes:
-                conditions.append(JobRecord.action_kind == "analysis")
-            if "virtual_things" in changes:
-                conditions.append(JobRecord.output_kind == "structured_record")
-            statement = statement.where(or_(*conditions))
-        with all_tenants_scope():
-            session.execute(statement.values(queue_revision=JobRecord.queue_revision + 1))
     if assign_profile:
         config = get_settings()
         previous = row.embedding_signature or signature(resolve(config, row.inference_profile))
@@ -190,10 +169,9 @@ def update_tenant(
 
 def _dependents(session: Session, tenant_id: str) -> dict[str, int]:
     # What admins manage keeps a tenant from being deleted: its rows would
-    # otherwise outlive it (jobs would even keep running) and pass to a new
-    # tenant of the same ID. Rows that belong to these go with them. Chats are
-    # deleted with the tenant instead (see delete_tenant).
-    from wotbot.jobs.db import JobRecord
+    # otherwise outlive it and pass to a new tenant of the same ID. Rows that
+    # belong to these go with them. Chats are deleted with the tenant instead
+    # (see delete_tenant).
     from wotbot.panels.models import Panel
     from wotbot.virtual_things.db import VirtualThing
 
@@ -206,7 +184,6 @@ def _dependents(session: Session, tenant_id: str) -> dict[str, int]:
             ("virtual Things", VirtualThing),
             ("discovery sources", DiscoverySource),
             ("users", UserAccount),
-            ("jobs", JobRecord),
             ("panels", Panel),
         ):
             query = select(func.count()).select_from(model).where(model.tenant_id == tenant_id)

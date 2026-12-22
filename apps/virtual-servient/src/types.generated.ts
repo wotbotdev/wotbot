@@ -8,7 +8,7 @@
 
 export type AffordanceName = string;
 export type AffordanceType = "property" | "action" | "event";
-export type Kind = "record" | "computed" | "emitted";
+export type Kind = "computed" | "emitted";
 export type EventName = string | null;
 export type IntervalSeconds = number | null;
 export type Kind1 = "interval" | "source_event" | "explicit";

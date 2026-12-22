@@ -12,7 +12,7 @@ from wotbot.auth import User, get_current_user
 from wotbot.panels.reports import save_report
 from wotbot.panels.router import router
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("jobs_integration_environment")]
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("integration_environment")]
 
 
 @pytest.mark.parametrize("status", ["passed", "failed", "inconclusive", "unavailable"])

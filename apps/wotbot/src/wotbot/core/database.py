@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from functools import lru_cache
+from typing import Any
 
 import psycopg
 from psycopg.rows import DictRow, dict_row
@@ -89,16 +90,40 @@ def _run_alembic_upgrade() -> None:
     with psycopg.connect(psycopg_conninfo(get_settings().DATABASE_URL)) as connection:
         connection.execute("SELECT pg_advisory_lock(%s, %s)", _MIGRATION_LOCK_KEY)
         try:
+            _refuse_unknown_schema(connection, config)
             command.upgrade(config, "head")
         finally:
             connection.execute("SELECT pg_advisory_unlock(%s, %s)", _MIGRATION_LOCK_KEY)
 
 
+class UnsupportedDatabaseError(RuntimeError):
+    """The database was created by a WoTBot version this one cannot upgrade."""
+
+
+def _refuse_unknown_schema(connection: psycopg.Connection, config: Any) -> None:
+    """Stop before touching a database of WoTBot 0.3 or earlier.
+
+    0.4.0 starts from a new schema; its migrations do not know the old revisions.
+    """
+    from alembic.script import ScriptDirectory
+
+    table = connection.execute("SELECT to_regclass('alembic_version')").fetchone()[0]
+    if table is None:
+        return
+    stamped = {row[0] for row in connection.execute("SELECT version_num FROM alembic_version")}
+    known = {revision.revision for revision in ScriptDirectory.from_config(config).walk_revisions()}
+    if stamped - known:
+        raise UnsupportedDatabaseError(
+            f"The database is at revision {', '.join(sorted(stamped - known))}, from "
+            "WoTBot 0.3 or earlier. WoTBot 0.4.0 needs a new, empty database and "
+            "cannot upgrade this one. See 'Upgrading to 0.4.0' in the README."
+        )
+
+
 def init_db() -> None:
     """Create or update the Postgres schema, then check that tenants are isolated."""
-    from wotbot.tenants.rls import verify_tenant_isolation
-
     from wotbot.tenants.profiles import profiles, resolve
+    from wotbot.tenants.rls import verify_tenant_isolation
 
     for name in profiles():
         resolve(get_settings(), name)

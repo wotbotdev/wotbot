@@ -16,7 +16,6 @@ from sqlalchemy.exc import DBAPIError
 
 from tests.tenant_helpers import reset_tenants
 from wotbot.api.wot_runtime import router as runtime_router
-from wotbot.virtual_things.routes import router as virtual_things_router
 from wotbot.auth import actor as actor_module
 from wotbot.auth.actor import OPERATOR, Actor, actor_scope
 from wotbot.auth.run_tokens import RunTokens
@@ -43,6 +42,7 @@ from wotbot.tenants import tenant_scope
 from wotbot.tenants.store import create_tenant
 from wotbot.tenants.visibility import ThingNotVisibleError, visible_thing_ids
 from wotbot.users.store import create_session, create_user
+from wotbot.virtual_things.routes import router as virtual_things_router
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
@@ -152,9 +152,12 @@ class SharedThings(unittest.TestCase):
         get_settings.cache_clear()
 
     def _seen_by(self, actor: Actor | None) -> list[str]:
-        with tenant_scope("alpha"), actor_scope(actor) if actor else _nothing():
-            with self.sessions() as session:
-                return session.scalars(_THING_IDS).all()
+        with (
+            tenant_scope("alpha"),
+            actor_scope(actor) if actor else _nothing(),
+            self.sessions() as session,
+        ):
+            return session.scalars(_THING_IDS).all()
 
     def _signed_in(self, actor: Actor) -> dict[str, str]:
         """A sign-in session of the actor's user (run tokens only reach device routes)."""
@@ -400,8 +403,12 @@ class ThingSharingTestCase(SharedThings):
             }
 
         fake.xread.side_effect = read
+        fake.xrevrange.return_value = []
         with (
             patch.object(WotRuntimeClient, "subscription_status", status),
+            patch.object(
+                WotRuntimeClient, "renew_subscription", AsyncMock(return_value={"renewed": True})
+            ),
             patch("wotbot.api.wot_runtime.redis.from_url", return_value=fake),
         ):
             path = f"/api/wot/runtime/events?subscriptions={LAMP},{HEATER}"

@@ -23,12 +23,6 @@ class WotCall(BaseModel):
     uri_variables: dict[str, Any] | None = None
 
 
-class StoredRecord(BaseModel):
-    data: dict[str, Any]
-    raw_input: str | None = None
-    confidence: float | None = None
-
-
 class ExecuteResponse(BaseModel):
     ok: bool
     error: str | None = None
@@ -37,10 +31,8 @@ class ExecuteResponse(BaseModel):
     plotly: list[str]
     files: list[dict[str, Any]] = Field(default_factory=list)
     wot_calls: list[WotCall] = Field(default_factory=list)
-    records: list[StoredRecord] = Field(default_factory=list)
     available_data: dict[str, str] = Field(default_factory=dict, max_length=12)
     available_data_until: float | None = None
-    reports: list[str] = Field(default_factory=list)
 
 
 class WebArtifactRequest(BaseModel):

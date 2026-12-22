@@ -11,6 +11,7 @@ import {
   UI_SIGNATURE,
 } from '@/lib/tenant-routing';
 import { isPanelHostname, toPanelLabel } from '@/lib/panel-origin';
+import { viewPageHeaders } from '@/lib/views';
 
 /**
  * Keeps the app off the panel origins.
@@ -29,6 +30,8 @@ import { isPanelHostname, toPanelLabel } from '@/lib/panel-origin';
 const PANEL_DOCUMENT_ROUTES = [
   /^\/api\/panels\/([^/]+)\/render$/,
   /^\/api\/artifacts\/(.+)$/,
+  // A chart view, on the host named after its token.
+  /^\/api\/views\/([^/]+)\/document$/,
 ];
 
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -120,7 +123,7 @@ async function appRequest(request: NextRequest) {
   return NextResponse.next({ request: { headers } });
 }
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   if (isCrossOriginWrite(request)) {
     return NextResponse.json(
       { detail: 'Cross-origin request rejected' },
@@ -135,7 +138,13 @@ export function proxy(request: NextRequest) {
   const hostname = host.split(':')[0].toLowerCase();
 
   if (!isPanelHostname(hostname)) {
-    return appRequest(request);
+    const response = await appRequest(request);
+    if (request.nextUrl.pathname.startsWith('/v/')) {
+      for (const [name, value] of Object.entries(viewPageHeaders())) {
+        response.headers.set(name, value);
+      }
+    }
+    return response;
   }
 
   // The host must match the document it is asking for. Without this every panel

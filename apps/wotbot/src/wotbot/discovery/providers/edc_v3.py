@@ -45,7 +45,7 @@ Acquisition is the sequence negotiate, poll to FINALIZED or VERIFIED, request
 transfer, poll to STARTED or COMPLETED, then read the endpoint data reference.
 Two consequences matter. It is slow and bounded by ``poll_timeout_seconds``,
 which is why the request budget is raised to 128 and why it should eventually
-run as a job rather than inside a request. And the reference carries a
+run in the background rather than inside a request. And the reference carries a
 short-lived bearer secret, so its header name is validated against a denylist
 and a token grammar before use, and its expiry becomes the download's TTL.
 """
@@ -57,7 +57,6 @@ import hashlib
 import json
 import re
 import time
-from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -83,7 +82,6 @@ from wotbot.discovery.providers.base import (
     WOTBOT_CONTEXT,
     DiscoveryProvider,
     OnboardingRuntime,
-    provider_action_href,
     provider_download_action,
     provider_thing_id,
     source_client,
@@ -344,28 +342,6 @@ class EdcV3Provider(DiscoveryProvider):
             summary=str(current_document.get("description") or ""),
         )
         return self._onboarding_result(candidate, api_description)
-
-    def merge_refresh(
-        self,
-        current_document: dict[str, Any],
-        generated_document: dict[str, Any],
-    ) -> tuple[dict[str, Any], tuple[str, ...]]:
-        """Upgrade the original unmarked EDC download nodes during refresh."""
-
-        return super().merge_refresh(
-            _with_legacy_edc_markers(current_document),
-            generated_document,
-        )
-
-    def refresh_diff(
-        self,
-        current_document: dict[str, Any],
-        replacement: dict[str, Any],
-    ) -> dict[str, Any]:
-        return super().refresh_diff(
-            _with_legacy_edc_markers(current_document),
-            replacement,
-        )
 
     def _onboarding_result(
         self,
@@ -998,51 +974,6 @@ def _resolve_path_item(document: dict[str, Any], value: Any) -> dict[str, Any]:
 
 def _bounded_text(value: Any, limit: int) -> str:
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
-
-
-def _is_legacy_download_action(value: Any, *, thing_id: str) -> bool:
-    if not isinstance(value, dict) or value.get("wotbot:generatedBy") is not None:
-        return False
-    forms = value.get("forms")
-    return bool(
-        thing_id
-        and isinstance(forms, list)
-        and any(
-            isinstance(form, dict)
-            and form.get("href") == provider_action_href(thing_id, "download_asset")
-            and form.get("wotbot:providerOperation") == "download"
-            for form in forms
-        )
-    )
-
-
-def _with_legacy_edc_markers(document: dict[str, Any]) -> dict[str, Any]:
-    current = deepcopy(document)
-    thing_id = str(current.get("id") or "")
-    actions = current.get("actions")
-    legacy = actions.get("download_asset") if isinstance(actions, dict) else None
-    if (
-        not isinstance(actions, dict)
-        or not isinstance(legacy, dict)
-        or not _is_legacy_download_action(legacy, thing_id=thing_id)
-    ):
-        return current
-    current_actions = dict(actions)
-    current_actions["download_asset"] = {
-        **legacy,
-        "wotbot:generatedBy": "edc-v3",
-    }
-    current["actions"] = current_actions
-    definitions = current.get("securityDefinitions")
-    nosec = definitions.get("nosec_sc") if isinstance(definitions, dict) else None
-    if isinstance(definitions, dict) and nosec == {"scheme": "nosec"}:
-        current_definitions = dict(definitions)
-        current_definitions["nosec_sc"] = {
-            "scheme": "nosec",
-            "wotbot:generatedBy": "edc-v3",
-        }
-        current["securityDefinitions"] = current_definitions
-    return current
 
 
 def field(payload: Any, *names: str) -> Any:

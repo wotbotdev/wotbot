@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wotbot.core.time import utc_now
 from wotbot.tenants.context import all_tenants_scope, tenant_scope
-from wotbot.users.login import LoginError, apply_login, destination, resume_jobs
+from wotbot.users.login import LoginError, apply_login, destination
 from wotbot.users.models import UserAccount, UserSession
 from wotbot.users.oidc import InvalidIdTokenError, LoginEndedError, OidcClient, OidcError
 from wotbot.users.providers import registry
@@ -149,13 +149,10 @@ def _accept(
             return  # still signed in there, but nothing about groups or the rule
         if (claims["iss"], claims["sub"]) != (account.oidc_issuer, account.oidc_subject):
             raise LoginError(403, "The provider answered for someone else.")
-        was_paused = account.is_paused
         stays = apply_login(session, account, claims, client)
         session.commit()  # also when they may not stay: that ends all their sessions
         if not stays:
             raise LoginError(403, "This login does not meet the tenant's rule for joining.")
-        if was_paused:
-            resume_jobs(session, account)
 
 
 def _finish(

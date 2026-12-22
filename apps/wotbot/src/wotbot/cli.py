@@ -25,32 +25,6 @@ def _serve(args: argparse.Namespace) -> None:
     _exec(command)
 
 
-def _job_worker(_args: argparse.Namespace) -> None:
-    _exec(
-        [
-            "taskiq",
-            "worker",
-            "--ack-type",
-            "when_saved",
-            "wotbot.workers.job_worker:broker",
-        ]
-    )
-
-
-def _job_scheduler(_args: argparse.Namespace) -> None:
-    _exec(
-        [
-            "taskiq",
-            "scheduler",
-            "--update-interval",
-            os.environ.get("JOB_SCHEDULER_UPDATE_INTERVAL_SECONDS", "2"),
-            "--loop-interval",
-            "1",
-            "wotbot.workers.job_scheduler:scheduler",
-        ]
-    )
-
-
 def _thing_indexer(_args: argparse.Namespace) -> None:
     from wotbot.workers.thing_indexer import run
 
@@ -80,12 +54,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     serve.add_argument("--port", type=int, default=8123)
     serve.add_argument("--reload", action="store_true")
     serve.set_defaults(func=_serve)
-
-    worker = subparsers.add_parser("job-worker", help="Run the Taskiq job worker")
-    worker.set_defaults(func=_job_worker)
-
-    scheduler = subparsers.add_parser("job-scheduler", help="Run the Taskiq scheduler")
-    scheduler.set_defaults(func=_job_scheduler)
 
     thing_indexer = subparsers.add_parser(
         "thing-indexer",

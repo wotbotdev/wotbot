@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 import wotbot.api.main as wotbot_app
 from wotbot.core.settings import Settings
-from wotbot.threads.store import ThreadAccess
 
 pytestmark = pytest.mark.usefixtures("offline_tenant_policy")
 
@@ -46,10 +45,6 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
 
-    def test_ag_ui_routes_are_removed(self) -> None:
-        self.assertEqual(self.client.get("/ag-ui/health").status_code, 404)
-        self.assertEqual(self.client.post("/ag-ui", json={}).status_code, 404)
-
     def test_lifespan_exposes_compiled_graph(self) -> None:
         class FakeGraph:
             def __init__(self) -> None:
@@ -74,7 +69,6 @@ class AgentAppRoutesTestCase(unittest.TestCase):
             a2a_enabled=False,
             mcp_enabled=False,
         )
-        fake_job_service = AsyncMock()
 
         async def exercise() -> None:
             with (
@@ -91,8 +85,6 @@ class AgentAppRoutesTestCase(unittest.TestCase):
                     return_value=FakeSaverContext(),
                 ),
                 patch.object(wotbot_app, "build_graph", return_value=fake_graph) as build_graph,
-                patch.object(wotbot_app, "JobService", return_value=fake_job_service),
-                patch.object(wotbot_app, "set_active_job_service"),
             ):
                 async with wotbot_app.lifespan(wotbot_app.app):
                     self.assertIs(wotbot_app.app.state.graph, fake_graph)
@@ -104,8 +96,7 @@ class AgentAppRoutesTestCase(unittest.TestCase):
                         build_graph.call_args.kwargs["agent_system_prompt_extra"],
                         "deployment guidance",
                     )
-                    fake_job_service.start.assert_awaited_once()
-                fake_job_service.stop.assert_awaited_once()
+                self.assertIsNone(wotbot_app.app.state.graph)
 
         asyncio.run(exercise())
 
@@ -130,90 +121,6 @@ class AgentAppRoutesTestCase(unittest.TestCase):
         )
         for logger_name in ("wotbot", "uvicorn", "uvicorn.error", "uvicorn.access"):
             loggers[logger_name].setLevel.assert_called_once_with("DEBUG")
-
-    def test_legacy_media_endpoints_are_removed(self) -> None:
-        self._set_settings(Settings(internal_api_key="test-internal-key"))
-
-        rtc_response = self.client.get(
-            "/media/rtc-configuration",
-            headers={"Authorization": "Bearer test-internal-key"},
-        )
-        offer_response = self.client.post(
-            "/media/webrtc/offer",
-            json={},
-            headers={"Authorization": "Bearer test-internal-key"},
-        )
-
-        self.assertEqual(rtc_response.status_code, 404)
-        self.assertEqual(offer_response.status_code, 404)
-        for path in ("/media/livekit/token", "/media/livekit/dispatch"):
-            with self.subTest(path=path):
-                response = self.client.post(
-                    path,
-                    json={"threadId": "thread-a"},
-                    headers={"Authorization": "Bearer test-internal-key"},
-                )
-                self.assertEqual(response.status_code, 404)
-
-    def test_delete_thread_retains_metadata_and_checkpoints_if_executor_is_unavailable(self):
-        import httpx
-
-        self._set_settings(Settings(internal_api_key="test-internal-key"))
-        saver = AsyncMock()
-        wotbot_app.app.state.checkpointer = saver
-        with (
-            patch(
-                "wotbot.threads.access.get_thread_access",
-                return_value=ThreadAccess("chat", "default", None),
-            ),
-            patch("wotbot.threads.routes.delete_thread_metadata") as delete,
-            patch(
-                "wotbot.clients.code_executor.CodeExecutorClient.delete_session",
-                side_effect=httpx.ConnectError("unavailable"),
-            ),
-        ):
-            response = self.client.delete(
-                "/threads/thread-a", headers={"Authorization": "Bearer test-internal-key"}
-            )
-        self.assertEqual(response.status_code, 503)
-        delete.assert_not_called()
-        saver.adelete_thread.assert_not_awaited()
-
-    def test_delete_thread_removes_langgraph_checkpoint_rows(self) -> None:
-        class FakeCheckpointer:
-            def __init__(self) -> None:
-                self.deleted_threads: list[str] = []
-
-            async def adelete_thread(self, thread_id: str) -> None:
-                self.deleted_threads.append(thread_id)
-
-        fake_checkpointer = FakeCheckpointer()
-        self._set_settings(Settings(internal_api_key="test-internal-key"))
-        wotbot_app.app.state.checkpointer = fake_checkpointer
-
-        with (
-            patch(
-                "wotbot.threads.access.get_thread_access",
-                return_value=ThreadAccess("chat", "default", None),
-            ),
-            patch("wotbot.threads.routes.delete_thread_metadata", return_value=True),
-            patch(
-                "wotbot.clients.code_executor.CodeExecutorClient.delete_session", AsyncMock()
-            ) as delete_session,
-        ):
-            response = self.client.delete(
-                "/threads/thread-a",
-                headers={"Authorization": "Bearer test-internal-key"},
-            )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.json(),
-            {"ok": True, "thread_id": "thread-a", "deleted": True},
-        )
-        self.assertEqual(fake_checkpointer.deleted_threads, ["thread-a"])
-        # The chat's code session ends with it (the UI no longer reaches the executor).
-        delete_session.assert_awaited_once_with("thread-a")
 
     def test_artifacts_reach_the_ui_through_wotbot(self) -> None:
         class Upstream:

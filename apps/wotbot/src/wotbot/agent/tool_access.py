@@ -14,9 +14,9 @@ sources or build virtual Things.
 
 from __future__ import annotations
 
-from wotbot.tenants.policy import current_policy
 from wotbot.auth.actor import Actor, current_actor
 from wotbot.core.scopes import GROUP_ADMIN_SCOPE
+from wotbot.tenants.policy import current_policy
 
 TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     # Always available: they reach no data the person could not see anyway.
@@ -27,15 +27,6 @@ TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     # Code runs in a sandbox; the device calls it makes are checked one by one.
     "run_code": (),
     "create_web_interface": (),
-    # Jobs belong to whoever creates them and run with that person's rights.
-    "create_prompt_job": (),
-    "create_analysis_job": (),
-    "create_record_prompt_job": (),
-    "list_jobs": (),
-    "run_job_now": (),
-    "delete_job": (),
-    "ask_job_user": (),
-    "submit_job_record": (),
     # Reading the catalog and live data.
     "things_list": ("things:read",),
     "things_get": ("things:read",),

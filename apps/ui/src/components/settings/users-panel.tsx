@@ -49,7 +49,7 @@ const ASSIGNABLE_ROLES = [
   {
     value: 'member',
     label: 'Member',
-    hint: 'Chat with the agent; browse Things, jobs and panels',
+    hint: 'Chat with the agent; browse Things and panels',
   },
   {
     value: 'admin',
@@ -247,7 +247,7 @@ export function UsersPanel() {
                       </div>
                       {paused && (
                         <div className="whitespace-normal text-xs text-amber-600 dark:text-amber-400">
-                          API keys and jobs {paused}
+                          API keys {paused}
                         </div>
                       )}
                     </TableCell>

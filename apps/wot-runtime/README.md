@@ -7,17 +7,17 @@
 - Runtime interaction with Things through node-wot.
 - Thing Description lookup through the wotbot registry service.
 - Credential retrieval through the internal service boundary.
-- Runtime event publication to Redis streams for automation jobs.
-- Subscription management and runtime health reporting.
+- Runtime event publication to a Redis stream, which `wotbot` relays to subscribers.
+- Subscription management and runtime health reporting. Each subscription has an idle lease (`WOT_SUBSCRIPTION_IDLE_TTL_SECONDS`, an hour by default): ensuring it again or `POST /runtime/renew-subscription` extends it, and a sweep stops it once it lapses.
 
-It does not own Thing registry persistence. `wotbot` remains the source of truth for Things, credentials, search, jobs, and API keys. Virtual and record-backed Things arrive as normal catalog Thing Descriptions produced by `virtual-servient`; this service does not keep a separate virtual-record dispatch path.
+It does not own Thing registry persistence. `wotbot` remains the source of truth for Things, credentials, search, and API keys. Virtual Things arrive as normal catalog Thing Descriptions produced by `virtual-servient`.
 
 It serves the Things of every tenant, and the same Thing ID may exist in several. `wotbot` names them by an internal ID that has the tenant in it, `urn:wotbot:thing:<tenant>:<Thing ID>`. Credentials, cached responses and subscriptions are kept by that ID. Never keep them by the plain ID or a title.
 
 ## Runtime Shape
 
 ```text
-wotbot agent/jobs/code-executor
+wotbot agent/code-executor
   -> wot-runtime
      -> node-wot servient
      -> devices / Thing affordances

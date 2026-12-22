@@ -18,7 +18,6 @@ export type TenantFeature =
   | 'external_discovery'
   | 'thing_operations'
   | 'code_execution'
-  | 'automation'
   | 'virtual_things'
   | 'panels';
 
@@ -33,7 +32,7 @@ export interface CurrentUser {
   tenant_id: string | null;
   auth_type: string;
   role: string | null;
-  /** Their API keys and jobs pause after so many days without a sign-in. */
+  /** Their API keys pause after so many days without a sign-in. */
   pause_after_days?: number | null;
   /** The groups whose Things they manage, if not every Thing of the tenant. */
   administers?: { id: string; name: string }[];
@@ -59,9 +58,18 @@ export function useSession(): SessionContextValue {
   return useContext(SessionContext);
 }
 
+/**
+ * View links (`/v/<token>`): their token is the only credential. They are
+ * often shown inside other sites, where this site's cookies are not sent, so
+ * they neither read a session nor send anyone to sign in.
+ */
+function isViewPath(pathname: string | null): boolean {
+  return pathname?.startsWith('/v/') ?? false;
+}
+
 /** Pages that must load without a session. */
 function isPublicPath(pathname: string | null): boolean {
-  return pathname === '/login';
+  return pathname === '/login' || isViewPath(pathname);
 }
 
 function currentLocation(): string {
@@ -81,6 +89,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const tenant = useRef<string | null>(null);
 
   const refresh = useCallback(() => {
+    if (isViewPath(window.location.pathname)) return;
     void readSession().then((next) => {
       if (next === 'sign-in') {
         if (!isPublicPath(window.location.pathname) && !redirecting.current) {

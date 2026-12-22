@@ -14,8 +14,6 @@ from wotbot.catalog.events.payloads import TENANT_EVENT_KEY
 from wotbot.catalog.models import Thing, ThingConflictError
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
-from wotbot.jobs.records.db import VirtualRecordThing
-from wotbot.jobs.records.td import build_virtual_record_td
 from wotbot.virtual_things.db import VirtualThing, VirtualThingBinding
 from wotbot.tenants.context import DEFAULT_TENANT_ID, all_tenants_scope, single_tenant_id
 from wotbot.tenants.orm import tenant_key
@@ -134,100 +132,6 @@ class VirtualThingStore:
             enqueue_thing_event(session, _definition_event("update", thing_id, version))
             session.commit()
             return True
-
-    @staticmethod
-    def record_target(
-        session: Session, thing_id: str, source_job_id: str
-    ) -> tuple[VirtualThing | None, VirtualRecordThing | None]:
-        """Lock both halves of a record Thing and verify ownership before changing either."""
-        key = tenant_key(thing_id)
-        definition = session.get(VirtualThing, key, with_for_update=True)
-        record = session.get(VirtualRecordThing, key, with_for_update=True)
-        if record is not None and record.source_job_id != source_job_id:
-            raise ValueError("Thing ID is already in use by another job")
-        if definition is not None:
-            bindings = session.scalars(
-                select(VirtualThingBinding).where(VirtualThingBinding.thing_id == thing_id)
-            ).all()
-            if (
-                record is None
-                or not bindings
-                or any(
-                    binding.kind != "record" or binding.config.get("source_job_id") != source_job_id
-                    for binding in bindings
-                )
-            ):
-                raise ValueError("Thing ID is already in use by another virtual definition")
-        return definition, record
-
-    def register_record_thing(
-        self,
-        session: Session,
-        *,
-        thing_id: str,
-        title: str,
-        description: str,
-        source_job_id: str,
-        schema_version: int,
-        record_schema: dict[str, Any],
-    ) -> VirtualThingDefinition:
-        td = build_virtual_record_td(
-            thing_id=thing_id,
-            title=title,
-            description=description,
-            record_schema=record_schema,
-        )
-        bindings: list[VirtualThingBindingSpec] = []
-        for name in td.get("properties") or {}:
-            bindings.append(
-                VirtualThingBindingSpec(
-                    affordance_type="property",
-                    affordance_name=name,
-                    kind="record",
-                    config={
-                        "source_job_id": source_job_id,
-                        "schema_version": schema_version,
-                    },
-                    cache_ttl_seconds=0,
-                )
-            )
-        for name in td.get("actions") or {}:
-            bindings.append(
-                VirtualThingBindingSpec(
-                    affordance_type="action",
-                    affordance_name=name,
-                    kind="record",
-                    config={
-                        "source_job_id": source_job_id,
-                        "schema_version": schema_version,
-                    },
-                    cache_ttl_seconds=0,
-                )
-            )
-        existing, _ = self.record_target(session, thing_id, source_job_id)
-        return self._write_definition(
-            session,
-            DefineVirtualThingRequest(
-                id=thing_id,
-                title=title,
-                description=description,
-                td=td,
-                bindings=bindings,
-            ),
-            existing,
-        )
-
-    def delete_record_thing(self, session: Session, thing_id: str, source_job_id: str) -> None:
-        try:
-            definition, record = self.record_target(session, thing_id, source_job_id)
-        except ValueError:
-            # Failed creation may be cleaning up an ID it never owned.
-            return
-        if record is not None:
-            session.delete(record)
-        if definition is not None:
-            session.delete(definition)
-            enqueue_thing_event(session, _definition_event("delete", thing_id, definition.version))
 
     def delete_thing(self, thing_id: str) -> None:
         with self._session_factory() as session:

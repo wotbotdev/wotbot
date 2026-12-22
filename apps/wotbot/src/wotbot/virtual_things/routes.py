@@ -9,8 +9,6 @@ from wotbot.auth import User, require_scopes, require_service
 from wotbot.catalog.addressing import ThingInPath, is_service, own_trigger_input
 from wotbot.catalog.models import ThingConflictError
 from wotbot.core.time import utc_now
-from wotbot.jobs.records.http import virtual_record_http_error
-from wotbot.jobs.records.ids import is_virtual_record_thing_id
 from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 from wotbot.virtual_things.dispatcher import VirtualThingDispatcher
@@ -243,8 +241,6 @@ def delete_virtual_thing_definition(
     _user: User = Depends(require_scopes(["things:delete"])),
 ) -> dict[str, Any]:
     try:
-        if is_virtual_record_thing_id(thing_id):
-            raise ValueError("virtual record Things are deleted with their owning job")
         store.delete_thing(thing_id)
         return {"ok": True, "thing_id": thing_id}
     except Exception as exc:
@@ -262,4 +258,4 @@ def virtual_thing_http_error(error: Exception) -> HTTPException:
         return HTTPException(status_code=504, detail=str(error))
     if isinstance(error, VirtualThingHandlerError):
         return HTTPException(status_code=502, detail=f"Virtual Thing handler failed: {error}")
-    return virtual_record_http_error(error)
+    return HTTPException(status_code=502, detail=str(error))

@@ -71,7 +71,6 @@ class AgentRuntimeSettings:
     max_context_tokens: int
     parallel_tool_calls: bool
     state_database_url: str
-    sse_heartbeat_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,20 +115,6 @@ class RdfSettings:
     events_claim_idle_ms: int
     events_retry_seconds: float
     query_timeout_seconds: int
-
-
-@dataclass(frozen=True, slots=True)
-class JobsSettings:
-    task_timeout_seconds: int
-    run_stale_after_seconds: int
-    default_timezone: str
-    redis_url: str
-    events_group: str
-    events_consumer: str
-    stream_batch_size: int
-    stream_poll_block_ms: int
-    stream_claim_idle_ms: int
-    run_events_stream: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,16 +185,11 @@ class Settings(BaseSettings):
     # system prompt. Kept static for the lifetime of the process so provider
     # prompt-prefix caching remains effective.
     agent_system_prompt_extra: str = ""
-    # When enabled, action branches (control/analysis/jobs/virtual_things) may
+    # When enabled, action branches (control/analysis/virtual_things/discovery) may
     # hand off to one another via the route_to tool instead of ending. Off by
     # default: the compiled graph is identical to the single-branch graph.
     agent_handoff_enabled: bool = False
     agent_state_database_url: str = ""
-    # Seconds of silence on the chat SSE stream before we emit a keepalive
-    # comment. Long tool calls (e.g. a slow plot in the code executor) produce
-    # no events; without a heartbeat the consuming undici client aborts the
-    # stream with UND_ERR_BODY_TIMEOUT before the final answer. <=0 disables it.
-    sse_heartbeat_seconds: float = 15.0
 
     # Registry and security
     internal_api_key: str = ""
@@ -255,6 +235,9 @@ class Settings(BaseSettings):
     a2a_artifact_retention_days: int = Field(default=7, ge=1)
     a2a_download_url_ttl_seconds: int = Field(default=3600, ge=1, le=86400)
     a2a_max_artifact_bytes: int = Field(default=25 * 1024 * 1024, ge=1)
+    # Signs the view links of agent results (panels, charts, images). Empty:
+    # derived from INTERNAL_API_KEY. Changing it invalidates every view link.
+    view_signing_key: str = ""
 
     # External discovery candidates and downloads are short-lived capabilities.
     discovery_candidate_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
@@ -300,10 +283,7 @@ class Settings(BaseSettings):
     thing_enrichment_config_path: str = ""
     thing_enrichment_max_repair_attempts: int = Field(default=2, ge=0, le=5)
 
-    # Jobs and WoT runtime
-    job_task_timeout_seconds: int = 300
-    job_run_stale_after_seconds: int = 900
-    jobs_default_timezone: str = "Europe/Berlin"
+    # WoT runtime
     redis_url: str = "redis://valkey:6379"
     wot_runtime_url: str = "http://wot-runtime:3003"
     wot_runtime_api_token: str = ""
@@ -312,14 +292,6 @@ class Settings(BaseSettings):
     wot_runtime_subscription_timeout_seconds: int = 5
     wot_runtime_action_timeout_seconds: int = 135
     virtual_servient_registry_token: str = ""
-    jobs_events_group: str = "job_runner"
-    jobs_events_consumer: str = Field(
-        default_factory=lambda: f"{socket.gethostname()}-{os.getpid()}"
-    )
-    jobs_stream_batch_size: int = 20
-    jobs_stream_poll_block_ms: int = 5000
-    jobs_stream_claim_idle_ms: int = 60000
-    jobs_run_events_stream: str = "jobs_run_events"
 
     # Logging
     log_level: str = "INFO"
@@ -450,7 +422,6 @@ class Settings(BaseSettings):
             max_context_tokens=self.max_context_tokens,
             parallel_tool_calls=self.parallel_tool_calls,
             state_database_url=self.agent_state_database_url,
-            sse_heartbeat_seconds=self.sse_heartbeat_seconds,
         )
 
     @property
@@ -499,21 +470,6 @@ class Settings(BaseSettings):
             events_claim_idle_ms=self.rdf_events_claim_idle_ms,
             events_retry_seconds=self.rdf_events_retry_seconds,
             query_timeout_seconds=self.rdf_query_timeout_seconds,
-        )
-
-    @property
-    def jobs(self) -> JobsSettings:
-        return JobsSettings(
-            task_timeout_seconds=self.job_task_timeout_seconds,
-            run_stale_after_seconds=self.job_run_stale_after_seconds,
-            default_timezone=self.jobs_default_timezone,
-            redis_url=self.redis_url,
-            events_group=self.jobs_events_group,
-            events_consumer=self.jobs_events_consumer,
-            stream_batch_size=self.jobs_stream_batch_size,
-            stream_poll_block_ms=self.jobs_stream_poll_block_ms,
-            stream_claim_idle_ms=self.jobs_stream_claim_idle_ms,
-            run_events_stream=self.jobs_run_events_stream,
         )
 
     @property

@@ -150,7 +150,6 @@ export function BindingDrawer({
     [definition, activeKey],
   );
 
-  const isRecord = original?.kind === 'record';
   const isEvent = original?.affordance_type === 'event';
   // Only computed property reads are cached by the dispatcher, so the TTL is
   // only editable there.
@@ -171,9 +170,6 @@ export function BindingDrawer({
     { request: DefineVirtualThingRequest } | { error: string }
   >(() => {
     if (!definition || !original) return { error: 'Binding not loaded.' };
-    if (isRecord) {
-      return { request: buildDefineVirtualThingRequest(definition) };
-    }
     try {
       const edited: VirtualThingBinding = {
         ...original,
@@ -204,7 +200,6 @@ export function BindingDrawer({
   }, [
     definition,
     original,
-    isRecord,
     isCacheEditable,
     handlerCode,
     capabilitiesText,
@@ -224,8 +219,8 @@ export function BindingDrawer({
   const currentFingerprint = hasRequest
     ? requestFingerprint(requestSummary.request)
     : originalFingerprint;
-  const isDirty = !isRecord && currentFingerprint !== originalFingerprint;
-  const canSave = !isRecord && hasRequest && isDirty;
+  const isDirty = currentFingerprint !== originalFingerprint;
+  const canSave = hasRequest && isDirty;
 
   useUnsavedChangesGuard(
     Boolean(isDirty && !isSubmitting && open),
@@ -237,7 +232,7 @@ export function BindingDrawer({
       if (!('request' in requestSummary)) toast.error(requestSummary.error);
       return;
     }
-    if (isSubmitting || isRecord || !isDirty) return;
+    if (isSubmitting || !isDirty) return;
 
     setIsSubmitting(true);
     setValidationReport(null);
@@ -258,7 +253,7 @@ export function BindingDrawer({
     } finally {
       setIsSubmitting(false);
     }
-  }, [definition, requestSummary, isSubmitting, isRecord, isDirty, onSaved]);
+  }, [definition, requestSummary, isSubmitting, isDirty, onSaved]);
 
   function handleRevert() {
     if (!original) return;
@@ -310,7 +305,6 @@ export function BindingDrawer({
               </SheetTitle>
               <SheetDescription>
                 <span className="capitalize">{original.affordance_type}</span>
-                {isRecord ? ' · managed by its owning job (read-only)' : null}
               </SheetDescription>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <Badge variant="secondary">{original.kind}</Badge>
@@ -369,10 +363,9 @@ export function BindingDrawer({
                 <TabsContent value="handler" className="mt-0">
                   <CodeEditor
                     className="text-[13px]"
-                    disabled={isRecord}
                     extensions={pythonExtensions}
                     height="24rem"
-                    onChange={isRecord ? () => {} : setHandlerCode}
+                    onChange={setHandlerCode}
                     value={handlerCode ?? ''}
                   />
                 </TabsContent>
@@ -386,10 +379,9 @@ export function BindingDrawer({
                   </p>
                   <CodeEditor
                     className="text-[13px]"
-                    disabled={isRecord}
                     extensions={jsonExtensions}
                     height="20rem"
-                    onChange={isRecord ? () => {} : setCapabilitiesText}
+                    onChange={setCapabilitiesText}
                     value={capabilitiesText}
                   />
                 </TabsContent>
@@ -402,10 +394,9 @@ export function BindingDrawer({
                     </p>
                     <CodeEditor
                       className="text-[13px]"
-                      disabled={isRecord}
                       extensions={jsonExtensions}
                       height="20rem"
-                      onChange={isRecord ? () => {} : setTriggerText}
+                      onChange={setTriggerText}
                       value={triggerText}
                     />
                   </TabsContent>
@@ -415,9 +406,7 @@ export function BindingDrawer({
 
             <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border/70">
               <span className="text-sm text-muted-foreground">
-                {isRecord ? (
-                  'Read-only'
-                ) : isDirty ? (
+                {isDirty ? (
                   <span className="flex items-center gap-1.5 text-amber-600 dark:text-amber-500">
                     <span className="h-1.5 w-1.5 rounded-full bg-current" />
                     Unsaved changes
@@ -426,31 +415,29 @@ export function BindingDrawer({
                   'All changes saved'
                 )}
               </span>
-              {!isRecord ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={handleRevert}
-                    disabled={!isDirty}
-                  >
-                    <Undo2 />
-                    Revert
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={() => void handleSave()}
-                    disabled={isSubmitting || !canSave}
-                  >
-                    {isSubmitting ? (
-                      <Loader2 className="animate-spin" />
-                    ) : (
-                      <Save />
-                    )}
-                    Save
-                  </Button>
-                </div>
-              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleRevert}
+                  disabled={!isDirty}
+                >
+                  <Undo2 />
+                  Revert
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void handleSave()}
+                  disabled={isSubmitting || !canSave}
+                >
+                  {isSubmitting ? (
+                    <Loader2 className="animate-spin" />
+                  ) : (
+                    <Save />
+                  )}
+                  Save
+                </Button>
+              </div>
             </SheetFooter>
           </>
         ) : (

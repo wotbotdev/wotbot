@@ -102,7 +102,6 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
             FieldSpec("max_context_tokens"),
             FieldSpec("parallel_tool_calls"),
             FieldSpec("agent_handoff_enabled"),
-            FieldSpec("sse_heartbeat_seconds"),
             FieldSpec("agent_state_database_url", Render.URL),
         ),
     ),
@@ -122,17 +121,6 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
             ),
             FieldSpec("openai_embedding_model"),
             FieldSpec("search_vector_dimensions"),
-        ),
-    ),
-    SectionSpec(
-        key="jobs",
-        title="Jobs",
-        fields=(
-            FieldSpec("job_task_timeout_seconds"),
-            FieldSpec("job_run_stale_after_seconds"),
-            FieldSpec("jobs_default_timezone"),
-            FieldSpec("jobs_stream_batch_size"),
-            FieldSpec("jobs_run_events_stream"),
         ),
     ),
     SectionSpec(
