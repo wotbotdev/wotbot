@@ -1,7 +1,8 @@
 """Consuming the stream of Thing changes, shared by the search and RDF indexers.
 
 An event is acknowledged only once it was processed. Until then it stays pending
-and is claimed again, so an outage delays an update but does not lose it.
+and is claimed again, so an outage delays an update but does not lose it. An
+event that cannot be read never will be, so it is reported once and dropped.
 """
 
 from __future__ import annotations
@@ -62,6 +63,8 @@ def parse_stream_event(fields: dict[str, str]) -> dict[str, Any]:
 
     if not isinstance(event, dict):
         raise ValueError("Thing event stream entry must decode to an object.")
+    if not event.get("id"):
+        raise ValueError("Thing event stream entry is missing the Thing's 'id'.")
 
     return event
 
@@ -160,7 +163,12 @@ class StreamConsumer(ABC):
     async def _process(self, redis_client: redis.Redis, entries: StreamEntries) -> None:
         for entry_id, fields in entries:
             try:
-                await self.process_event(parse_stream_event(fields))
+                try:
+                    event = parse_stream_event(fields)
+                except ValueError as exc:
+                    logger.error("%s dropped unreadable entry %s: %s", self.name, entry_id, exc)
+                else:
+                    await self.process_event(event)
                 await redis_client.xack(self._config.stream, self._config.group, entry_id)
                 self._state.last_entry_id = entry_id
                 self._state.last_error = ""

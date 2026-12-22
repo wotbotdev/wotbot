@@ -112,11 +112,13 @@ def test_a_failed_event_stays_pending_and_does_not_block_the_next(start) -> None
     assert stream.acked == ["2-0"]
 
 
-def test_an_unreadable_event_is_reported_and_skipped(start) -> None:
-    stream = FakeStream(("1-0", {"event_json": "{"}), entry("2-0", "urn:good"))
+@pytest.mark.parametrize("fields", [{}, {"event_json": "{"}, {"event_json": "{}"}])
+def test_an_unreadable_event_is_reported_once_and_dropped(start, caplog, fields) -> None:
+    stream = FakeStream(("1-0", fields), entry("2-0", "urn:good"))
     tried, _state = start([stream], until=1)
     assert tried == ["urn:good"]
-    assert stream.acked == ["2-0"]
+    assert stream.acked == ["1-0", "2-0"]  # acknowledged, so never claimed again
+    assert caplog.text.count("dropped unreadable entry 1-0") == 1
 
 
 def test_every_pending_event_is_claimed_before_new_ones(start) -> None:

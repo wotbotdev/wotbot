@@ -31,6 +31,10 @@ before(async () => {
         response.end('<h3>Dataset not found</h3>');
       } else if (request.url === '/markup') {
         response.end(JSON.stringify('<html><body>A string value</body></html>'));
+      } else if (request.url === '/marked') {
+        response.end('\ufeff{"rows":[1,2]}');
+      } else if (request.url === '/broken') {
+        response.end('Service busy');
       } else if (request.url === '/page') {
         response.setHeader('Content-Type', 'text/html');
         response.end('<html><body>API documentation</body></html>');
@@ -214,6 +218,14 @@ test('runtime preserves JSON strings containing HTML on both fresh and cached re
   assert.equal(decodePayloadEnvelope(first.completedResult.payload), '<html><body>A string value</body></html>');
   assert.deepEqual(repeat, first);
   assert.equal(received.length, 1);
+});
+
+test('runtime reads JSON behind a byte order mark and passes on text that is not JSON', async () => {
+  document.actions.query.forms[0].href = `${base}/marked`;
+  assert.deepEqual(decodePayloadEnvelope((await invoke()).completedResult.payload), { rows: [1, 2] });
+  cache.clear();
+  document.actions.query.forms[0].href = `${base}/broken`;
+  assert.equal(decodePayloadEnvelope((await invoke()).completedResult.payload), 'Service busy');
 });
 
 test('runtime accepts HTML when the Thing declares an HTML response', async () => {
