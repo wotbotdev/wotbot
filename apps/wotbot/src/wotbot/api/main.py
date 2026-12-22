@@ -129,7 +129,6 @@ async def lifespan(app: FastAPI):
                     return graphs[name]
                 settings = resolve(app.state.agent_settings, name)
                 llm = make_llm(settings)
-                reasoning_effort = settings.reasoning_effort
                 graph = build_graph(
                     llm=llm,
                     registry_tools=REGISTRY_TOOLS,
@@ -138,7 +137,6 @@ async def lifespan(app: FastAPI):
                     checkpointer=checkpointer,
                     parallel_tool_calls=settings.parallel_tool_calls,
                     handoff_enabled=settings.agent_handoff_enabled,
-                    reasoning_effort=reasoning_effort if reasoning_effort.enabled else None,
                     agent_system_prompt_extra=settings.agent_system_prompt_extra,
                 )
                 graph = graph.with_config(recursion_limit=settings.recursion_limit)

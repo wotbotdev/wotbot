@@ -226,8 +226,8 @@ docker compose -f docker-compose.yaml --env-file .env --env-file .generated/imag
 ```
 
 The helper loads five images into Docker for the builder's platform and
-tags them with [`VERSION`](./VERSION). The API, workers, scheduler, indexer,
-RDF service and panel validator share the backend image. Specifying
+tags them with [`VERSION`](./VERSION). The API, Thing indexer, RDF service
+and panel validator share the backend image. Specifying
 `-f docker-compose.yaml` skips the development override, which uses separate
 `:dev` tags, source mounts and hot reload. Keep using the same Compose
 arguments for subsequent deployment commands.
@@ -239,11 +239,6 @@ only mode that pushes. It writes digest-pinned references to
 deployment host, sign in there and run the same Compose command. Use
 `--output DIR` to change the output directory. Shell variables override
 settings in environment files, so unset any old image overrides first.
-
-**Updating from 0.2.2** — Keep your Compose project name, volumes and
-`.env`. Replace old application image references in deployment overrides.
-Keep a local copy of any previous images you need for rollback. The image
-change requires no database migration.
 
 ## A2A and MCP
 
@@ -289,6 +284,9 @@ leaves work running; use task cancellation to stop it.
 Files include temporary download links; retrieve the task or artifact again to
 refresh an expired link. Generated panels are saved in Panels and returned with
 a `panelUrl` that opens the normal WoTBot UI under its existing access controls.
+Panels, charts and pictures can also include a [view link](apps/wotbot/README.md#view-links-and-mcp-apps).
+Treat it as a credential. Anyone with the link can open the result without
+signing in and may be able to operate the panel's Things.
 
 Run one API execution process per database. Additional origin and retention
 settings are listed in [`.env.example`](./.env.example).

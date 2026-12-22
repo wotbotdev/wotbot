@@ -1,4 +1,4 @@
-"""Manages a pool of isolated Python processes, one per chat session."""
+"""Manages a pool of isolated Python processes, one per execution session."""
 
 from __future__ import annotations
 

@@ -11,6 +11,7 @@ import unittest
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
+from langgraph.graph import END
 from langgraph.types import Command
 
 from wotbot.agent.builder import build_graph
@@ -47,7 +48,6 @@ class DispatchNodeTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.dispatch = make_dispatch_node(
             {"analysis": "analysis_llm", "things": "things_llm"},
-            finish_node="device_summary",
         )
 
     def test_routes_to_requested_branch_and_clears_field(self) -> None:
@@ -68,10 +68,10 @@ class DispatchNodeTestCase(unittest.TestCase):
         with self.assertLogs("wotbot.agent.nodes", level="INFO") as logs:
             result = self.dispatch({})
 
-        self.assertEqual(result.goto, "device_summary")
+        self.assertEqual(result.goto, END)
         self.assertEqual(result.update, {"next": None})
         output = "\n".join(logs.output)
-        self.assertIn("Agent handoff dispatch fallthrough resolved=device_summary", output)
+        self.assertIn(f"Agent handoff dispatch fallthrough resolved={END}", output)
 
     def test_finishes_on_unknown_target(self) -> None:
         _enable_log_capture("wotbot.agent.nodes")
@@ -79,12 +79,10 @@ class DispatchNodeTestCase(unittest.TestCase):
         with self.assertLogs("wotbot.agent.nodes", level="WARNING") as logs:
             result = self.dispatch({"next": "bogus"})
 
-        self.assertEqual(result.goto, "device_summary")
+        self.assertEqual(result.goto, END)
         self.assertEqual(result.update, {"next": None})
         output = "\n".join(logs.output)
-        self.assertIn(
-            "Agent handoff target unknown requested=bogus resolved=device_summary", output
-        )
+        self.assertIn(f"Agent handoff target unknown requested=bogus resolved={END}", output)
 
 
 class RouteToToolTestCase(unittest.TestCase):
@@ -159,10 +157,12 @@ class GraphWiringTestCase(unittest.TestCase):
     def test_flag_off_has_no_dispatch_node(self) -> None:
         nodes = self._build(handoff_enabled=False).get_graph().nodes
         self.assertNotIn("dispatch", nodes)
+        self.assertNotIn("device_summary", nodes)
 
     def test_flag_on_adds_dispatch_node(self) -> None:
         nodes = self._build(handoff_enabled=True).get_graph().nodes
         self.assertIn("dispatch", nodes)
+        self.assertNotIn("device_summary", nodes)
 
 
 class HandoffExecutionTestCase(unittest.IsolatedAsyncioTestCase):

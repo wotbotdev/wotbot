@@ -372,7 +372,7 @@ export function PanelDrawer({
             </DrawerTitle>
           </div>
           <DrawerDescription className="sr-only">
-            View and edit the pinned panel.
+            View and edit the saved panel.
           </DrawerDescription>
           <div className="flex shrink-0 items-center gap-1.5">
             <Popover open={renameOpen} onOpenChange={handleRenameOpenChange}>

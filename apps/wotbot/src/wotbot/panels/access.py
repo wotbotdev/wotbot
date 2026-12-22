@@ -1,10 +1,8 @@
 """Who may see a panel.
 
-Panels are private to whoever made them, in a chat or through the agent API
-(a key a user created counts as that user). People who manage
-Things (tenant admins) and platform managers (such as the UI server's own
-credential, which panel hosts render with) see every panel, including those
-without an owner: made without sign-in, or before panels had owners.
+Panels are private to their creator. A personal API key counts as its owner.
+People who manage Things and the internal UI credential used for rendering
+can see all panels, including those without an owner.
 """
 
 from __future__ import annotations

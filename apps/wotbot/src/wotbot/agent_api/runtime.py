@@ -11,7 +11,6 @@ from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from wotbot.agent.device_interactions import is_device_interaction_summary_message
 from wotbot.agent_api.errors import TaskNotCancelableError, UnsupportedOperationError
 from wotbot.agent_api.interrupts import describe_interrupt
 from wotbot.agent_api.store import ACTIVE, RESERVED, Admission, TaskStore
@@ -44,20 +43,12 @@ _TRUNCATED = object()
 
 
 def final_reply_text(messages, seen) -> str:
-    """Return the assistant text that ends the run, newest first.
-
-    The graph appends a device-interaction summary after the real answer. Its
-    content is a UI-only marker, so taking the last assistant message verbatim
-    would publish that marker as the reply and drop the answer entirely.
-    """
+    """Return the newest assistant answer from this run."""
     return next(
         (
             _message_text(message.content)
             for message in reversed(messages)
-            if isinstance(message, AIMessage)
-            and not message.tool_calls
-            and message.id not in seen
-            and not is_device_interaction_summary_message(message)
+            if isinstance(message, AIMessage) and not message.tool_calls and message.id not in seen
         ),
         "",
     )

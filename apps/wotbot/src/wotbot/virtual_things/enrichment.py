@@ -32,10 +32,8 @@ logger = logging.getLogger(__name__)
 EnrichFn = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
 ApplyFn = Callable[[str, dict[str, Any], int], Awaitable[bool]]
 
-# Enrichment is scheduled inside the activate tool, so its LLM call inherits the agent
-# run's streaming context and would otherwise stream the enriched TD back to the chat UI.
-# LangGraph's "nostream" tag keeps this internal call's tokens out of the chat
-# stream while still allowing the enrichment run to execute normally.
+# Enrichment inherits the activating tool's streaming context. Keep the
+# generated TD out of the agent's answer stream.
 _SILENT_RUN_CONFIG: dict[str, Any] = {
     "tags": ["virtual-thing-enrichment", "nostream"],
 }
@@ -103,9 +101,8 @@ async def _default_enrich(td: dict[str, Any]) -> dict[str, Any] | None:
 
     settings = Settings()
     config = load_enrichment_config(settings.thing_enrichment_config_path)
-    from wotbot.tenants.profiles import tenant_settings
-
     from wotbot.tenants.policy import activate
+    from wotbot.tenants.profiles import tenant_settings
 
     (await activate()).require("virtual_things")
     llm = make_llm(tenant_settings(settings))

@@ -8,8 +8,7 @@ import { cn } from '@/lib/utils';
 
 /**
  * Sandboxed iframe for a generated WoT panel, wired to the capability-enforcing
- * postMessage bridge. Shared by ephemeral chat panels (src = artifact) and
- * pinned panels (src = panel render route).
+ * postMessage bridge. Used in the panel library and in embedded views.
  */
 export const PanelFrame = memo(function PanelFrame({
   src,

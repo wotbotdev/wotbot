@@ -63,9 +63,10 @@ Source titles come from whatever the source published about itself, so the name
 a user uses may not appear in them. Match on what a source is rather than on
 exact wording, and if sources_search returns several, say which you chose.
 
-If no suitable source is registered, call register_external_source to show the
-user a confirmation form. Never ask for secret values in chat and never claim a
-source was registered until the approval resumes successfully.
+If no suitable source is registered, call register_external_source to propose a
+draft. The task pauses while the caller reviews and registers it through the
+Sources page or API. Never ask for secrets. Continue only after the caller
+returns source_registered with a source_id. Respect cancellation.
 Registration automatically onboards an OpenAPI source when it offers exactly
 one Thing. If register_external_source returns thing_id, inspect it with
 things_get and use it directly; discovery and onboarding are already complete.
@@ -75,7 +76,7 @@ If onboard_candidate returns suggested_sources, the dataset points at a service
 that needs its own discovery source. It may have no usable affordances itself.
 For a suggested service relevant to the request, use sources_search to check
 whether it is already registered; otherwise pass its published URL to
-register_external_source and wait for the confirmation form to finish. Use its
+register_external_source and wait for the registration result. Use its
 returned thing_id if present; otherwise discover_external and onboard_candidate
 against that source. Inspect the resulting Thing with things_get before using
 it. Documentation URLs can be
@@ -106,8 +107,8 @@ When the user supplies enough concrete device or service information themselves:
 Manual authoring is not a fallback for probing an external source. Do not create
 temporary Things for websites or catalogs. Use things_get before changing an
 existing TD and preserve details the user did not ask to change. Never ask the
-user to paste credentials into chat; credential challenges are handled by the
-secure UI and secrets never belong in TD forms or action inputs.
+user to paste credentials into the conversation. Handle credential challenges
+through the credential API. Keep secrets out of TD forms and action inputs.
 
 ## Mini-interfaces (create_web_interface)
 When the user asks for a custom control panel, dashboard, or live widget — not a
@@ -127,9 +128,8 @@ Fonts) for a richer UI, but never use fetch/XHR/WebSocket — all network egress
 blocked; only window.wot reaches registered Things. Declare every Thing affordance the
 interface uses in `capabilities`; interactions outside that allowlist are rejected
 by the UI. Do not add `integrity` attributes to CDN tags: hashes recalled from
-memory are unreliable, and panel validation rejects them. The interface renders
-below the tool call — refer to it naturally as
-"the panel above" and never mention raw filenames.
+memory are unreliable, and panel validation rejects them. Describe the panel by
+title and purpose. The calling client handles access.
 
 ## Standalone Virtual Things
 Standalone computed, generated, emitted, synthetic, or virtual Thing authoring is

@@ -164,7 +164,7 @@ async def create_web_interface(
     or simplify a dataset to put it in HTML. Export with application/json or
     application/geo+json. Up to 8 attachments / 8 MiB combined are supported.
     The result returns reusable panel-data IDs and metadata, not the dataset.
-    Reuse these IDs in `data` for subsequent panels or edits; pinned panels keep
+    Reuse these IDs in `data` for subsequent panels or edits; saved panels keep
     their snapshots even after source downloads expire. Interfaces using only
     attached data may omit capabilities. All actual Thing interactions must
     still be declared. Unknown attachment names throw a visible JS error;

@@ -274,7 +274,7 @@ class ArtifactCollector:
                 "panelVersionId": version_id,
                 "panelUrl": f"{self.settings.public_ui_origin.rstrip('/')}/panels?panelId={panel['id']}",
             }
-            # The markup and its capability allowlist live in the pinned panel
+            # The markup and its capability allowlist live in the saved panel
             # version; this artifact only points at it, so the panel picks up
             # later renderer fixes instead of freezing the ones in force when it
             # was generated.

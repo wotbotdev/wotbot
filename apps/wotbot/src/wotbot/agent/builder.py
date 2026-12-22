@@ -6,7 +6,6 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from wotbot.agent.device_interactions import make_device_interaction_summary_node
 from wotbot.agent.intents import INTENTS
 from wotbot.agent.nodes import (
     WotbotState,
@@ -19,7 +18,6 @@ from wotbot.agent.nodes import (
 from wotbot.agent.prompts import HANDOFF_PROMPT
 from wotbot.agent.tool_groups import group_local_tools, partition_registry_tools
 from wotbot.agent.tools.route_to import make_route_to_tool
-from wotbot.core.settings import ReasoningEffortSettings
 
 
 def _agent_prompt_extra(value: str) -> str:
@@ -51,11 +49,9 @@ def _add_action_branch(
     llm: ChatOpenAI,
     tools: list[Any],
     max_tokens: int,
-    action_branch_end: str,
     handoff_node: str | None,
     parallel_tool_calls: bool,
     handoff_note: str,
-    reasoning_effort: ReasoningEffortSettings | None,
     response_instructions: str,
 ) -> None:
     graph.add_node(
@@ -66,7 +62,6 @@ def _add_action_branch(
             max_tokens,
             parallel_tool_calls=parallel_tool_calls,
             handoff_note=handoff_note,
-            reasoning_effort=reasoning_effort,
             response_instructions=response_instructions,
         ),
     )
@@ -75,7 +70,7 @@ def _add_action_branch(
         tools_condition,
         {
             "tools": tools_node,
-            END: action_branch_end,
+            END: handoff_node or END,
         },
     )
     after_tool_targets = {llm_node: llm_node, END: END}
@@ -97,7 +92,6 @@ def build_graph(
     checkpointer=None,
     parallel_tool_calls: bool = True,
     handoff_enabled: bool = False,
-    reasoning_effort: ReasoningEffortSettings | None = None,
     agent_system_prompt_extra: str = "",
 ):
     """Build and compile the wotbot agent StateGraph."""
@@ -142,27 +136,11 @@ def build_graph(
     graph = StateGraph(WotbotState)
 
     graph.add_node("router", make_router_node(llm, max_tokens))
-    graph.add_node("device_summary", make_device_interaction_summary_node())
 
-    # Branches end at "dispatch" (which either continues into another
-    # branch or falls through to device_summary) when handoff is enabled,
-    # otherwise straight at "device_summary" as in the single-branch graph.
-    action_branch_end = "device_summary"
-    handoff_node = None
-    if handoff_enabled:
-        action_branch_end = "dispatch"
-        handoff_node = "dispatch"
-        graph.add_node(
-            "dispatch",
-            make_dispatch_node(
-                {
-                    "things": "things_llm",
-                    "analysis": "analysis_llm",
-                    "virtual_things": "virtual_things_llm",
-                },
-                finish_node="device_summary",
-            ),
-        )
+    targets = {intent.id: intent.entry for intent in INTENTS.values()}
+    handoff_node = "dispatch" if handoff_enabled else None
+    if handoff_node:
+        graph.add_node(handoff_node, make_dispatch_node(targets))
 
     graph.add_edge(START, "router")
 
@@ -195,20 +173,16 @@ def build_graph(
             llm=llm,
             tools=tools,
             max_tokens=max_tokens,
-            action_branch_end=action_branch_end,
             handoff_node=handoff_node,
             parallel_tool_calls=parallel_tool_calls,
             handoff_note=handoff_note,
-            reasoning_effort=reasoning_effort,
             response_instructions=response_instructions,
         )
 
     graph.add_conditional_edges(
         "router",
         lambda state: state.get("intent", "analysis"),
-        {intent.id: intent.entry for intent in INTENTS.values()},
+        targets,
     )
-
-    graph.add_edge("device_summary", END)
 
     return graph.compile(checkpointer=checkpointer)

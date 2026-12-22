@@ -1,7 +1,7 @@
 """WoTBot agent domain.
 
-The agent package hosts the LangGraph orchestration layer behind the chat UI,
-A2A and MCP. Incoming messages are routed into one of the things, analysis
+The agent package hosts the LangGraph orchestration layer for A2A and MCP.
+Incoming messages are routed into one of the things, analysis
 or virtual Thing authoring flows, then passed through
 stateful LLM + tool loops with checkpoint-backed persistence.
 

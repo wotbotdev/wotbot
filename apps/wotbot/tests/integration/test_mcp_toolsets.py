@@ -265,11 +265,16 @@ async def test_official_mcp_client_and_auth(environment):
 
     async with running(graph_for(node)) as runtime:
         runtime.owner = owner
-        mcp = MCPToolRuntime(get_runtime=lambda: runtime.service, settings=Settings())
+        # Match the SDK client's Host header and expected MCP Apps frame origin
+        # even when running from a checkout with a deployment .env file.
+        settings = Settings(
+            registry_public_url="http://localhost:8000", public_ui_origin="http://localhost:3000"
+        )
+        mcp = MCPToolRuntime(get_runtime=lambda: runtime.service, settings=settings)
         endpoint = "/mcp/assistant"
         app = FastAPI()
         mcp.install(app)
-        install_downloads(app, Settings())
+        install_downloads(app, settings)
         async with mcp.lifespan(), serve(app) as base:
             # Supply an allowed public host while exercising real network transport.
             async with (
