@@ -369,7 +369,7 @@ def validate_panel(
     problems.extend(_integrity_problems(html))
     problems.extend(_syntax_problems(parsed))
     problems.extend(_capability_problems(declared, thing_affordances or {}))
-    problems.extend(_bridge_call_problems(parsed, declared))
+    problems.extend(_bridge_call_problems(parsed, declared, thing_affordances or {}))
     problems.extend(_egress_problems(parsed))
     return problems
 
@@ -678,15 +678,34 @@ def _capability_problems(
 def _bridge_call_problems(
     parsed: list[tuple[PanelScript, Tree]],
     declared: list[Mapping[str, Any]],
+    known: Mapping[str, Mapping[str, Iterable[str]]],
 ) -> list[str]:
     problems = []
     seen: set[tuple[str, str, str]] = set()
+    explicit_writes = {
+        (cap["thingId"], name)
+        for cap in declared
+        if "writeProperty" in (cap.get("ops") or ())
+        for name in cap.get("affordances") or ()
+    }
     for _script, tree in parsed:
         for op, thing_id, name in _bridge_calls(tree):
             if (op, thing_id, name) in seen:
                 continue
             seen.add((op, thing_id, name))
-            if _is_allowed(declared, op, thing_id, name):
+            if interaction_allowed(declared, op, thing_id, name):
+                # Empty lists permit any name. Check concrete writes that
+                # were not already checked as explicit declarations.
+                if (
+                    op == "writeProperty"
+                    and name in (known.get(thing_id, {}).get("readOnlyProperties") or ())
+                    and (thing_id, name) not in explicit_writes
+                ):
+                    problems.extend(
+                        _capability_problems(
+                            [{"thingId": thing_id, "ops": [op], "affordances": [name]}], known
+                        )
+                    )
                 continue
             problems.append(
                 f"The panel calls wot.{op}('{thing_id}', '{name}') but no declared "
@@ -750,8 +769,8 @@ def _string_literal(node: Node) -> str | None:
     return _text(fragments[0])
 
 
-def _is_allowed(
-    declared: list[Mapping[str, Any]],
+def interaction_allowed(
+    declared: Iterable[Mapping[str, Any]],
     op: str,
     thing_id: str,
     name: str,

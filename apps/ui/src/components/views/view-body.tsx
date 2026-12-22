@@ -17,9 +17,11 @@ const noSubscription = () => () => {};
 export function ViewBody({
   token,
   view,
+  ticket,
 }: {
   token: string;
   view: ViewDescription;
+  ticket?: string;
 }) {
   // Panel origins derive from the page's location, known only after hydration.
   const ready = useSyncExternalStore(
@@ -52,12 +54,12 @@ export function ViewBody({
         ) : null}
       </header>
       <div className="min-h-0 flex-1">
-        {!ready ? null : view.kind === 'panel' && view.panel ? (
+        {!ready ? null : view.kind === 'panel' && view.panel && ticket ? (
           <PanelFrame
             capabilities={view.panel.capabilities}
             className="h-full rounded-none border-0"
             runtimeBase={`/api/views/${encoded}/runtime`}
-            src={`${getPanelOrigin(view.panel.id)}/api/panels/${encodeURIComponent(view.panel.id)}/render`}
+            src={`${getPanelOrigin(view.panel.id)}/api/panels/${encodeURIComponent(view.panel.id)}/render?ticket=${ticket}`}
             title={view.title}
           />
         ) : view.kind === 'plotly' ? (

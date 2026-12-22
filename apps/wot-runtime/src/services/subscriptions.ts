@@ -713,9 +713,7 @@ export async function stopExpiredSubscriptions(now = Date.now()): Promise<number
  * Periodically stops idle subscriptions. Returns a function that ends the sweep.
  */
 export function startSubscriptionSweeper(intervalMs = 60_000): () => void {
-  if (config.subscriptionIdleTtlSeconds <= 0) {
-    return () => undefined;
-  }
+  // Infinite leases never expire, but explicit removals can still need a retry.
   const timer = setInterval(() => {
     void stopExpiredSubscriptions().catch(() => undefined);
   }, intervalMs);

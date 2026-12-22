@@ -4,7 +4,7 @@ import { History, Loader2, Pencil, RotateCcw, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
-import { PanelFrame } from '@/components/panels/panel-frame';
+import { SavedPanelFrame } from '@/components/panels/panel-frame';
 import {
   type PanelRecord,
   type PanelVersion,
@@ -29,7 +29,6 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@/components/ui/popover';
-import { getPanelOrigin } from '@/lib/panel-origin';
 
 function formatVersionDate(value: string | null): string {
   if (!value) {
@@ -181,11 +180,11 @@ export function PanelDrawer({
   const currentVersion = versions[0]?.version;
 
   const frame = (
-    <PanelFrame
+    <SavedPanelFrame
       key={version}
       capabilities={panel.capabilities}
       className="h-full min-h-[20rem] w-full rounded-lg"
-      src={`${getPanelOrigin(panel.id)}/api/panels/${encodeURIComponent(panel.id)}/render?v=${version}`}
+      panelId={panel.id}
       title={panel.title}
     />
   );

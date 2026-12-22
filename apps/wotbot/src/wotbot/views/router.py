@@ -17,6 +17,7 @@ from wotbot.auth.dependencies import require_user
 from wotbot.auth.models import User
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.settings import Settings
+from wotbot.panels.render import wrap_panel_document
 from wotbot.views.documents import plotly_document
 from wotbot.views.service import View
 
@@ -71,7 +72,13 @@ def _figure_title(figure) -> str | None:
 
 @router.get("/document")
 def document(view: View = Depends(current_view)) -> HTMLResponse:
-    """A chart as a standalone page, for the panel host that shows it."""
+    """An authorized panel or chart for its isolated host."""
+    if view.kind == "panel" and view.render_payload is not None:
+        html, data = view.render_payload
+        return HTMLResponse(
+            wrap_panel_document(html, view.title, data=data),
+            headers={**_PRIVATE, "X-WoTBot-Document": "panel"},
+        )
     if view.kind != "plotly":
         raise HTTPException(404, "This view has no document")
     figure = view.record.artifact_metadata["figure"]

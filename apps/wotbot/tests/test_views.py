@@ -317,6 +317,18 @@ class ViewTestCase(unittest.TestCase):
             executor_artifact_id="old.png",
         )
         self.assertIsNone(resolve_view(self._token("old-art"), session_factory=self.sessions))
+        import asyncio
+
+        from a2a.types import Artifact
+
+        from wotbot.a2a.downloads import ArtifactDownloadLinks as A2ALinks
+
+        record = self.store._get("old-art", self.key)
+        artifact = Artifact(artifact_id=record.id)
+        asyncio.run(
+            A2ALinks(self.settings, artifact_store=self.store)._present_artifact(artifact, record)
+        )
+        self.assertNotIn("viewUrl", artifact.metadata)
 
     def test_the_view_describes_itself(self) -> None:
         response = self.client.get("/api/views/current", headers=self._auth("panel-art"))
@@ -345,10 +357,137 @@ class ViewTestCase(unittest.TestCase):
         self.assertNotIn('</script>"', response.text)
         # The page is named after the chart, not after its export file.
         self.assertIn('document.title = "<\\/script>"', response.text)
-        self.assertEqual(
-            self.client.get("/api/views/document", headers=self._auth("panel-art")).status_code,
-            404,
+
+    def test_panel_document_rechecks_the_key(self):
+        path = "/api/views/document"
+        auth = self._auth("panel-art")
+        response = self.client.get(path, headers=auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("<p>heating</p>", response.text)
+        self.assertIn("no-store", response.headers["cache-control"])
+        self.assertEqual(self.client.get(path).status_code, 401)
+        with self.sessions() as session:
+            session.get(ApiKey, self.key).is_active = False
+            session.commit()
+        self.assertEqual(self.client.get(path, headers=auth).status_code, 401)
+
+    def test_disabling_panels_invalidates_existing_panel_views_only(self):
+        from wotbot.tenants.store import update_tenant
+
+        with self.sessions() as session:
+            update_tenant(session, "alpha", features={"panels": False})
+            session.commit()
+        auth = self._auth("panel-art")
+        for path in ("current", "document"):
+            self.assertEqual(self.client.get("/api/views/" + path, headers=auth).status_code, 401)
+        response = self.client.post(
+            "/api/wot/runtime/read-property",
+            headers=auth,
+            json={"thing_id": LAMP, "property_name": "on"},
         )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(
+            self.client.get("/api/views/current", headers=self._auth("chart-art")).status_code, 200
+        )
+
+    def test_each_call_needs_one_matching_capability(self):
+        panel = self._panel(
+            [
+                {
+                    "thingId": HEATER,
+                    "ops": ["readProperty", "observeProperty"],
+                    "affordances": ["on"],
+                },
+                {"thingId": HEATER, "ops": ["invokeAction"], "affordances": ["toggle"]},
+                {"thingId": HEATER, "ops": ["subscribeEvent"], "affordances": ["overheat"]},
+                {"thingId": LAMP, "ops": ["writeProperty"], "affordances": ["on"]},
+            ]
+        )
+        self._put("restricted", self._panel_metadata(panel), "application/vnd.wotbot.panel+json")
+        auth = self._auth("restricted")
+        with patch.object(WotRuntimeClient, "_request", AsyncMock(return_value=_OK)) as runtime:
+            for path, field, name in [
+                ("write-property", "property_name", "on"),
+                ("invoke-action", "action_name", "on"),
+                ("read-property", "property_name", "toggle"),
+                ("observe-property", "property_name", "other"),
+                ("subscribe-event", "event_name", "toggle"),
+            ]:
+                response = self.client.post(
+                    "/api/wot/runtime/" + path, headers=auth, json={"thing_id": HEATER, field: name}
+                )
+                self.assertEqual(response.status_code, 403, (path, response.text))
+            runtime.assert_not_called()
+            for path, field, name in [
+                ("invoke-action", "action_name", "toggle"),
+                ("subscribe-event", "event_name", "overheat"),
+            ]:
+                response = self.client.post(
+                    "/api/wot/runtime/" + path, headers=auth, json={"thing_id": HEATER, field: name}
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+
+    def test_manager_visibility_survives_scope_reduction_only_for_declared_things(self):
+        with tenant_scope("alpha"), self.sessions() as session:
+            admin = create_user(session, email="manager@example.org", role="admin").id
+            session.commit()
+        with self.sessions() as session:
+            key, _ = create_api_key(
+                session,
+                user_id=admin,
+                name="manager",
+                tenant_id="alpha",
+                owner_user_id=admin,
+                scopes=["agent:invoke", "things:read", "things:write"],
+            )
+            owner = key.id
+        panel = self._panel([{"thingId": SAFE, "ops": ["readProperty"]}])
+        self._put(
+            "managed", self._panel_metadata(panel), "application/vnd.wotbot.panel+json", owner=owner
+        )
+        auth = {"Authorization": f"Bearer {self._token('managed', owner)}"}
+        with patch.object(WotRuntimeClient, "_request", AsyncMock(return_value=_OK)):
+            for thing, status in ((SAFE, 200), (HEATER, 404)):
+                response = self.client.post(
+                    "/api/wot/runtime/read-property",
+                    headers=auth,
+                    json={"thing_id": thing, "property_name": "on"},
+                )
+                self.assertEqual(response.status_code, status, response.text)
+
+    def test_view_handles_are_private_to_each_frame_and_separate_from_the_key(self):
+        auth = self._auth("panel-art")
+
+        def observe(consumer):
+            with patch.object(WotRuntimeClient, "_request", AsyncMock(return_value=_OK)) as runtime:
+                response = self.client.post(
+                    "/api/wot/runtime/observe-property",
+                    headers=auth,
+                    params={"view_session": consumer},
+                    json={"thing_id": LAMP, "property_name": "on"},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                return runtime.await_args.args[2]["subscription_namespace"]
+
+        first, second = observe("first"), observe("second")
+        self.assertNotEqual(first, second)
+        self.assertEqual(first, observe("first"))
+        for foreign in (second, f"key:alpha:{self.key}"):
+            status = {"exists": True, "namespace": foreign, "thingId": LAMP}
+            with (
+                patch.object(
+                    WotRuntimeClient, "subscription_status", AsyncMock(return_value=status)
+                ),
+                patch.object(WotRuntimeClient, "_request", AsyncMock()) as runtime,
+            ):
+                for op, field in (("remove", "removed"), ("renew", "renewed")):
+                    response = self.client.post(
+                        f"/api/wot/runtime/{op}-subscription?view_session=first",
+                        headers=auth,
+                        json={"subscription_id": "external"},
+                    )
+                    self.assertEqual(response.json(), {field: False})
+                runtime.assert_not_called()
 
     def test_view_tokens_work_nowhere_else(self) -> None:
         response = self.client.get("/api/things", headers=self._auth("panel-art"))

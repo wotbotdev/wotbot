@@ -27,7 +27,9 @@ function rejected() {
 export async function POST(req: NextRequest, context: RouteContext) {
   if (isCrossOrigin(req)) return rejected();
   const { token, path } = await context.params;
-  const res = await fetchWithView(token, runtimePath(path), {
+  const session = req.nextUrl.searchParams.get('view_session');
+  const query = session ? '?view_session=' + encodeURIComponent(session) : '';
+  const res = await fetchWithView(token, runtimePath(path) + query, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: await req.text(),

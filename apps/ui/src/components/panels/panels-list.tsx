@@ -12,7 +12,7 @@ import { Maximize2, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useRouter, useSearchParams } from 'next/navigation';
 
-import { PanelFrame } from '@/components/panels/panel-frame';
+import { SavedPanelFrame } from '@/components/panels/panel-frame';
 import { PanelDrawer } from '@/components/panels/panel-drawer';
 import { type PanelRecord, deletePanel, fetchPanels } from '@/lib/panels-api';
 import { Badge } from '@/components/ui/badge';
@@ -27,7 +27,6 @@ import {
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { getPanelOrigin } from '@/lib/panel-origin';
 
 const PANEL_PREVIEW_VIEWPORT = {
   width: 1024,
@@ -121,11 +120,11 @@ function PanelPreview({ panel }: { panel: PanelRecord }) {
         }}
       >
         <WhenVisible>
-          <PanelFrame
+          <SavedPanelFrame
             capabilities={panel.capabilities}
             className="h-full w-full rounded-none border-0"
             interactive={false}
-            src={`${getPanelOrigin(panel.id)}/api/panels/${encodeURIComponent(panel.id)}/render`}
+            panelId={panel.id}
             title={panel.title}
           />
         </WhenVisible>

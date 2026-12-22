@@ -75,7 +75,12 @@ def get_api_key_user(request: Request, *, allow_session: bool = True) -> User | 
             return None
         from wotbot.views.service import resolve_view
 
-        view = resolve_view(token, session_factory=session_factory)
+        view = resolve_view(
+            token,
+            session_factory=session_factory,
+            consumer=request.query_params.get("view_session", ""),
+            document=request.url.path == "/api/views/document",
+        )
         if view is None:
             return None
         request.state.view = view

@@ -3,6 +3,7 @@ import { after, before, mock, test } from 'node:test';
 import axios from 'axios';
 import { Redis } from 'ioredis';
 
+import { config } from '../config/env.js';
 import { getWotClient, shutdownWot } from '../runtime/servient.js';
 import { closeValkeyClient } from './valkey-client.js';
 import {
@@ -10,6 +11,7 @@ import {
   ensurePropertyObservation,
   removeSubscription,
   renewSubscription,
+  startSubscriptionSweeper,
   stopAllSubscriptions,
   stopExpiredSubscriptions,
   subscriptionStatus,
@@ -176,4 +178,26 @@ test('shutdown retries a failed observation stop with its URI variables', async 
   await stopAllSubscriptions();
   const options = { uriVariables: { floor: 3 } };
   assert.deepEqual(attempts, [options, options]);
+});
+
+test('the sweeper retries failed removals with idle expiry disabled', async (t) => {
+  const prior = config.subscriptionIdleTtlSeconds;
+  Object.assign(config, { subscriptionIdleTtlSeconds: 0 });
+  t.after(() => {
+    Object.assign(config, { subscriptionIdleTtlSeconds: prior });
+  });
+  const { attempts, stop } = failFirstStop();
+  t.mock.method(await getWotClient(), 'consume', async () => ({ observeProperty: async () => ({ stop }) }));
+  const { subscription } = await ensurePropertyObservation({
+    target: { thingId: 'urn:test:subscription', affordanceName: 'temperature' },
+  });
+  assert.equal(subscription.expiresAt, null);
+  await waitUntilActive(subscription.subscriptionId);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const cancel = startSubscriptionSweeper(25);
+  t.after(cancel);
+  await assert.rejects(removeSubscription({ subscriptionId: subscription.subscriptionId }));
+  assert.equal(subscriptionStatus(subscription.subscriptionId).exists, false);
+  t.mock.timers.tick(25);
+  assert.equal(attempts.length, 2);
 });

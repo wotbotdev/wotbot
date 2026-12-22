@@ -31,6 +31,8 @@ def subscriber() -> str:
     if actor == OPERATOR:
         return ""
     tenant = current_tenant_id()
+    if actor is not None and actor.view_subscriber:
+        return f"view:{tenant}:{actor.view_subscriber}"
     # Personal keys also carry their owner's user ID for Thing sharing.
     if actor is not None and actor.api_key_id:
         return f"key:{tenant}:{actor.api_key_id}"

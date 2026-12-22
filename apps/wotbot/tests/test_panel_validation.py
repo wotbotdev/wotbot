@@ -481,6 +481,22 @@ def test_writing_a_read_only_property_is_reported():
     assert validate_panel(panel("const x = 1;"), caps, affordances) == []
 
 
+def test_literal_writes_under_wildcard_capabilities_respect_read_only_properties():
+    known = {LIGHT: {**AFFORDANCES[LIGHT], "readOnlyProperties": ["state"]}}
+    for wildcard in ({}, {"affordances": []}):
+        caps = [{"thingId": LIGHT, "ops": ["writeProperty"], **wildcard}]
+        problems = validate_panel(
+            panel("wot.writeProperty('urn:dev:light', 'state', true);"), caps, known
+        )
+        assert len(problems) == 1 and "read-only" in problems[0]
+        assert (
+            validate_panel(
+                panel("wot.writeProperty('urn:dev:light', 'brightness', 1);"), caps, known
+            )
+            == []
+        )
+
+
 def test_read_only_properties_come_from_the_thing_description():
     document = {
         "properties": {

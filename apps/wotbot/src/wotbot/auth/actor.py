@@ -38,6 +38,7 @@ class Actor:
     thing_manager: bool = False
     # A view link reaches only the Things of the panel it shows; None: no limit.
     things: frozenset[str] | None = None
+    view_subscriber: str | None = None
 
     def can(self, *scopes: str) -> bool:
         return all(scope in self.scopes for scope in scopes)
@@ -65,6 +66,7 @@ def actor_for(principal: User) -> Actor:
         service=principal.auth_type == "service",
         thing_manager=principal.thing_manager,
         things=principal.things,
+        view_subscriber=principal.view_subscriber,
     )
 
 

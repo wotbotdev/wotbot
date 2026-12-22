@@ -278,6 +278,11 @@ export function useWotBridge(
       return;
     }
 
+    const session =
+      runtimeBase === RUNTIME_BASE
+        ? ''
+        : Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+    const sessionQuery = session ? '?view_session=' + session : '';
     const activeSubscriptions = new Set<string>();
     let eventSource: EventSource | null = null;
     let closed = false;
@@ -304,7 +309,7 @@ export function useWotBridge(
       }
       const ids = Array.from(activeSubscriptions).join(',');
       eventSource = new EventSource(
-        `${runtimeBase}/events?subscriptions=${encodeURIComponent(ids)}`,
+        `${runtimeBase}/events?subscriptions=${encodeURIComponent(ids)}${session ? '&view_session=' + session : ''}`,
       );
       eventSource.onmessage = (event) => {
         let payload: Record<string, unknown> | null = null;
@@ -333,7 +338,7 @@ export function useWotBridge(
       body: Record<string, unknown>,
     ): Promise<{ ok: boolean; result?: unknown; error?: string }> {
       try {
-        const res = await fetch(`${runtimeBase}/${path}`, {
+        const res = await fetch(`${runtimeBase}/${path}${sessionQuery}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
@@ -460,7 +465,7 @@ export function useWotBridge(
       }
       // Best-effort teardown so the runtime doesn't keep dead subscriptions.
       for (const subscriptionId of activeSubscriptions) {
-        void fetch(`${runtimeBase}/remove-subscription`, {
+        void fetch(`${runtimeBase}/remove-subscription${sessionQuery}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ subscription_id: subscriptionId }),

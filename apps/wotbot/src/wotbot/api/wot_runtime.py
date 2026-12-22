@@ -9,9 +9,7 @@ stream.
 
 Authorization reuses the registry user scopes: reads/observes require
 ``things:read``; writes/invocations require ``things:operate`` and the Thing
-shared for use (or the right to manage Things). Capability scoping
-per generated interface is enforced in the trusted parent UI before it ever
-calls these routes.
+shared for use (or the right to manage Things). View tokens also require the exact panel capability for each request.
 
 Subscriptions belong to whoever started them and lapse after an idle period
 (``WOT_SUBSCRIPTION_IDLE_TTL_SECONDS`` in the runtime). Subscribing again,
@@ -39,6 +37,7 @@ from wotbot.auth.providers import get_current_user
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.settings import Settings
 from wotbot.core.time import utc_now
+from wotbot.panels.validate import interaction_allowed
 from wotbot.runtime_events import decode_runtime_payload, parse_runtime_stream_fields
 from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
@@ -52,6 +51,16 @@ _RELAYED_EVENT_TYPES = {"property_observed", "event_received"}
 _SSE_BLOCK_MS = 15000
 # Recheck readability periodically even when leases have no expiry.
 _MAX_RENEW_INTERVAL_SECONDS = 300.0
+
+
+def _check_view(request: Request, user: User, op: str, thing_id: str, name: str) -> None:
+    if user.auth_type != "view":
+        return
+    if thing_id not in (user.things or ()):
+        raise HTTPException(404, "Thing not found")
+    view = getattr(request.state, "view", None)
+    if view is None or not interaction_allowed(view.capabilities, op, thing_id, name):
+        raise HTTPException(403, "Operation not permitted by this panel")
 
 
 def _runtime_client(request: Request) -> WotRuntimeClient:
@@ -135,6 +144,7 @@ async def read_property(
     request: Request,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
+    _check_view(request, _user, "readProperty", body.thing_id, body.property_name)
     return await _call(
         _runtime_client(request).read_property(
             thing_id=body.thing_id,
@@ -153,6 +163,7 @@ async def write_property(
     request: Request,
     _user: User = Depends(require_scopes(["things:operate"])),
 ) -> dict[str, Any]:
+    _check_view(request, _user, "writeProperty", body.thing_id, body.property_name)
     return await _call(
         _runtime_client(request).write_property(
             thing_id=body.thing_id,
@@ -172,6 +183,7 @@ async def invoke_action(
     request: Request,
     _user: User = Depends(require_scopes(["things:operate"])),
 ) -> dict[str, Any]:
+    _check_view(request, _user, "invokeAction", body.thing_id, body.action_name)
     result = await _call(
         _runtime_client(request).invoke_action(
             thing_id=body.thing_id,
@@ -224,6 +236,7 @@ async def observe_property(
     request: Request,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
+    _check_view(request, _user, "observeProperty", body.thing_id, body.property_name)
     return await _call(
         _runtime_client(request).observe_property(
             thing_id=body.thing_id,
@@ -240,6 +253,7 @@ async def subscribe_event(
     request: Request,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
+    _check_view(request, _user, "subscribeEvent", body.thing_id, body.event_name)
     return await _call(
         _runtime_client(request).subscribe_event(
             thing_id=body.thing_id,
@@ -356,6 +370,12 @@ async def _event_stream(
                             user.scopes or ()
                         ):
                             return
+                        op = (
+                            "observeProperty"
+                            if event["event_type"] == "property_observed"
+                            else "subscribeEvent"
+                        )
+                        _check_view(request, user, op, thing_id, event["name"])
                         await asyncio.to_thread(require_visible_thing, thing_id)
                     except HTTPException:
                         return

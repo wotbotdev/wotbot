@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { ViewBody } from '@/components/views/view-body';
+import { panelTicket } from '@/lib/panel-ticket';
 import { describeView } from '@/lib/views';
 
 export const metadata: Metadata = {
@@ -26,5 +27,11 @@ export default async function ViewPage(props: PageProps<'/v/[token]'>) {
       </main>
     );
   }
-  return <ViewBody token={token} view={view} />;
+  return (
+    <ViewBody
+      token={token}
+      view={view}
+      ticket={view.panel ? panelTicket(view.panel.id, token) : undefined}
+    />
+  );
 }

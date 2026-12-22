@@ -97,8 +97,9 @@ the key's owner may still see it, all checked on every request. Revoking the
 key revokes its views. Changing `VIEW_SIGNING_KEY` (by default derived from
 `INTERNAL_API_KEY`) revokes every view.
 
-A panel view acts with the key's rights, limited to the Things the panel
-declares. It may write properties and invoke actions only if the panel declares
+The backend checks each view request against the key's current Thing visibility,
+the tenant's panels setting and the panel's declared Thing, operation and
+affordance. Each open frame has its own subscriptions. A panel may write properties and invoke actions only if the panel declares
 those operations and the key has `things:operate`; Thing shares apply as
 usual. Charts and pictures reach no devices. Charts are drawn on their own
 panel host, like panels, and the panel validator's browser also draws a PNG of

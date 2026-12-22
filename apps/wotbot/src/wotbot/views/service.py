@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -10,10 +12,12 @@ from wotbot.agent_api.models import AgentArtifactRecord
 from wotbot.auth.actor import actor_for, actor_scope
 from wotbot.auth.models import User
 from wotbot.auth.providers import get_agent_principal
+from wotbot.catalog.sharing import manages_things
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
 from wotbot.tenants.context import tenant_scope
+from wotbot.tenants.policy import load_policy
 from wotbot.views.tokens import issue_view_token, read_view_token
 
 # Shown in an <img>, never as a document of its own; SVG could carry script.
@@ -31,6 +35,7 @@ class View:
     panel_id: str | None = None
     title: str = ""
     capabilities: tuple[dict[str, Any], ...] = ()
+    render_payload: tuple[str, dict[str, str]] | None = None
 
 
 def view_kind(record: AgentArtifactRecord | None) -> str | None:
@@ -48,7 +53,7 @@ def view_kind(record: AgentArtifactRecord | None) -> str | None:
 
 def view_url(settings, record: AgentArtifactRecord | None) -> str | None:
     """The view link for an artifact, or None when it has no view or links are off."""
-    if view_kind(record) is None:
+    if view_kind(record) is None or _expired(record):
         return None
     token = issue_view_token(settings, owner=record.owner, artifact_id=record.id)
     if token is None:
@@ -60,7 +65,9 @@ def _expired(record: AgentArtifactRecord) -> bool:
     return record.expires_at is not None and record.expires_at <= utc_now()
 
 
-def resolve_view(token: str, *, settings=None, session_factory=None) -> View | None:
+def resolve_view(
+    token: str, *, settings=None, session_factory=None, consumer: str = "", document: bool = False
+) -> View | None:
     """What a token shows, rechecked against the key, the artifact and its panel."""
     settings = settings or get_settings()
     named = read_view_token(settings, token)
@@ -78,11 +85,16 @@ def resolve_view(token: str, *, settings=None, session_factory=None) -> View | N
         if kind != "panel":
             # Charts and images need no device access.
             return View(kind, record, replace(principal, scopes=[], things=frozenset()))
-        return _panel_view(record, principal, session_factory)
+        if not load_policy(principal.tenant_id, session_factory).allows("panels"):
+            return None
+        return _panel_view(record, principal, session_factory, consumer, document)
 
 
-def _panel_view(record, principal: User, session_factory) -> View | None:
+def _panel_view(
+    record, principal: User, session_factory, consumer: str, document: bool
+) -> View | None:
     from wotbot.panels.access import may_see_panel
+    from wotbot.panels.data import data_contents
     from wotbot.panels.models import Panel
 
     panel_id = record.artifact_metadata["descriptor"].get("panelId")
@@ -91,27 +103,41 @@ def _panel_view(record, principal: User, session_factory) -> View | None:
         if panel is None or not may_see_panel(panel, actor_for(principal)):
             return None
         title, declared = panel.title, list(panel.capabilities or [])
+        # Read markup and attachments from the same authorized revision.
+        payload = None
+        if document:
+            try:
+                payload = panel.html, data_contents(session, panel.data)
+            except ValueError:
+                return None
+    # Filter each operation against the issuing key before deriving the scope
+    # and Thing limits. Every device call must also match one whole entry.
+    scopes = set(principal.scopes or ())
+    allowed = set()
+    if "things:read" in scopes:
+        allowed.update(READ_OPS)
+    if "things:operate" in scopes:
+        allowed.update(OPERATE_OPS)
     capabilities = []
     for entry in declared:
         if not isinstance(entry, dict) or not isinstance(entry.get("thingId"), str):
             continue
-        ops = [op for op in entry.get("ops") or [] if op in READ_OPS | OPERATE_OPS]
+        ops = [op for op in entry.get("ops") or [] if op in allowed]
         if ops:
             capabilities.append({**entry, "ops": ops})
-    operates = any(set(entry["ops"]) & OPERATE_OPS for entry in capabilities)
-    granted = {"things:read", "things:operate"} if operates else {"things:read"}
+    grants = {"things:read"}
+    if any(OPERATE_OPS.intersection(entry["ops"]) for entry in capabilities):
+        grants.add("things:operate")
+    # Scope subscriptions to one frame and its grants. An edited panel cannot
+    # renew or read handles created under an earlier, broader declaration.
+    identity = json.dumps([record.owner, record.id, consumer, capabilities], sort_keys=True)
     limited = replace(
         principal,
-        scopes=[scope for scope in principal.scopes or [] if scope in granted],
+        scopes=sorted(scopes & grants),
+        thing_manager=manages_things(principal),
         things=frozenset(entry["thingId"] for entry in capabilities),
+        view_subscriber=hashlib.sha256(identity.encode()).hexdigest(),
     )
-    # The browser's bridge refuses what the key cannot do, with a clear reason.
-    if "things:operate" not in limited.scopes:
-        capabilities = [
-            {**entry, "ops": [op for op in entry["ops"] if op not in OPERATE_OPS]}
-            for entry in capabilities
-        ]
-        capabilities = [entry for entry in capabilities if entry["ops"]]
     return View(
         "panel",
         record,
@@ -119,4 +145,5 @@ def _panel_view(record, principal: User, session_factory) -> View | None:
         panel_id=panel_id,
         title=title,
         capabilities=tuple(capabilities),
+        render_payload=payload,
     )

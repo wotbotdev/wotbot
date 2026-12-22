@@ -23,3 +23,4 @@ class User:
     thing_manager: bool = False
     # Only these Things, whatever else the principal could reach (a view link).
     things: frozenset[str] | None = None
+    view_subscriber: str | None = None

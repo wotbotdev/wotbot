@@ -1,6 +1,7 @@
 'use client';
 
-import { memo, useRef } from 'react';
+import { memo, useRef, useEffect, useState, type ComponentProps } from 'react';
+import { getPanelOrigin } from '@/lib/panel-origin';
 
 import { useWotBridge } from './use-wot-bridge';
 import { type WotCapability } from './web-interface-model';
@@ -68,3 +69,37 @@ export const PanelFrame = memo(function PanelFrame({
     />
   );
 });
+
+/** Session-authorized previews and interactive panels use the same flow. */
+export function SavedPanelFrame({
+  panelId,
+  ...props
+}: Omit<ComponentProps<typeof PanelFrame>, 'src'> & { panelId: string }) {
+  const path = '/api/panels/' + encodeURIComponent(panelId) + '/render';
+  const [frame, setFrame] = useState<{ path: string; src: string }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      const response = await fetch(path, { method: 'POST', signal });
+      if (!response.ok) throw new Error('Panel unavailable');
+      const { ticket } = await response.json();
+      if (!signal.aborted)
+        setFrame({
+          path,
+          src:
+            getPanelOrigin(panelId) +
+            path +
+            '?ticket=' +
+            encodeURIComponent(ticket),
+        });
+    }
+    void load().catch(() => {
+      if (!signal.aborted) setFrame({ path, src: '' });
+    });
+    return () => controller.abort();
+  }, [panelId, path]);
+  if (frame?.path !== path) return null;
+  if (!frame.src) return <p role="status">Panel unavailable</p>;
+  return <PanelFrame {...props} src={frame.src} />;
+}
