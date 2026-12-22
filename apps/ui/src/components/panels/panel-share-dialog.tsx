@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 
 import { useSession } from '@/components/session-provider';
 import {
+  FILLS_FRAME,
   type Grantee,
   GranteeSection,
   LEVELS,
@@ -64,20 +65,37 @@ function describeUse({ capabilities }: PanelThing): string {
 export function PanelShareDialog({
   panelId,
   panelTitle,
+  onClose,
 }: {
   panelId: string;
   panelTitle: string;
+  /** Shows only the dialog, filling a frame, and says when it is done. */
+  onClose?: (saved: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(onClose));
+  function close(saved: boolean) {
+    setOpen(false);
+    onClose?.(saved);
+  }
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button size="sm" type="button" variant="ghost">
-          <Share2 className="size-3.5" />
-          <span className="hidden sm:inline">Share</span>
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+    <Dialog
+      open={open}
+      onOpenChange={(on) => (on ? setOpen(on) : close(false))}
+    >
+      {onClose ? null : (
+        <DialogTrigger asChild>
+          <Button size="sm" type="button" variant="ghost">
+            <Share2 className="size-3.5" />
+            <span className="hidden sm:inline">Share</span>
+          </Button>
+        </DialogTrigger>
+      )}
+      <DialogContent
+        showCloseButton={!onClose}
+        className={
+          onClose ? FILLS_FRAME : 'max-h-[90vh] overflow-y-auto sm:max-w-lg'
+        }
+      >
         <DialogHeader>
           <DialogTitle>Share {panelTitle}</DialogTitle>
           <DialogDescription>
@@ -89,7 +107,7 @@ export function PanelShareDialog({
           panelId={panelId}
           onSaved={() => {
             toast.success(`Sharing of ${panelTitle} saved`);
-            setOpen(false);
+            close(true);
           }}
         />
       </DialogContent>

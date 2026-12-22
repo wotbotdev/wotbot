@@ -39,7 +39,7 @@ With [sign-in](../administration/sign-in.md) on, the UI acts for each person:
   on every request.
 - **Other origins:** `proxy.ts` refuses state-changing `/api` requests from them (`Sec-Fetch-Site`),
   including from panel hosts.
-- **Embedding:** only `/embed/panels/<id>` (by sites in `EMBED_FRAME_ANCESTORS`) and `/v/<token>` may be
+- **Embedding:** only `/embed/panels/<id>` and `/embed/share` (by sites in `EMBED_FRAME_ANCESTORS`) and `/v/<token>` may be
   framed; see [view links](../integrations/a2a-mcp.md#view-links-and-mcp-apps).
 - **Frames** on app pages may load only panel hosts (`frame-src`). This also keeps a panel from navigating
   its own frame to another site with what it read.

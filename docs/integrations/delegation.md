@@ -39,7 +39,7 @@ endpoints. These require `azp` equal to `OIDC_CLIENT_ID`. Other operations
 reject this marker.
 
 For embedded panels, `GET /api/panels` returns the caller's visible panel IDs,
-titles and update times. Send `{"panel_id": "..."}` to `POST /api/panels/embed`
+titles, update times and whether they may change and share them (`manages`). Send `{"panel_id": "..."}` to `POST /api/panels/embed`
 and load `/v/<token>` on the configured WoTBot UI origin in a frame. Keep the
 Keycloak access token in the host application. Treat the frame URL as a bearer
 credential. The response includes `expiresIn` in seconds. Renew before expiry

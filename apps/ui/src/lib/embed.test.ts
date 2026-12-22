@@ -6,7 +6,7 @@ import { NextRequest } from 'next/server';
 import { completeSignIn } from '../app/api/auth/complete';
 import { redirectToProvider } from '../app/api/auth/start';
 import { proxy } from '../proxy';
-import { embedPath, frameAncestors, quietSignInHref } from './embed';
+import { embedPath, frameAncestors, quietSignInHref, sharePath } from './embed';
 import { panelFrameSource } from './panel-origin';
 import { EVERYONE, panelShares, shareKey } from './panel-shares';
 
@@ -61,7 +61,10 @@ test('a refused quiet sign-in returns to the embedded page only', async () => {
         'legacy',
       ),
     );
+  const sharing = sharePath({ kind: 'thing', id: 'urn:a&b=1' }, 'alpha');
+  assert.equal(sharing, '/embed/share?thing=urn%3Aa%26b%3D1&tenant=alpha');
   assert.equal(await back(OWN), OWN + '&signIn=failed');
+  assert.equal(await back(sharing), sharing + '&signIn=failed');
   for (const other of ['/things', 'https://evil.example/embed/x', '//evil']) {
     assert.match((await back(other)) ?? '', /^\/login\?error=/, other);
   }

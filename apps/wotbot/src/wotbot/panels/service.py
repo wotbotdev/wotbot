@@ -4,7 +4,7 @@ import uuid
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.orm import Session
 
 from wotbot.auth.actor import current_actor
@@ -12,6 +12,7 @@ from wotbot.core.time import utc_now
 from wotbot.panels.access import (
     limit_ops,
     ops_at,
+    owned_by,
     owner_of_new_panel,
     panel_level,
     panel_levels,
@@ -88,14 +89,17 @@ class PanelService:
         self._session = session
 
     def list_panels(self, *, summary: bool = False) -> dict[str, Any]:
+        actor = current_actor()
         statement = (
-            select(Panel.id, Panel.title, Panel.updated_at).order_by(
-                Panel.updated_at.desc(), Panel.id
-            )
+            select(
+                Panel.id,
+                Panel.title,
+                Panel.updated_at,
+                (true() if sees_every_panel(actor) else owned_by(actor)).label("manages"),
+            ).order_by(Panel.updated_at.desc(), Panel.id)
             if summary
             else select(Panel).order_by(Panel.created_at.desc())
         )
-        actor = current_actor()
         if not sees_every_panel(actor):
             statement = statement.where(visible_to(actor))
         if summary:

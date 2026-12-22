@@ -10,6 +10,10 @@ import {
 } from '@/components/ui/select';
 import type { ShareLevel } from '@/lib/things-api';
 
+/** For a sharing dialog that is all a frame of another site shows. */
+export const FILLS_FRAME =
+  'h-dvh max-w-none content-start overflow-y-auto rounded-none ring-0 sm:max-w-none';
+
 export const LEVELS: { value: ShareLevel; label: string }[] = [
   { value: 'view', label: 'Can view' },
   { value: 'use', label: 'Can use' },

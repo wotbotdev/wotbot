@@ -260,7 +260,8 @@ class DelegationTest(SignInCase):
 
         listing = self.client.get("/api/panels", headers=headers("a"))
         self.assertEqual(listing.status_code, 200, listing.text)
-        self.assertEqual(set(listing.json()["items"][0]), {"id", "title", "updated_at"})
+        self.assertEqual(set(listing.json()["items"][0]), {"id", "title", "updated_at", "manages"})
+        self.assertIs(listing.json()["items"][0]["manages"], True)
         self.assertEqual(self.client.get("/api/panels", headers=headers("b")).json()["items"], [])
         self.assertEqual(embed("b").status_code, 404)
         opened = embed()

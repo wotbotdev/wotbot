@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 
 import { useSession } from '@/components/session-provider';
 import {
+  FILLS_FRAME,
   type Grantee,
   GranteeSection,
   type Levels,
@@ -75,16 +76,19 @@ export function ThingShareDialog({
   thingId,
   thingTitle,
   onSaved,
+  onClose,
 }: {
   thingId: string;
   thingTitle: string;
   onSaved?: () => void;
+  /** Shows only the dialog, filling a frame, and says when it is done. */
+  onClose?: (saved: boolean) => void;
 }) {
   const { can, user } = useSession();
   // Group admins move Things among their own groups only, never to none.
   const tenantWide = can('things:write');
   const movable = !isVirtualThingId(thingId);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(onClose));
   const [candidates, setCandidates] = useState<ShareCandidates>(NOBODY);
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const [original, setOriginal] = useState(() => splitShares([]));
@@ -171,6 +175,11 @@ export function ThingShareDialog({
     ? candidates.groups
     : (user?.administers ?? []);
 
+  function close(saved: boolean) {
+    setOpen(false);
+    onClose?.(saved);
+  }
+
   async function save() {
     setIsSaving(true);
     try {
@@ -198,7 +207,7 @@ export function ThingShareDialog({
           ? `${thingTitle} now belongs to ${saved.group.name}`
           : `Sharing of ${thingTitle} saved`,
       );
-      setOpen(false);
+      close(true);
       onSaved?.();
     } catch (error) {
       toast.error(
@@ -210,14 +219,22 @@ export function ThingShareDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="outline">
-          <Share2 className="h-4 w-4" />
-          Share
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-lg">
+    <Dialog
+      open={open}
+      onOpenChange={(on) => (on ? setOpen(on) : close(false))}
+    >
+      {onClose ? null : (
+        <DialogTrigger asChild>
+          <Button variant="outline">
+            <Share2 className="h-4 w-4" />
+            Share
+          </Button>
+        </DialogTrigger>
+      )}
+      <DialogContent
+        showCloseButton={!onClose}
+        className={onClose ? FILLS_FRAME : 'sm:max-w-lg'}
+      >
         <DialogHeader>
           <DialogTitle>Share {thingTitle}</DialogTitle>
           <DialogDescription>
