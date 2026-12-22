@@ -8,7 +8,7 @@
 - Sources for external discovery, and saved panels with their live WoT bridge.
 - Sign-in through the backend's OpenID Connect flow, and settings screens for
   users and API keys.
-- Server-side proxying to `wotbot`, `code-executor`, and other internal service APIs.
+- Server-side proxying to `wotbot` for administration and embedded result views.
 
 ## Runtime Shape
 
@@ -16,7 +16,7 @@
 browser
   -> Next.js UI
   -> server-side proxy routes
-  -> wotbot / code-executor
+  -> wotbot
 ```
 
 The browser talks to the Next.js app. The Next.js app forwards internal requests to backend services using environment-configured service URLs, and either the signed-in user's session or, without sign-in, shared internal credentials.

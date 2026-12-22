@@ -5,12 +5,12 @@
 ## What This Service Owns
 
 - LangGraph agent assembly, routing, prompts, and tool binding.
-- Backend API composition for chat transport, threads, Things, virtual Things, credentials, API keys, and panels.
+- MCP and A2A task handling and HTTP APIs for Things, virtual Things, credentials, API keys, and panels.
 - Postgres persistence for LangGraph checkpoints, thread metadata, Thing registry data, virtual Thing definitions, credentials, API keys, search vectors, and panels.
 - Redis-backed Thing event outbox delivery and relaying of runtime events.
 - The worker entrypoints for Thing indexing and the RDF service.
 
-It is intended to run on an internal network behind `ui`.
+The administration UI proxies browser requests. MCP, A2A and Thing API clients connect to the backend.
 
 ## Runtime Shape
 
@@ -25,9 +25,9 @@ ui
      -> Postgres / Valkey
 ```
 
-The frontend `chatId`, LangGraph SDK `threadId`, backend LangGraph `thread_id`,
-and code-executor session id are intentionally the same value so chat
-continuity stays aligned across services.
+MCP and A2A clients reuse the returned `contextId` to continue a conversation
+with the same API key. It identifies the LangGraph thread and code-executor
+session. Python variables remain available until the executor evicts the session.
 
 ## Agent Architecture
 
@@ -107,10 +107,9 @@ data can omit Thing capabilities; live Thing calls still require their usual
 capability declarations. Limits are eight attachments and 8 MiB combined.
 
 The tool returns reusable `panel-data-...` references in its `data` field.
-The UI and API/MCP pin these resolved references, not the expiring source file
-IDs. Pinning retains snapshots for every saved panel version, including after
-source export expiry or chat deletion. Edits receive references and HTML, never
-the attached content. Version restoration restores the corresponding references.
+Saved panel versions retain the snapshots referenced by these IDs even
+after the source export expires or the conversation is deleted.
+Edits receive references and HTML, never the attached content. Version restoration restores the corresponding references.
 Omitting `data` during an AI edit preserves the current references automatically;
 an explicit mapping replaces them. Snapshots share the existing operator/panel
 access scopes. Temporary snapshots
@@ -150,9 +149,8 @@ failures, a completed nonempty `panelChecks` verdict, and a uniform blank screen
 at 1000×650. After one second of observation it captures that viewport, resizes
 the same panel to 390×650, observes another second and captures it again. This
 does not reload the panel or repeat initial property reads. Each attempt saves its
-diagnostics, self-checks, document hash and captured PNGs in Postgres. The chat's
-**View validation** control shows the attempt history, saved reports and screenshots;
-it also appears on the delivered panel. Screenshot bytes stay out of the generating
+diagnostics, self-checks, document hash and captured PNGs in Postgres. The panel
+editor shows validation reports and screenshots for AI edits. Screenshot bytes stay out of the generating
 conversation and tool results. No user interaction testing is performed.
 The readiness result is read-only from the moment the wrapper loads. A browser
 pass requires individual passing assertions and both screenshots; a status label
@@ -201,8 +199,7 @@ each PNG to 4 MiB. Saving evidence must succeed before delivery. Read endpoints
 existing panel read scope and private, uncached responses. The screenshot endpoint
 accepts `?viewport=normal` (default) or `?viewport=narrow`. External A2A/MCP
 conversation evidence is excluded from these UI routes. Temporary panel-edit
-reports without a saved chat use the same expiry. Reports are collected for new
-attempts only; screenshots from earlier chats cannot be recovered retroactively.
+reports use the same expiry.
 
 Live panels read real property values through a restricted bridge. A private
 WebSocket connects the validator to the calling backend/agent process, which
@@ -359,7 +356,7 @@ Omitted features retain their values. Use `"inference_profile": null` to return 
 | `virtual_things` | Blocks virtual handlers and creation. |
 | `panels` | Blocks panel creation, editing and rendering, including a direct panel URL. |
 
-Feature switches restrict the permissions already granted by role, key scopes and Thing sharing. Authorized cleanup and cancellation remain available to active tenants. Changes apply to the API and agent tools. MCP lists the allowed tools for the calling key.
+Feature switches restrict the permissions already granted by role, key scopes and Thing sharing. Authorized cleanup and cancellation remain available to active tenants. Changes apply to the API and the tools available to the agent.
 
 Set `"status": "suspended"` to stop tenant access through sessions, keys, MCP and A2A. Suspension keeps data and credentials. It cancels the tenant's running agent turns. External operations already dispatched may finish. Set `"status": "active"` to restore access.
 
@@ -409,7 +406,7 @@ Keys with `users:manage` add, change and remove the users of their tenant throug
 
 ### What the agent may do for someone
 
-The agent acts with the rights of whoever it works for: the signed-in user in a chat session, the API key that invoked it over A2A or MCP (its scopes, capped by its owner's role), or the user editing a panel. Without sign-in (`OIDC_ISSUER` empty) the UI acts for the operator with tenant administrator scopes after explicit workspace entry. The agent's tools run inside this service, so the scope checks of the HTTP routes don't cover them; instead each tool needs the same scopes as the matching route ([`agent/tool_access.py`](./src/wotbot/agent/tool_access.py)):
+For A2A and MCP, the agent acts with the API key's scopes, capped by its owner's role. For panel edits, it acts as the user editing the panel. In development mode the UI acts for the operator with tenant administrator scopes after explicit workspace entry. The agent's tools run inside this service, so the scope checks of the HTTP routes don't cover them; instead each tool needs the same scopes as the matching route ([`agent/tool_access.py`](./src/wotbot/agent/tool_access.py)):
 
 | Tools | Scopes |
 | --- | --- |
@@ -421,7 +418,7 @@ The agent acts with the rights of whoever it works for: the signed-in user in a 
 | Add, change or delete Things of one's groups | `group-things:manage` |
 | Search external sources and onboard from them | `sources:manage` (onboarding also `things:write`) |
 
-The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whichever way it arrives (chat, A2A or MCP). A run that has nobody to act for may use no tools at all.
+The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whether it comes from a panel edit, A2A or MCP. A run that has nobody to act for may use no tools at all.
 
 `things:operate` is what writing properties and invoking actions takes, over HTTP (`/api/wot/runtime`) as well as through the agent; members and admins have it. A key with only `things:read` can read and observe but not act. Keys that had `things:write` received `things:operate` when it was introduced.
 
@@ -448,7 +445,7 @@ Postgres enforces this like the tenant boundary ([`catalog/sharing.py`](./src/wo
 
 ### Groups
 
-Admins create groups under **Settings → Groups** and put members of the tenant into them. Whoever joins a group sees the Things shared with it at once, and whoever leaves it loses that access. Deleting a group takes its shares along. Groups only decide about Things: chats and panels stay with their owners, and a member's role does not change.
+Admins create groups under **Settings → Groups** and put members of the tenant into them. Whoever joins a group sees the Things shared with it at once, and whoever leaves it loses that access. Deleting a group takes its shares along. Groups only decide about Things: conversations and panels stay with their owners, and a member's role does not change.
 
 `GET` and `POST /api/groups` list and create groups, `PATCH` and `DELETE /api/groups/{id}` rename and delete one, and `PUT` and `DELETE /api/groups/{id}/members/{user_id}` change who is in it. Being in a group gives access to Things, so all of them need both `users:manage` and `things:write`. Members cannot list groups; Postgres shows them only their own memberships.
 
@@ -468,7 +465,10 @@ Being a group admin gives a member's session `group-things:manage`; whoever stop
 
 ### Panels belong to whoever makes them
 
-Panels are private the same way: a panel the agent generates in a chat or for an API key belongs to that user or key, and only they and people who manage Things (`things:write`, so tenant admins) see, open or render it. Others get 404. Panels without an owner (made without sign-in, or before panels had owners) are for admins only; existing panels took the owner of the conversation they came from.
+A panel belongs to its creator. A personal API key counts as its owner.
+The creator and users with `things:write` can open the panel in the administration
+UI. Other users receive a 404. Only administrators can see panels without an owner.
+[View links](#view-links-and-mcp-apps) grant separate access to the result.
 
 ### Sign-in
 

@@ -6,7 +6,7 @@
 
 - Python execution for analysis workflows.
 - Virtual Thing computed-property, computed-action, and emitted-event handler execution.
-- One worker process per chat thread or virtual Thing handler session.
+- One worker process per agent conversation or virtual Thing handler session.
 - Session-local variables and imports that survive successful calls.
 - Matplotlib, Plotly, and explicit image artifact capture.
 - Cleanup of idle sessions and expired artifacts.
@@ -24,11 +24,11 @@ wotbot run_code / virtual Thing dispatcher
   -> UI artifact renderer when artifacts are present
 ```
 
-Chat turns use the thread id as the code-executor session id so analysis state follows the conversation. Virtual Thing bindings use their own stable session ids.
+MCP and A2A turns use the thread ID as the code-executor session id so analysis state follows the conversation. Virtual Thing bindings use their own stable session ids.
 
 ## Device Access
 
-Executed code reaches devices through the `wot` module (`read_property`, `write_property`, `invoke_action`). It holds no service credential. Each `POST /execute` carries a `wot_token` that `wotbot` issues for that execution: it acts for whoever runs the code (the chat user, an API key's owner, a virtual Thing) in their tenant, and allows at most reading and operating Things, within that person's rights. The `wot` client sends its calls with this token to `wotbot`'s runtime routes (`WOTBOT_URL` + `/api/wot/runtime/...`), which check it like any other credential. The token is only set while its execution runs, and `wotbot` revokes it as soon as the execution returns. Without a token, device calls fail.
+Executed code reaches devices through the `wot` module (`read_property`, `write_property`, `invoke_action`). It holds no service credential. Each `POST /execute` carries a `wot_token` that `wotbot` issues for that execution: it acts for whoever runs the code (an API key, a panel editor or a virtual Thing) in their tenant, and allows at most reading and operating Things, within that person's rights. The `wot` client sends its calls with this token to `wotbot`'s runtime routes (`WOTBOT_URL` + `/api/wot/runtime/...`), which check it like any other credential. The token is only set while its execution runs, and `wotbot` revokes it as soon as the execution returns. Without a token, device calls fail.
 
 ## Session Model
 
@@ -89,15 +89,15 @@ Artifacts are written under `ARTIFACTS_DIR`, defaulting to `/tmp/code-executor-a
 Artifact cleanup is TTL-based rather than tied directly to thread deletion.
 
 Exports use `FILE_ARTIFACTS_TTL_SECONDS` (default seven days from publication), independently of
-charts, images and HTML previews (one hour). Reads do not extend retention;
+charts, images and HTML previews (`ARTIFACTS_TTL_SECONDS`, also seven days by default). Reads do not extend retention;
 expired exports are unavailable even before cleanup removes their bytes. Limits
 default to 64 MiB per file, 16 files per run, and 256 MiB total per run.
 
 The authenticated `/artifacts/{id}/metadata` route describes an artifact;
 `/artifacts/{id}/content` returns its original bytes as an attachment. The existing
 `/artifacts/{id}` route also serves new exports as attachments, including JSON
-and HTML, while legacy charts retain their preview behavior. The UI streams
-downloads and displays filenames, sizes and expiry in chat.
+and HTML, while legacy charts retain their preview behavior. WoTBot returns filenames, sizes, expiry times and
+temporary download links to MCP and A2A clients.
 
 Each artifact belongs to the tenant it was made for. WoTBot names the tenant as
 `owner` when it runs code or stores an interface, and as `X-Artifact-Owner` when it
@@ -106,15 +106,8 @@ without an owner, from before tenants existed, belong to the `default` tenant.
 
 Compose stores artifacts on the `executor-artifacts` volume at
 `/tmp/code-executor-artifacts`.
-Build updated executor images before using this volume, so its directory belongs
-to `appuser` in both development and production. Existing temporary previews and
-uploads in an old container's `/tmp` are not migrated; preserve any needed files
-before recreating that container. Standalone deployments should point
-`ARTIFACTS_DIR` at persistent storage if exports must survive service replacement.
-
-These are app downloads under the existing deployment access model. Portable MCP
-download tickets and `wot.download_action` are separate interfaces and are not
-required by `save_artifact`.
+Standalone deployments should point `ARTIFACTS_DIR` at persistent storage if
+exports must survive service replacement.
 
 ## Security Boundary
 
