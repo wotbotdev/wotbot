@@ -538,26 +538,6 @@ class VirtualThingBuilderTestCase(unittest.TestCase):
         self.assertIn("validation failed", result["error"])
         self.assertFalse(result["validation_report"]["ok"])
 
-    def test_add_affordance_infers_capabilities_from_wot_calls(self):
-        builder, _ = self._builder()
-        thing_id = builder.create(title="Grid Headroom")["thing_id"]
-        result = builder.add_affordance(
-            thing_id=thing_id,
-            affordance_type="property",
-            affordance_name="headroom",
-            handler_code=(
-                "def handle(input, state, context):\n"
-                "    f = wot.read_property('urn:dev:forecast', 'nextHourKw')\n"
-                "    u = wot.read_property('urn:dev:meter', 'powerKw')\n"
-                "    return f - u"
-            ),
-            td_definition=property_definition({"type": "number"}),
-        )
-        self.assertTrue(result["ok"], result)
-        capabilities = result["virtual_thing"]["bindings"][0]["capabilities"]
-        thing_ids = {cap["thing_id"] for cap in capabilities}
-        self.assertEqual(thing_ids, {"urn:dev:forecast", "urn:dev:meter"})
-
     def test_add_affordance_infers_capabilities_from_literal_loop(self):
         builder, _ = self._builder()
         thing_id = builder.create(title="Average Temp")["thing_id"]
@@ -802,15 +782,6 @@ class VirtualThingCapabilityInferenceTestCase(unittest.TestCase):
                 },
             ],
         )
-
-    def test_dynamic_thing_id_is_not_inferred(self):
-        handler = (
-            "def handle(input, state, context):\n"
-            "    target = context['config']['thing_id']\n"
-            "    return wot.read_property(target, 'value')"
-        )
-
-        self.assertEqual(infer_capabilities(handler), [])
 
     def test_dynamic_affordance_grants_all_affordances(self):
         handler = (

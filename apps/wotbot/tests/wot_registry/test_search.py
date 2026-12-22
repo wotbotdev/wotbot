@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from wotbot.api.main import app
@@ -53,7 +54,8 @@ def test_thing_search_alias_endpoint_is_available(authenticated_headers):
     }
 
 
-def test_index_status_endpoint_returns_semantic_index_details(authenticated_headers):
+@pytest.mark.parametrize("path", ["/api/index-status/{}", "/api/things/{}/index-status"])
+def test_index_status_endpoints_return_semantic_index_details(authenticated_headers, path):
     thing = sample_thing()
 
     with TestClient(app) as client:
@@ -68,46 +70,7 @@ def test_index_status_endpoint_returns_semantic_index_details(authenticated_head
         assert create_response.status_code == 201, create_response.text
 
         response = client.get(
-            f"/api/index-status/{thing['id']}",
-            headers=authenticated_headers,
-        )
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {
-        "thing_id": thing["id"],
-        "indexed": True,
-        "stale": False,
-        "indexed_at": "2026-03-16T00:00:00+00:00",
-        "summary_source": "stub",
-        "summary_model": "stub-model",
-        "prompt_version": "v-test",
-        "td_hash_match": True,
-        "summary": "Stubbed semantic summary",
-        "location_candidates": ["Line 3"],
-        "property_names": ["temperature"],
-        "action_names": ["toggle"],
-        "event_names": ["overheated"],
-    }
-
-
-def test_thing_index_status_alias_endpoint_returns_semantic_index_details(
-    authenticated_headers,
-):
-    thing = sample_thing("urn:thing:search-alias")
-
-    with TestClient(app) as client:
-        create_response = client.post(
-            "/api/things",
-            headers={
-                **authenticated_headers,
-                "Content-Type": "application/json",
-            },
-            json=thing,
-        )
-        assert create_response.status_code == 201, create_response.text
-
-        response = client.get(
-            f"/api/things/{thing['id']}/index-status",
+            path.format(thing["id"]),
             headers=authenticated_headers,
         )
 

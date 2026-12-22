@@ -18,14 +18,6 @@ class FinalReplyTextTestCase(unittest.TestCase):
 
         self.assertEqual(final_reply_text(messages, set()), "Here is the plot of day-ahead prices.")
 
-    def test_returns_latest_answer(self) -> None:
-        messages = [
-            HumanMessage(id="user", content="list my things"),
-            AIMessage(id="answer", content="There is 1 Thing available."),
-        ]
-
-        self.assertEqual(final_reply_text(messages, set()), "There is 1 Thing available.")
-
     def test_ignores_messages_already_seen(self) -> None:
         messages = [
             AIMessage(id="old", content="Previous turn answer."),

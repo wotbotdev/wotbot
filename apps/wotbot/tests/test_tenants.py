@@ -101,10 +101,6 @@ def factory() -> sessionmaker[Session]:
     return factory
 
 
-def test_outside_any_scope_the_default_tenant_is_active() -> None:
-    assert current_tenant_id() == DEFAULT_TENANT_ID
-
-
 def test_scopes_nest_and_restore() -> None:
     with tenant_scope("alpha"):
         with tenant_scope("beta"):

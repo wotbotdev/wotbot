@@ -44,6 +44,10 @@ VALID = [
     pytest.param(
         "const o = { a: 1 }; const f = async () => await g?.(1) ?? 2;", id="modern-syntax"
     ),
+    pytest.param("import * as THREE from 'https://cdn/three.js';", id="module-import"),
+    pytest.param("class A { #x = 1; static y = 2; }", id="private-class-field"),
+    pytest.param("const d = await load();", id="top-level-await"),
+    pytest.param("for await (const c of stream) { use(c); }", id="for-await"),
     pytest.param("label: for (const x of xs) { if (x) continue label; }", id="labels"),
     pytest.param('const html = `<div class="x">${v}</div>`;', id="markup-in-template"),
 ]
@@ -575,17 +579,3 @@ def test_bridge_calls_named_in_a_string_are_not_calls():
 def test_optional_call_on_the_bridge_is_still_a_call():
     html = panel("wot?.readProperty('urn:dev:other', 'state');")
     assert len(validate_panel(html, [])) == 1
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        pytest.param("import * as THREE from 'https://cdn/three.js';", id="module-import"),
-        pytest.param("class A { #x = 1; static y = 2; }", id="private-class-field"),
-        pytest.param("const d = await load();", id="top-level-await"),
-        pytest.param("const v = a?.b ?? c;", id="optional-and-nullish"),
-        pytest.param("for await (const c of stream) { use(c); }", id="for-await"),
-    ],
-)
-def test_modern_syntax_parses(source):
-    assert find_syntax_error(source) is None

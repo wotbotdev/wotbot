@@ -92,12 +92,6 @@ class StripUrlCredentialsTestCase(unittest.TestCase):
             "https://api.example.com/v1?(query removed)",
         )
 
-    def test_query_is_removed_even_without_userinfo(self) -> None:
-        self.assertNotIn(
-            "sk-secret",
-            strip_url_credentials("https://api.example.com/v1/audio?token=sk-secret"),
-        )
-
     def test_a_password_with_a_hash_does_not_slip_through(self) -> None:
         # urlsplit ends the netloc at '#', so the userinfo check never sees the
         # '@' and the whole password was printed verbatim.

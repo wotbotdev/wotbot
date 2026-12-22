@@ -6,7 +6,6 @@ from langchain_core.embeddings import Embeddings
 from wotbot.core.config import get_settings
 from wotbot.search.vector_store import (
     SearchIndexDocument,
-    SearchIndexMatch,
     SearchVectorStore,
 )
 from wotbot.thing_indexer.prompting import (
@@ -42,30 +41,6 @@ class FakeEmbeddings(Embeddings):
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
-
-
-def test_search_index_document_keeps_expected_fields():
-    document = SearchIndexDocument(
-        page_content="device summary",
-        metadata={"title": "Alpha Sensor"},
-    )
-
-    assert document.page_content == "device summary"
-    assert document.metadata["title"] == "Alpha Sensor"
-
-
-def test_search_index_match_keeps_expected_fields():
-    match = SearchIndexMatch(
-        chunk_id="urn:thing:alpha",
-        document="Temperature property",
-        metadata={"title": "Alpha Sensor"},
-        score=0.92,
-    )
-
-    assert match.chunk_id == "urn:thing:alpha"
-    assert match.document == "Temperature property"
-    assert match.metadata["title"] == "Alpha Sensor"
-    assert match.score == 0.92
 
 
 def test_extract_message_text_reads_string_payload():

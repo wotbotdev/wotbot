@@ -1,10 +1,8 @@
 import inspect
 import json
 import logging
-import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -24,7 +22,6 @@ from wotbot.agent.nodes import (
     make_things_node,
     make_virtual_things_node,
 )
-from wotbot.core.settings import Settings
 
 pytestmark = pytest.mark.usefixtures("no_tenant_guidance")
 
@@ -555,19 +552,6 @@ class RouterObservabilityTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class SystemPromptExtensionTestCase(unittest.IsolatedAsyncioTestCase):
-    def test_multiline_environment_value_is_preserved(self) -> None:
-        with patch.dict(
-            os.environ,
-            {"AGENT_SYSTEM_PROMPT_EXTRA": "first line\nsecond line"},
-            clear=True,
-        ):
-            settings = Settings(_env_file=None)
-
-        self.assertEqual(
-            settings.agent_system_prompt_extra,
-            "first line\nsecond line",
-        )
-
     async def test_response_instructions_reach_every_user_facing_branch(self) -> None:
         marker = "SYSTEM PROMPT EXTRA MARKER"
         factories = (

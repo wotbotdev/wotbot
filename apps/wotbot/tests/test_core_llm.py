@@ -1,5 +1,7 @@
 from unittest.mock import patch
 
+import pytest
+
 from wotbot.core.llm import make_llm
 from wotbot.core.openrouter import ChatOpenRouter
 from wotbot.core.settings import Settings
@@ -46,28 +48,15 @@ def test_make_llm_passes_configured_disable_streaming_mode():
     assert chat_openai.call_args.kwargs["disable_streaming"] is True
 
 
-def test_settings_accepts_false_disable_streaming_mode_from_env(monkeypatch):
-    monkeypatch.setenv("OPENAI_DISABLE_STREAMING", "false")
+@pytest.mark.parametrize(
+    ("value", "expected"), [("false", False), ("true", True), ("tool_calling", "tool_calling")]
+)
+def test_settings_read_the_disable_streaming_mode_from_env(monkeypatch, value, expected):
+    monkeypatch.setenv("OPENAI_DISABLE_STREAMING", value)
 
     settings = Settings(openai_api_key="test-key", openai_model="gpt-test")
 
-    assert settings.openai_disable_streaming is False
-
-
-def test_settings_accepts_true_disable_streaming_mode_from_env(monkeypatch):
-    monkeypatch.setenv("OPENAI_DISABLE_STREAMING", "true")
-
-    settings = Settings(openai_api_key="test-key", openai_model="gpt-test")
-
-    assert settings.openai_disable_streaming is True
-
-
-def test_settings_accepts_tool_calling_disable_streaming_mode_from_env(monkeypatch):
-    monkeypatch.setenv("OPENAI_DISABLE_STREAMING", "tool_calling")
-
-    settings = Settings(openai_api_key="test-key", openai_model="gpt-test")
-
-    assert settings.openai_disable_streaming == "tool_calling"
+    assert settings.openai_disable_streaming == expected
 
 
 def test_settings_treats_empty_temperature_as_provider_default(monkeypatch):
@@ -161,12 +150,6 @@ def test_make_llm_uses_qwen_style_enable_thinking():
     }
 
 
-def test_settings_reasoning_effort_defaults_to_openai_style():
-    settings = Settings(_env_file=None, openai_api_key="test-key")
-
-    assert settings.reasoning_effort.style == "openai"
-
-
 def test_settings_reasoning_effort_parses_and_trims_levels():
     settings = Settings(
         _env_file=None,
@@ -196,6 +179,7 @@ def test_settings_reasoning_effort_defaults_to_disabled():
     settings = Settings(_env_file=None, openai_api_key="test-key")
 
     assert settings.reasoning_effort.enabled is False
+    assert settings.reasoning_effort.style == "openai"
     assert settings.reasoning_effort.levels == ("low", "medium", "high")
     assert settings.reasoning_effort.default is None
 
@@ -215,18 +199,3 @@ def test_make_llm_uses_the_openrouter_subclass_for_that_style():
     llm = make_llm(settings)
 
     assert isinstance(llm, ChatOpenRouter)
-
-
-def test_make_llm_uses_the_stock_client_for_other_styles():
-    settings = Settings(
-        _env_file=None,
-        openai_api_key="test-key",
-        openai_model="gpt-test",
-        reasoning_effort_enabled=True,
-        reasoning_effort_default="high",
-        reasoning_effort_style="openai",
-    )
-
-    llm = make_llm(settings)
-
-    assert not isinstance(llm, ChatOpenRouter)

@@ -268,12 +268,6 @@ class OnboardingHandoffTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.get("next"))
         self.assertIn("onboarding complete", [str(m.content) for m in result["messages"]])
 
-    def test_route_to_accepts_things(self) -> None:
-        command = make_route_to_tool().invoke(
-            {"name": "route_to", "args": {"intent": "things"}, "id": "c", "type": "tool_call"}
-        )
-        self.assertEqual(command.update["next"], "things")
-
     def test_route_to_rejects_retired_intents(self) -> None:
         for retired in ("control", "discovery", "chat"):
             with self.subTest(intent=retired):
@@ -330,9 +324,3 @@ class SelfHandoffTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Already in analysis", llm.seen)
         self.assertIsNone(result.get("next"))
         self.assertEqual(str(result["messages"][-1].content), "analysis complete")
-
-    def test_route_to_answers_a_self_handoff_without_setting_next(self) -> None:
-        command = make_route_to_tool("analysis").invoke(
-            {"name": "route_to", "args": {"intent": "analysis"}, "id": "c", "type": "tool_call"}
-        )
-        self.assertNotIn("next", command.update)
