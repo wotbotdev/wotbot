@@ -2,7 +2,7 @@ name: Verify WoTBot
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, 'release/**']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
