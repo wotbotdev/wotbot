@@ -5,7 +5,7 @@ default local toolset consumed by graph builders, while `REGISTRY_TOOLS` exposes
 discovered WoT tools.
 """
 
-from wotbot.agent.tools.create_web_interface import create_web_interface
+from wotbot.agent.tools.create_web_interface import create_web_interface, get_web_interface
 from wotbot.agent.tools.external_discovery import (
     discover_external,
     onboard_candidate,
@@ -28,6 +28,7 @@ from wotbot.agent.tools.wot_registry import REGISTRY_TOOLS as REGISTRY_TOOLS
 LOCAL_TOOLS = [
     run_code,
     create_web_interface,
+    get_web_interface,
     get_current_time,
     sources_search,
     discover_external,
@@ -55,6 +56,7 @@ __all__ = [
     "discover_external",
     "emit_virtual_thing_event",
     "get_current_time",
+    "get_web_interface",
     "onboard_candidate",
     "register_external_source",
     "run_code",

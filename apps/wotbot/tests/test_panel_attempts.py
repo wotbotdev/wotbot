@@ -110,6 +110,8 @@ def test_runtime_is_hidden_from_the_model_tool_schema():
         "capabilities",
         "title",
         "data",
+        "panel_id",
+        "base_version_id",
     }
 
 
@@ -164,15 +166,12 @@ async def test_last_allowed_attempt_keeps_evidence_and_passes_without_extra_imag
             ),
         ),
         patch.object(module, "save_report", saved),
-        patch.object(
-            module._code_executor_client, "store_web_artifact", AsyncMock(return_value="panel.html")
-        ),
     ):
         result = await graph.ainvoke({"messages": messages})
     output = json.loads(result["messages"][-1].content)
     assert output["browser_validation"]["attempt"] == 3
     assert len(output["browser_validation"]["previous_reports"]) == 2
     assert output["browser_validation"]["retry_allowed"] is False
-    assert output["artifacts"][0]["filename"] == "panel.html"
+    assert output["artifacts"][0]["kind"] == "web"
     assert "png-image" not in result["messages"][-1].content
     assert saved.call_args.kwargs["screenshot_base64"] == "png-image"

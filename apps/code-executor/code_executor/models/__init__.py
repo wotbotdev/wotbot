@@ -7,8 +7,6 @@ models used by the internal API and clients.
 from code_executor.models.schemas import (
     ExecuteRequest,
     ExecuteResponse,
-    WebArtifactRequest,
-    WebArtifactResponse,
 )
 from code_executor.models.settings import Settings
 
@@ -16,6 +14,4 @@ __all__ = [
     "ExecuteRequest",
     "ExecuteResponse",
     "Settings",
-    "WebArtifactRequest",
-    "WebArtifactResponse",
 ]

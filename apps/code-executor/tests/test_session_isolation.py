@@ -275,9 +275,8 @@ def test_artifacts_are_served_to_their_owner_only(tmp_path):
         patch("code_executor.api.app.Settings", return_value=settings),
         TestClient(app) as client,
     ):
-        page = client.post(
-            "/web-artifacts", json={"html": "<p>", "owner": "alpha"}, headers=KEY
-        ).json()["filename"]
+        page = "preview.png"
+        store.store(page, b"preview", owner="alpha")
 
         def status(path, owner=None):
             headers = KEY | ({"X-Artifact-Owner": owner} if owner is not None else {})

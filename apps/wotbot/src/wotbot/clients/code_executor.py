@@ -198,23 +198,6 @@ class CodeExecutorClient:
                 content.extend(chunk)
             return bytes(content)
 
-    async def store_web_artifact(self, *, html: str) -> str:
-        """Persist a generated HTML interface and return its artifact filename."""
-        async with httpx.AsyncClient(
-            timeout=self._settings.code_executor_timeout_seconds
-        ) as client:
-            response = await client.post(
-                f"{self._base_url}/web-artifacts",
-                json={"html": html, "owner": self._owner()},
-                headers=self._headers(),
-            )
-            response.raise_for_status()
-            body = response.json()
-        filename = body.get("filename") if isinstance(body, dict) else None
-        if not isinstance(filename, str) or not filename:
-            raise RuntimeError("Code executor did not return a web artifact filename")
-        return filename
-
     def _run_token_ttl(self, timeout: float) -> timedelta:
         """Long enough for every attempt of one execution, including backoff."""
         attempts = max(1, self._settings.code_executor_retry_attempts)

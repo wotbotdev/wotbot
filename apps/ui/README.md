@@ -91,7 +91,7 @@ Most UI settings are backend URLs and shared internal credentials. See [`src/lib
 ## Important Files
 
 - [`src/app`](./src/app): Next.js routes and server-side route handlers.
-- [`src/components/panels`](./src/components/panels): the panel list, frame, validation details and the WoT bridge that panels call.
+- [`src/components/panels`](./src/components/panels): the panel list, frame, rename and delete controls, version history, restore action and WoT bridge. Ask the agent to edit a saved panel.
 - [`src/components/things`](./src/components/things): Thing registry screens and credential dialogs.
 - [`src/components/settings`](./src/components/settings): settings panels.
 - [`src/lib`](./src/lib): backend clients, formatters, and tests.

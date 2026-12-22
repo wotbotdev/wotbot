@@ -10,13 +10,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test src/components/panels/web-interface-model.test.ts src/components/panels/use-wot-bridge.test.ts src/lib/backend-auth.test.ts src/lib/config-report.test.ts src/lib/panel-csp.test.ts src/lib/panel-origin.test.ts src/lib/panels-api.test.ts src/lib/return-to.test.ts src/lib/session.test.ts src/lib/sign-in.test.ts src/lib/pausing.test.ts src/lib/tenant-selection.test.ts src/lib/things-api.test.ts src/lib/views.test.ts",
+    "test": "tsx --test src/components/panels/web-interface-model.test.ts src/components/panels/use-wot-bridge.test.ts src/lib/backend-auth.test.ts src/lib/config-report.test.ts src/lib/panel-csp.test.ts src/lib/panel-origin.test.ts src/lib/return-to.test.ts src/lib/session.test.ts src/lib/sign-in.test.ts src/lib/pausing.test.ts src/lib/tenant-selection.test.ts src/lib/things-api.test.ts src/lib/views.test.ts",
     "typecheck": "next typegen && tsc --noEmit",
     "format": "prettier . --write",
     "format:check": "prettier . --check"
   },
   "dependencies": {
-    "@codemirror/lang-html": "^6.4.11",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-python": "^6.2.1",
     "@rjsf/core": "^6.6.2",
@@ -33,7 +32,6 @@
     "radix-ui": "^1.4.3",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "react-resizable-panels": "^4.11.2",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.5.0",
     "vaul": "^1.1.2"

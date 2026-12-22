@@ -46,7 +46,6 @@ async def save_report(
 
     def persist():
         with (session_factory or get_session_factory())() as session:
-            # Panel-edit runs can use a temporary thread with no metadata row.
             thread = session.get(Thread, thread_id) if thread_id else None
             # Every tenant's, or those of tenants that save nothing would stay.
             with all_tenants_scope():

@@ -99,21 +99,18 @@ def build_graph(
     local_tool_groups = group_local_tools(local_tools)
     response_instructions = _agent_prompt_extra(agent_system_prompt_extra)
 
-    web_interface_tools = (
-        [local_tool_groups.create_web_interface] if local_tool_groups.create_web_interface else []
-    )
     things_tools = (
         registry_tool_groups.discovery_and_inspect
         + registry_tool_groups.runtime
         + local_tool_groups.external_discovery_tools
         + [local_tool_groups.get_current_time]
-        + web_interface_tools
+        + local_tool_groups.panel_tools
     )
     analysis_tools = (
         registry_tool_groups.discovery_and_inspect
         + registry_tool_groups.runtime_read
         + [local_tool_groups.run_code, local_tool_groups.get_current_time]
-        + web_interface_tools
+        + local_tool_groups.panel_tools
     )
     virtual_things_tools = (
         registry_tool_groups.discovery_and_inspect

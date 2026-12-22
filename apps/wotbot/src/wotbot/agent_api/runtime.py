@@ -261,13 +261,9 @@ class AgentRuntime:
             if self.collector_factory is None:
                 from wotbot.agent_api.outputs import ArtifactCollector
 
-                collector = ArtifactCollector(
-                    settings=self.settings, owner=owner, task_id=task.id, thread_id=thread_id
-                )
+                collector = ArtifactCollector(settings=self.settings, owner=owner, task_id=task.id)
             else:
-                collector = self.collector_factory(
-                    owner=owner, task_id=task.id, thread_id=thread_id
-                )
+                collector = self.collector_factory(owner=owner, task_id=task.id)
             text = "\n".join(
                 p.get("text", json.dumps(p.get("data"), ensure_ascii=False))
                 for p in message["parts"]

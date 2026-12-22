@@ -203,6 +203,9 @@ What changed for clients:
   through `/mcp/assistant` and its `ask_wotbot` tool (see
   [A2A and MCP](#a2a-and-mcp)). The UI keeps Things, panels, sources and
   administration and opens at Things.
+- Use the agent to create or revise a saved panel. The separate panel editors
+  and the dedicated AI edit route have been removed. The administration UI
+  keeps search, open, rename, delete, history and restore.
 - `/mcp/intents`, `/mcp/raw` and the backend's `/threads` routes are gone.
 - WoTBot no longer schedules work, reacts to events by itself or stores
   structured records. A scheduler or workflow tool such as n8n does this
@@ -272,8 +275,11 @@ skills, `things`, `analysis` and `virtual_things`; WoTBot routes each message
 itself, whatever skill a client has in mind. MCP clients discover tools and
 their arguments through `tools/list`: `ask_wotbot` hands a request to the
 assistant, which picks the capabilities it needs; the task and artifact tools
-follow the work it started. WoTBot's own tools are not offered to MCP clients
-one by one.
+follow the work it started. With `things:read` and panels enabled, use
+`panel_search` to find a saved panel and `panel_get` to open it. To change it,
+include the returned `panelId` in an `ask_wotbot` message or an A2A request.
+The agent saves a new version on the same panel. Existing view links still
+show the current panel when opened.
 
 Keep the same `messageId` (A2A) or `requestId` (MCP) when retrying identical work
 so actions are not repeated. Reuse the returned `contextId` to continue a
