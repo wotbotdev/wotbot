@@ -98,6 +98,7 @@ test('the isolated panel host rejects plain IDs and rechecks the view bearer on 
     globalThis,
     'fetch',
     async (path: string, init: RequestInit) => {
+      if (path.endsWith('/render')) return new Response('<p>own</p>');
       assert.ok(path.endsWith('/api/views/document'));
       assert.equal(
         new Headers(init.headers).get('authorization'),
@@ -130,7 +131,13 @@ test('the isolated panel host rejects plain IDs and rechecks the view bearer on 
   assert.equal(initial.status, 200);
   assert.equal(await initial.text(), '<p>ok</p>');
   assert.equal(initial.headers.get('referrer-policy'), 'no-referrer');
+  // A person's own panel names its host, or map tiles are refused.
+  const own = await render(
+    new NextRequest(url + '?ticket=' + panelTicket(id)),
+    context,
+  );
+  assert.equal(own.headers.get('referrer-policy'), 'strict-origin');
   revoked = true;
   assert.equal((await render(request(), context)).status, 401);
-  assert.equal(backend.mock.callCount(), 2);
+  assert.equal(backend.mock.callCount(), 3);
 });

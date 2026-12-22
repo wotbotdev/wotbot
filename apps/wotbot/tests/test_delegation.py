@@ -178,6 +178,41 @@ class DelegationTest(SignInCase):
             response = self.client.get("/api/things/" + thing, headers=headers)
             self.assertEqual(response.status_code, status, response.text)
 
+    def test_host_can_share_things_for_those_who_manage_them(self):
+        from sqlalchemy import update
+
+        from tests.test_thing_sharing import _td
+        from wotbot.catalog.models import Thing
+        from wotbot.catalog.router import router
+        from wotbot.catalog.sharing import Share, replace_shares
+        from wotbot.catalog.store import create_thing
+
+        self.client.app.include_router(router)
+        thing = "urn:host:pump"
+        with tenant_scope("host"), self.sessions.begin() as session:
+            group = list_groups(session)[0].id
+            create_thing(session, _td(thing))
+            session.execute(update(Thing).where(Thing.id == thing).values(group_id=group))
+            replace_shares(session, thing, [Share(None, "view", group)], created_by=None)
+        body = {"shares": [{"group_id": group, "level": "use"}]}
+
+        def call(method, groups, client=CLIENT_ID):
+            req = self.request(azp=client, groups=groups)
+            return self.client.request(
+                method,
+                "/api/thing-shares/" + thing,
+                headers={"Authorization": req.headers["authorization"], "X-Delegated-Read": "1"},
+                json=body if method == "PUT" else None,
+            )
+
+        self.assertEqual(call("PUT", ["/town"]).status_code, 403)
+        # The agent's own client cannot share for the person.
+        self.assertEqual(call("PUT", ["/town/admins"], "assistant").status_code, 403)
+        self.assertEqual(call("GET", ["/town/admins"]).json()["shares"][0]["level"], "view")
+        saved = call("PUT", ["/town/admins"])
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["shares"][0]["level"], "use")
+
     def test_static_tool_discovery_never_authorizes_invocation(self):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient

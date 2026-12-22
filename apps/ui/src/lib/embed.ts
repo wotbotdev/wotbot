@@ -9,15 +9,6 @@ export function embedPath(panelId: string, tenantId?: string): string {
   return `/embed/panels/${encodeURIComponent(panelId)}${query}`;
 }
 
-export type Shared = { kind: 'thing' | 'panel'; id: string };
-
-/** The address of an embedded sharing dialog; hosts use the same form. */
-export function sharePath({ kind, id }: Shared, tenantId?: string): string {
-  const query = new URLSearchParams({ [kind]: id });
-  if (tenantId) query.set('tenant', tenantId);
-  return `/embed/share?${query}`;
-}
-
 /**
  * Where a sign-in without any page of the provider starts. Providers refuse to
  * show their sign-in page in a frame, but can confirm someone who is already

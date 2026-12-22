@@ -35,7 +35,9 @@ Revoking this key disables delegated MCP for that account.
 
 A gateway forwarding the browser access token can set `X-Delegated-Read: 1`
 on the Thing list, Thing detail, property read, panel list and panel embed
-endpoints. These require `azp` equal to `OIDC_CLIENT_ID`. Other operations
+endpoints, and on those for sharing (`GET` and `PUT /api/thing-shares/<id>` and
+`/api/panels/<id>/shares`), so that the host can offer sharing in its own UI.
+WoTBot checks as usual who may share what. These require `azp` equal to `OIDC_CLIENT_ID`. Other operations
 reject this marker.
 
 For embedded panels, `GET /api/panels` returns the caller's visible panel IDs,

@@ -97,13 +97,6 @@ their own sign-in:
     frame shows a sign-in button. The application must share WoTBot's main domain
     (`chat.example.com` and `wotbot.example.com`), because browsers send no
     sign-in cookies to frames inside other sites.
-- `<PUBLIC_UI_ORIGIN>/embed/share?tenant=<tenant>&panel=<id>` (or `&thing=<id>`)
-    shows the sharing dialog in a frame, under the same conditions. Offer it to
-    people who may share: they have `access: "manage"` for the Thing, and
-    `manages: true` in the panel list of a [delegated token](delegation.md).
-    When the dialog closes, the frame posts
-    `{ type: "wotbot:sharing-closed", saved: true | false }` to your page. Check
-    that the message comes from your frame.
 
 `/mcp/assistant` implements [MCP Apps](https://modelcontextprotocol.io/extensions/apps):
 `ask_wotbot`, `task_get`, `task_resume`, `artifact_get` and `panel_get` point at one fixed

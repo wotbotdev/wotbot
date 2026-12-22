@@ -73,7 +73,11 @@ export async function GET(req: NextRequest, context: RouteContext) {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'private, no-store, max-age=0',
       'x-content-type-options': 'nosniff',
-      'referrer-policy': 'no-referrer',
+      // OpenStreetMap refuses tiles to pages that do not say where they are.
+      // The host names the panel, which opens it to nobody. The ticket in the
+      // address is never sent. Views stay silent: their link is their access.
+      'referrer-policy':
+        grant.viewToken === null ? 'strict-origin' : 'no-referrer',
       'content-security-policy': PANEL_CSP,
     },
   });

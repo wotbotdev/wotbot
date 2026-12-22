@@ -317,6 +317,11 @@ def _authenticated(request: Request) -> User | None:
             ("POST", "/api/wot/runtime/read-property"),
             ("GET", "/api/panels"),
             ("POST", "/api/panels/embed"),
+            # Sharing has no effect on devices. Who may share what is checked as usual.
+            ("GET", "/api/thing-shares/{thing_id:path}"),
+            ("PUT", "/api/thing-shares/{thing_id:path}"),
+            ("GET", "/api/panels/{panel_id}/shares"),
+            ("PUT", "/api/panels/{panel_id}/shares"),
         }:
             raise HTTPException(403, "Unsupported delegated operation")
         return authenticate(request, agent=False)
