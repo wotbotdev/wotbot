@@ -24,7 +24,7 @@ async def reconcile_tenant(state, tenant_id: str) -> None:
         # Use a session lock across API replicas. No open transaction while
         # cancelling runs. A crash releases the lock.
         async with await AsyncConnection.connect(
-            psycopg_conninfo(get_settings().DATABASE_URL), autocommit=True
+            psycopg_conninfo(get_settings().registry_database_url), autocommit=True
         ) as conn:
             lock = await conn.execute(
                 "SELECT pg_try_advisory_lock(hashtextextended(%s, 18))", (tenant_id,)

@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Depends
 
-from wotbot.tenants.policy import current_policy, FEATURES
 from wotbot.auth import User
-from wotbot.auth.dependencies import require_identity, is_platform
+from wotbot.auth.dependencies import is_platform, require_identity
 from wotbot.core.api_dependencies import SessionDep
 from wotbot.core.scopes import GROUP_ADMIN_SCOPE
+from wotbot.tenants.policy import FEATURES, current_policy
 from wotbot.users.groups import administered_groups
 from wotbot.users.models import PAUSE_AFTER
 

@@ -44,7 +44,7 @@ target_metadata = Base.metadata
 
 
 def _database_url() -> str:
-    return sqlalchemy_url(get_settings().DATABASE_URL)
+    return sqlalchemy_url(get_settings().registry_database_url)
 
 
 def run_migrations_offline() -> None:

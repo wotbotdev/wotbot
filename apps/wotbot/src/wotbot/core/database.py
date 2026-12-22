@@ -1,4 +1,3 @@
-from collections.abc import Iterator
 from functools import lru_cache
 from typing import Any
 
@@ -35,7 +34,7 @@ def get_connection_pool() -> ConnectionPool[DatabaseConnection]:
     tenant's rows. Application code uses the ORM session factory instead.
     """
     return ConnectionPool(
-        conninfo=psycopg_conninfo(get_settings().DATABASE_URL),
+        conninfo=psycopg_conninfo(get_settings().registry_database_url),
         kwargs={"row_factory": dict_row},
         min_size=1,
         max_size=10,
@@ -48,7 +47,7 @@ def get_sqlalchemy_engine() -> Engine:
     """Runtime engine. Its connections act as the row-level security role."""
     from wotbot.tenants.rls import install_app_role
 
-    engine = create_engine(sqlalchemy_url(get_settings().DATABASE_URL), pool_pre_ping=True)
+    engine = create_engine(sqlalchemy_url(get_settings().registry_database_url), pool_pre_ping=True)
     install_app_role(engine)
     return engine
 
@@ -64,19 +63,6 @@ def get_session_factory() -> sessionmaker[Session]:
     return factory
 
 
-def get_connection() -> Iterator[DatabaseConnection]:
-    """FastAPI dependency yielding a pooled Postgres connection."""
-    with get_connection_pool().connection() as connection:
-        yield connection
-
-
-def get_session() -> Iterator[Session]:
-    """FastAPI dependency yielding a SQLAlchemy ORM session."""
-    session_factory = get_session_factory()
-    with session_factory() as session:
-        yield session
-
-
 def _run_alembic_upgrade() -> None:
     from importlib.resources import files
 
@@ -87,7 +73,7 @@ def _run_alembic_upgrade() -> None:
     # they sit next to the code in every install mode. The ini resolves
     # ``script_location`` via ``%(here)s``, so no path overrides are needed.
     config = Config(str(files("wotbot") / "alembic.ini"))
-    with psycopg.connect(psycopg_conninfo(get_settings().DATABASE_URL)) as connection:
+    with psycopg.connect(psycopg_conninfo(get_settings().registry_database_url)) as connection:
         connection.execute("SELECT pg_advisory_lock(%s, %s)", _MIGRATION_LOCK_KEY)
         try:
             _refuse_unknown_schema(connection, config)

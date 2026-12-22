@@ -79,9 +79,11 @@ class SandboxWotClientAccessTestCase(unittest.TestCase):
     def test_without_a_token_there_is_no_device_access(self) -> None:
         calls = []
         client = SandboxWotClient("http://wotbot:8123", calls.append)
-        with patch("requests.post") as post:
-            with self.assertRaisesRegex(RuntimeError, "no access to devices"):
-                client.invoke_action("urn:lamp", "toggle")
+        with (
+            patch("requests.post") as post,
+            self.assertRaisesRegex(RuntimeError, "no access to devices"),
+        ):
+            client.invoke_action("urn:lamp", "toggle")
         post.assert_not_called()
         self.assertEqual([call["ok"] for call in calls], [False])
 

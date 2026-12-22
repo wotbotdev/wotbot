@@ -84,7 +84,7 @@ def test_the_schema_has_one_line_of_revisions() -> None:
 
 @pytest.mark.parametrize("stamped, refused", [("0020_remove_jobs", True), ("0001_initial", False)])
 def test_databases_of_older_versions_are_refused(integration_environment, stamped, refused) -> None:
-    with psycopg.connect(psycopg_conninfo(get_settings().DATABASE_URL)) as connection:
+    with psycopg.connect(psycopg_conninfo(get_settings().registry_database_url)) as connection:
         # A temporary table shadows the real one for this connection only.
         connection.execute("CREATE TEMP TABLE alembic_version (version_num text)")
         connection.execute("INSERT INTO alembic_version VALUES (%s)", (stamped,))

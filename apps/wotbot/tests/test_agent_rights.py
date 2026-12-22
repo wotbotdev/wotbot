@@ -23,6 +23,7 @@ from wotbot.auth.models import User
 from wotbot.catalog.sharing import ThingNotUsableError
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.scopes import API_KEY_SCOPES, ROLE_SCOPES
+from wotbot.core.settings import Settings
 from wotbot.mcp.server import MCPToolRuntime, assistant_tools
 
 MEMBER = Actor(scopes=frozenset(ROLE_SCOPES["member"]), user_id="u-member")
@@ -98,7 +99,7 @@ def test_a_refused_call_does_nothing_and_says_why() -> None:
 
 
 def test_operating_a_thing_shared_only_to_view_is_refused_before_the_runtime() -> None:
-    client = WotRuntimeClient(SimpleNamespace(wot_runtime_url="http://runtime.test"))
+    client = WotRuntimeClient(Settings(_env_file=None, wot_runtime_url="http://runtime.test"))
     view_only = ThingNotUsableError(
         "Thing 'urn:lamp' is shared with the person you act for to view"
     )

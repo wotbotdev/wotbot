@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import unittest
-from unittest.mock import patch
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
@@ -14,8 +14,8 @@ from sqlalchemy import select, text, update
 
 from tests.tenant_helpers import reset_tenants
 from wotbot.api_keys.models import ApiKey
-from wotbot.api_keys.store import create_api_key
 from wotbot.api_keys.router import router as api_keys_router
+from wotbot.api_keys.store import create_api_key
 from wotbot.auth.router import router as me_router
 from wotbot.catalog.router import router as things_router
 from wotbot.catalog.sharing import Share, replace_shares

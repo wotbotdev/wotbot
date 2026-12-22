@@ -23,7 +23,7 @@ class FakeEmbeddings(Embeddings):
             float(lowered.count("temperature") + lowered.count("temp")),
             float(lowered.count("humidity")),
             float(len(lowered.split())),
-        ] + [0.0] * (get_settings().SEARCH_VECTOR_DIMENSIONS - 4)
+        ] + [0.0] * (get_settings().search_vector_dimensions - 4)
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [self._embed(text) for text in texts]
@@ -67,7 +67,7 @@ def test_summary_prompt_does_not_assume_a_home_or_physical_installation():
 async def test_pgvector_search_vector_store_round_trip():
     store = SearchVectorStore(
         embeddings=FakeEmbeddings(),
-        embedding_dimensions=get_settings().SEARCH_VECTOR_DIMENSIONS,
+        embedding_dimensions=get_settings().search_vector_dimensions,
     )
     thing_id = "urn:thing:alpha"
     await store.replace_thing_chunks(
@@ -101,7 +101,7 @@ async def test_pgvector_search_vector_store_round_trip():
 async def test_pgvector_store_preserves_empty_list_metadata_values():
     store = SearchVectorStore(
         embeddings=FakeEmbeddings(),
-        embedding_dimensions=get_settings().SEARCH_VECTOR_DIMENSIONS,
+        embedding_dimensions=get_settings().search_vector_dimensions,
     )
     thing_id = "urn:thing:empty-meta"
 

@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Protocol
 
 from wotbot.tenants.context import (
-    bind_platform,
     bind_all_tenants,
+    bind_platform,
     bind_tenant,
 )
 

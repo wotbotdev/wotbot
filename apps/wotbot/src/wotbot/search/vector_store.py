@@ -11,10 +11,10 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.core.database import get_session_factory
 from wotbot.search.models import SearchIndexChunk
 from wotbot.tenants import current_tenant_id, tenant_key
+from wotbot.tenants.policy import refresh as refresh_policy
 
 
 @dataclass(frozen=True)

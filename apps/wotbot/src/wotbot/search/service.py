@@ -9,10 +9,10 @@ from sqlalchemy.orm import Session
 
 from wotbot.catalog.store import get_thing
 from wotbot.core.config import Settings
-from wotbot.tenants.policy import refresh
-from wotbot.tenants.profiles import signature, resolve
 from wotbot.search.embeddings import create_openai_embeddings
 from wotbot.search.vector_store import SearchVectorStore
+from wotbot.tenants.policy import refresh
+from wotbot.tenants.profiles import resolve, signature
 
 logger = logging.getLogger(__name__)
 
@@ -34,16 +34,16 @@ class ThingSearchService:
         self._profiles: dict[str, ThingSearchService] = {}
         self._embeddings = (
             create_openai_embeddings(
-                base_url=self._settings.OPENAI_EMBEDDING_API_BASE_URL,
-                api_key=self._settings.OPENAI_EMBEDDING_API_KEY,
-                model=self._settings.OPENAI_EMBEDDING_MODEL,
+                base_url=self._settings.openai_embedding_api_base_url,
+                api_key=self._settings.openai_embedding_api_key,
+                model=self._settings.openai_embedding_model,
             )
-            if self._settings.OPENAI_EMBEDDING_API_KEY
+            if self._settings.openai_embedding_api_key
             else None
         )
         self._vector_store = SearchVectorStore(
             embeddings=self._embeddings,
-            embedding_dimensions=self._settings.SEARCH_VECTOR_DIMENSIONS,
+            embedding_dimensions=self._settings.search_vector_dimensions,
         )
 
     async def search(self, query: str, k: int = 5) -> list[dict[str, Any]]:

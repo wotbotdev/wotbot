@@ -202,7 +202,7 @@ class SameThingIdTestCase(unittest.TestCase):
 
     def test_the_search_index_has_both(self) -> None:
         self._lamps()
-        dimensions = get_settings().SEARCH_VECTOR_DIMENSIONS
+        dimensions = get_settings().search_vector_dimensions
         embeddings = AsyncMock()
         embeddings.aembed_documents.return_value = [[1.0] + [0.0] * (dimensions - 1)]
         store = SearchVectorStore(

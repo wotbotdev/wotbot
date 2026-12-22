@@ -256,6 +256,6 @@ def main(argv: list[str]) -> None:
 
 if __name__ == "__main__":
     # Run the imported module, not this __main__ copy of it.
-    from code_executor.worker import main as _main
+    from code_executor.worker import main as _main  # noqa: PLW0406
 
     _main(sys.argv[1:])

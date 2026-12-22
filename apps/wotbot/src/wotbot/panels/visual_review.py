@@ -11,10 +11,10 @@ from typing import Literal
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.core.llm import make_llm
 from wotbot.core.settings import Settings
 from wotbot.panels.evidence import BrowserValidation, decode_screenshot
+from wotbot.tenants.policy import refresh as refresh_policy
 
 logger = logging.getLogger(__name__)
 REVIEW_SECONDS = 30

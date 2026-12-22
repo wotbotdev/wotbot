@@ -7,7 +7,6 @@ import aiohttp
 
 from wotbot.auth.actor import OPERATOR, current_actor
 from wotbot.catalog.sharing import require_usable_thing, require_writable_property
-from wotbot.clients._base import setting_value as _setting_value
 from wotbot.core.config import Settings
 from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.thing_ids import (
@@ -65,44 +64,16 @@ def _with_plain_ids(answer: dict[str, Any]) -> dict[str, Any]:
 class WotRuntimeClient:
     """Calls the WoT runtime, which knows Things of all tenants by internal IDs."""
 
-    def __init__(self, settings: Settings | Any) -> None:
-        self._base_url = str(
-            _setting_value(
-                settings,
-                "WOT_RUNTIME_URL",
-                "wot_runtime_url",
-                default="http://localhost:3003",
-            )
-        ).rstrip("/")
-        token = _setting_value(
-            settings,
-            "WOT_RUNTIME_API_TOKEN",
-            "wot_runtime_api_token",
-        )
+    def __init__(self, settings: Settings) -> None:
+        self._base_url = settings.wot_runtime_url.rstrip("/")
+        token = settings.wot_runtime_api_token
         self._headers = {"Authorization": f"Bearer {token}"} if token else {}
-        self._default_timeout = aiohttp.ClientTimeout(
-            total=_setting_value(
-                settings,
-                "WOT_RUNTIME_TIMEOUT_SECONDS",
-                "wot_runtime_timeout_seconds",
-                default=15,
-            )
-        )
+        self._default_timeout = aiohttp.ClientTimeout(total=settings.wot_runtime_timeout_seconds)
         self._subscription_timeout = aiohttp.ClientTimeout(
-            total=_setting_value(
-                settings,
-                "WOT_RUNTIME_SUBSCRIPTION_TIMEOUT_SECONDS",
-                "wot_runtime_subscription_timeout_seconds",
-                default=20,
-            )
+            total=settings.wot_runtime_subscription_timeout_seconds
         )
         self._action_timeout = aiohttp.ClientTimeout(
-            total=_setting_value(
-                settings,
-                "WOT_RUNTIME_ACTION_TIMEOUT_SECONDS",
-                "wot_runtime_action_timeout_seconds",
-                default=135,
-            )
+            total=settings.wot_runtime_action_timeout_seconds
         )
 
     async def get_runtime_health(self) -> dict[str, Any]:

@@ -33,6 +33,7 @@ from wotbot.core.database import (
 from wotbot.discovery.errors import (
     CredentialChallengeError,
     SourceAuthenticationError,
+    SourceProtocolError,
     StaleCandidateError,
 )
 from wotbot.discovery.models import (
@@ -517,6 +518,8 @@ def test_a_refresh_needs_a_source_that_answers(api) -> None:
     response = api.preview(thing_id)
     assert response.status_code == 502
     assert "internal" not in response.text
+    api.provider.fails = SourceProtocolError("The source sent an unusable answer")
+    assert api.preview(thing_id).status_code == 502
     api.provider.fails = None
     with patch.dict(PROVIDERS, clear=True):
         assert api.preview(thing_id).status_code == 502

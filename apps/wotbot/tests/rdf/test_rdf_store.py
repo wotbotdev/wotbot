@@ -5,7 +5,6 @@ import pytest
 from wotbot.catalog.validation import validate_document
 from wotbot.rdf.contexts import expand_cached_jsonld_contexts
 from wotbot.rdf.iris import RDF_THING_GRAPH_PREFIX, thing_graph_iri
-from wotbot.rdf.runtime import RdfStreamConfig
 from wotbot.rdf.schema import AFFORDANCE_QUERY, summarize_schema
 from wotbot.rdf.store import RdfStoreService, sparql_query_kind
 
@@ -385,27 +384,6 @@ async def test_rdf_store_reindex_reports_invalid_things_without_blocking_valid_o
         limit=10,
     )
     assert _values(response, "name") == ["Alpha"]
-
-
-def test_rdf_stream_config_reads_settings_values():
-    class Settings:
-        THING_EVENTS_STREAM = "thing_events"
-        RDF_EVENTS_GROUP = "rdf_group"
-        RDF_EVENTS_CONSUMER = "consumer_a"
-        RDF_EVENTS_BATCH_SIZE = 25
-        RDF_EVENTS_POLL_BLOCK_MS = 3000
-        RDF_EVENTS_CLAIM_IDLE_MS = 45000
-        RDF_EVENTS_RETRY_SECONDS = 7
-
-    assert RdfStreamConfig.from_settings(Settings()) == RdfStreamConfig(
-        stream="thing_events",
-        group="rdf_group",
-        consumer="consumer_a",
-        batch_size=25,
-        poll_block_ms=3000,
-        claim_idle_ms=45000,
-        retry_seconds=7,
-    )
 
 
 @pytest.mark.anyio

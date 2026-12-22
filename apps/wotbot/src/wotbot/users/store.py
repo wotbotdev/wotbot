@@ -13,13 +13,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from wotbot.core.time import utc_now
 from wotbot.core.config import get_settings
+from wotbot.core.time import utc_now
+from wotbot.tenants.context import all_tenants_scope, current_tenant_id
 from wotbot.tenants.models import Tenant
 from wotbot.tenants.routing import BrowserRoute
-from wotbot.users.providers import registry, provider_version
-from wotbot.tenants.context import all_tenants_scope, current_tenant_id
 from wotbot.users.models import UserAccount, UserRecord, UserSession, to_record
+from wotbot.users.providers import provider_version, registry
 from wotbot.users.sealing import seal
 
 SESSION_TOKEN_PREFIX = "wbs_"

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from fastapi import Request
 from sqlalchemy import DateTime, Text, text
-from sqlalchemy.orm import Mapped, mapped_column, Session
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from wotbot.auth.models import User
 from wotbot.core.orm import Base

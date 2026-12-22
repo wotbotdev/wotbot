@@ -90,7 +90,7 @@ class TenantSearchTestCase(unittest.TestCase):
         with self.sessions() as session, session.begin():
             for tenant_id in ("alpha", "beta"):
                 create_tenant(session, tenant_id=tenant_id, title=tenant_id)
-        self.dimensions = get_settings().SEARCH_VECTOR_DIMENSIONS
+        self.dimensions = get_settings().search_vector_dimensions
         self.store = SearchVectorStore(
             embeddings=_HashEmbeddings(self.dimensions),
             embedding_dimensions=self.dimensions,

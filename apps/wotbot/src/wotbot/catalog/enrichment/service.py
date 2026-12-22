@@ -6,7 +6,6 @@ from typing import Any
 from fastapi import HTTPException
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.catalog.enrichment.config import EnrichmentConfig
 from wotbot.catalog.enrichment.models import (
     AffordanceAnnotation,
@@ -23,6 +22,7 @@ from wotbot.catalog.enrichment.vocab import (
     unknown_proposal_iris,
 )
 from wotbot.catalog.validation import validate_document
+from wotbot.tenants.policy import refresh as refresh_policy
 
 
 class EnrichmentError(RuntimeError):

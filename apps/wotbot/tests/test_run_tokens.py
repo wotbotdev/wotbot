@@ -13,9 +13,9 @@ from fastapi.testclient import TestClient
 
 from tests.tenant_helpers import reset_tenants
 from wotbot.api.wot_runtime import router as runtime_router
-from wotbot.catalog.router import router as catalog_router
 from wotbot.auth.actor import OPERATOR, Actor
 from wotbot.auth.run_tokens import RunToken, RunTokens, resolve_run_token
+from wotbot.catalog.router import router as catalog_router
 from wotbot.catalog.sharing import Share, replace_shares
 from wotbot.catalog.store import create_thing
 from wotbot.clients.wot_runtime import WotRuntimeClient

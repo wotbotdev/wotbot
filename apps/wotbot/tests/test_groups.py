@@ -35,8 +35,8 @@ from wotbot.search.vector_store import SearchIndexDocument, SearchVectorStore
 from wotbot.tenants import tenant_scope
 from wotbot.tenants.store import delete_tenant
 from wotbot.tenants.visibility import ThingNotVisibleError, visible_thing_ids
-from wotbot.users.groups import add_member, create_group, delete_group, remove_member
 from wotbot.users.group_router import router as groups_router
+from wotbot.users.groups import add_member, create_group, delete_group, remove_member
 from wotbot.users.router import router as users_router
 from wotbot.users.store import create_user
 
@@ -145,7 +145,7 @@ class GroupSharingTestCase(GroupTestCase):
         self.assertEqual(runtime.await_count, 1)
 
     def test_search_follows_group_shares(self) -> None:
-        dimensions = get_settings().SEARCH_VECTOR_DIMENSIONS
+        dimensions = get_settings().search_vector_dimensions
         store = SearchVectorStore(
             embeddings=_HashEmbeddings(dimensions),
             embedding_dimensions=dimensions,

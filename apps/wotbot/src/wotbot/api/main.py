@@ -119,7 +119,7 @@ async def lifespan(app: FastAPI):
 
         async with _checkpoint_saver_context(
             settings=settings,
-            registry_database_url=registry_settings.DATABASE_URL,
+            registry_database_url=registry_settings.registry_database_url,
         ) as saver:
             logger.info("Using LangGraph Postgres saver for checkpoints")
             checkpointer = saver

@@ -345,8 +345,10 @@ class CredentialsTestCase(GroupAdminCase):
         self.assertEqual(self._sql(self.lea, "UPDATE thing_credentials SET scheme = 'x'"), 1)
         for statement in (
             f"UPDATE thing_credentials SET thing_id = '{WEIR}', security_name = 'x'",
-            "INSERT INTO thing_credentials (id, tenant_id, thing_id, security_name, scheme, "
-            f"credentials) VALUES ('c', 'alpha', '{WEIR}', 'x', 'basic', '{{}}')",
+            (
+                "INSERT INTO thing_credentials (id, tenant_id, thing_id, security_name, scheme, "
+                f"credentials) VALUES ('c', 'alpha', '{WEIR}', 'x', 'basic', '{{}}')"
+            ),
         ):
             with self.subTest(statement):
                 with self.assertRaisesRegex(DBAPIError, "row-level security"):
@@ -490,8 +492,8 @@ class LimitsTestCase(GroupAdminCase):
 
     def test_the_rights_end_at_once(self) -> None:
         lea = self.ids["lea"]
-        demote = lambda session: set_group_admin(session, self.lakeside, lea, False)  # noqa: E731
-        leave = lambda session: remove_member(session, self.lakeside, lea)  # noqa: E731
+        demote = lambda session: set_group_admin(session, self.lakeside, lea, False)
+        leave = lambda session: remove_member(session, self.lakeside, lea)
         for end in (demote, leave):
             with self.subTest(end):
                 self._change_as_operator(end)
@@ -551,8 +553,10 @@ class LimitsTestCase(GroupAdminCase):
         for statement in (
             "UPDATE group_members SET is_admin = true",
             f"UPDATE group_members SET group_id = '{self.riverside}'",
-            "INSERT INTO group_members (tenant_id, group_id, user_id, is_admin) VALUES "
-            f"('alpha', '{self.riverside}', '{self.ids['lea']}', true)",
+            (
+                "INSERT INTO group_members (tenant_id, group_id, user_id, is_admin) VALUES "
+                f"('alpha', '{self.riverside}', '{self.ids['lea']}', true)"
+            ),
             "UPDATE user_groups SET name = 'mine'",
             "INSERT INTO user_groups (id, tenant_id, name) VALUES ('g', 'alpha', 'G')",
         ):

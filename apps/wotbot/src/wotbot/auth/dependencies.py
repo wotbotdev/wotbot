@@ -11,14 +11,14 @@ from wotbot.auth.providers import (
     get_current_user,
     get_session_user_from_token,
 )
-from wotbot.users.store import SESSION_TOKEN_PREFIX
+from wotbot.tenants.audit import denied
 from wotbot.tenants.binding import (
     TENANT_HEADER,
     bind_principal_tenant,
 )
-from wotbot.tenants.routing import browser_route
 from wotbot.tenants.policy import authorize_request
-from wotbot.tenants.audit import denied
+from wotbot.tenants.routing import browser_route
+from wotbot.users.store import SESSION_TOKEN_PREFIX
 
 
 async def require_identity(

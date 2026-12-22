@@ -339,130 +339,148 @@ class MCPToolRuntime(MCPServerRuntime):
         try:
             if len(json.dumps(arguments)) > 1_000_000:
                 raise ValueError("Request is too large")
-            owner = user.api_key_id
-            if name == "panel_get":
-                panel = await asyncio.to_thread(
-                    get_panel, actor_for(user), arguments["panelId"], self.settings
-                )
-                return await self._result(panel)
-            if name == "panel_search":
-                query = arguments.get("query", "").strip()
-                thing_id = arguments.get("thingId")
-                # Keep the cursor bounded even for long Thing identifiers.
-                purpose = (
-                    "panels:" + hashlib.sha256(json.dumps([query, thing_id]).encode()).hexdigest()
-                )
-                panels, more = await asyncio.to_thread(
-                    search_panels,
-                    actor_for(user),
-                    query=query,
-                    thing_id=thing_id,
-                    before=self._cursor(arguments.get("cursor"), owner, purpose),
-                    limit=int(arguments.get("limit", 20)),
-                )
-                cursor = (
-                    encode_cursor(
-                        [
-                            owner,
-                            self.profile,
-                            purpose,
-                            panels[-1]["updatedAt"],
-                            panels[-1]["panelId"],
-                        ]
-                    )
-                    if more
-                    else None
-                )
-                return await self._result({"panels": panels, "nextCursor": cursor})
-            if name == "artifact_get":
-                record = await self.artifact_store.get(arguments["artifactId"], owner=owner)
-                descriptor = await self._artifact(owner, record)
-                return await self._result(descriptor, [descriptor], records={record.id: record})
-            if name == "artifact_list":
-                purpose = json.dumps(
-                    ["artifacts", arguments.get("taskId"), arguments.get("contextId")]
-                )
-                page = await self.artifact_store.list_artifacts(
-                    owner=owner,
-                    task_id=arguments.get("taskId"),
-                    context_id=arguments.get("contextId"),
-                    before=self._cursor(arguments.get("cursor"), owner, purpose),
-                )
-                descriptors = []
-                for row in page.items:
-                    try:
-                        descriptors.append(await self._artifact(owner, row))
-                    except ValueError:
-                        descriptors.append(
-                            {"artifactId": row.id, "name": row.name, "expired": True}
-                        )
-                return await self._result(
-                    {
-                        "artifacts": descriptors,
-                        "nextCursor": self._next(page.items[-1], owner, purpose)
-                        if page.has_more
-                        else None,
-                    }
-                )
-            runtime = self.runtime
-            if name == "task_list":
-                tasks, total, cursor = await asyncio.to_thread(
-                    runtime.store.list,
-                    owner,
-                    TaskQuery(
-                        context_id=arguments.get("contextId", ""),
-                        page_token=arguments.get("cursor", ""),
-                    ),
-                )
-                snapshots, _ = await self._snapshots(owner, tasks)
-                return await self._result(
-                    {
-                        "tasks": snapshots,
-                        "total": total,
-                        "nextCursor": cursor or None,
-                    }
-                )
-            if name == "task_cancel":
-                task = await asyncio.shield(runtime.cancel(owner, arguments["taskId"]))
-            elif name == "task_get":
-                task = await runtime.wait(
-                    owner, arguments["taskId"], arguments.get("waitSeconds", 0)
-                )
-            else:
-                if name == "task_resume":
-                    message = {
-                        "messageId": arguments["requestId"],
-                        "role": "ROLE_USER",
-                        "taskId": arguments["taskId"],
-                        "parts": [{"data": reply} for reply in arguments["replies"]],
-                    }
-                else:
-                    message = {
-                        "messageId": arguments["requestId"],
-                        "role": "ROLE_USER",
-                        "parts": [],
-                    }
-                    if arguments.get("contextId"):
-                        message["contextId"] = arguments["contextId"]
-                    if "message" in arguments:
-                        message["parts"].append({"text": arguments["message"]})
-                    if "data" in arguments:
-                        message["parts"].append({"data": arguments["data"]})
-                request = {"message": message, "origin": "mcp:" + self.profile}
-                admission = await asyncio.shield(runtime.admit(owner, request))
-                task = await runtime.wait(
-                    owner, admission.task.id, arguments.get("waitSeconds", 25)
-                )
-            snapshots, records = await self._snapshots(owner, [task])
-            snapshot = snapshots[0]
-            return await self._result(
-                snapshot,
-                snapshot["artifacts"],
-                records=records,
-                error=snapshot["status"] in {"failed", "rejected"},
-            )
+            handlers = {
+                "ask_wotbot": self._ask,
+                "task_resume": self._task_resume,
+                "task_get": self._task_get,
+                "task_cancel": self._task_cancel,
+                "task_list": self._task_list,
+                "panel_get": self._panel_get,
+                "panel_search": self._panel_search,
+                "artifact_get": self._artifact_get,
+                "artifact_list": self._artifact_list,
+            }
+            return await handlers[name](user, arguments)
         except (ValueError, AgentError, PermissionError) as error:
             return tool_error(str(error))
+
+    async def _panel_get(self, user, arguments):
+        panel = await asyncio.to_thread(
+            get_panel, actor_for(user), arguments["panelId"], self.settings
+        )
+        return await self._result(panel)
+
+    async def _panel_search(self, user, arguments):
+        owner = user.api_key_id
+        query = arguments.get("query", "").strip()
+        thing_id = arguments.get("thingId")
+        # Keep the cursor bounded even for long Thing identifiers.
+        purpose = "panels:" + hashlib.sha256(json.dumps([query, thing_id]).encode()).hexdigest()
+        panels, more = await asyncio.to_thread(
+            search_panels,
+            actor_for(user),
+            query=query,
+            thing_id=thing_id,
+            before=self._cursor(arguments.get("cursor"), owner, purpose),
+            limit=int(arguments.get("limit", 20)),
+        )
+        cursor = (
+            encode_cursor(
+                [
+                    owner,
+                    self.profile,
+                    purpose,
+                    panels[-1]["updatedAt"],
+                    panels[-1]["panelId"],
+                ]
+            )
+            if more
+            else None
+        )
+        return await self._result({"panels": panels, "nextCursor": cursor})
+
+    async def _artifact_get(self, user, arguments):
+        owner = user.api_key_id
+        record = await self.artifact_store.get(arguments["artifactId"], owner=owner)
+        descriptor = await self._artifact(owner, record)
+        return await self._result(descriptor, [descriptor], records={record.id: record})
+
+    async def _artifact_list(self, user, arguments):
+        owner = user.api_key_id
+        purpose = json.dumps(["artifacts", arguments.get("taskId"), arguments.get("contextId")])
+        page = await self.artifact_store.list_artifacts(
+            owner=owner,
+            task_id=arguments.get("taskId"),
+            context_id=arguments.get("contextId"),
+            before=self._cursor(arguments.get("cursor"), owner, purpose),
+        )
+        descriptors = []
+        for row in page.items:
+            try:
+                descriptors.append(await self._artifact(owner, row))
+            except ValueError:
+                descriptors.append({"artifactId": row.id, "name": row.name, "expired": True})
+        return await self._result(
+            {
+                "artifacts": descriptors,
+                "nextCursor": self._next(page.items[-1], owner, purpose) if page.has_more else None,
+            }
+        )
+
+    async def _task_list(self, user, arguments):
+        owner = user.api_key_id
+        tasks, total, cursor = await asyncio.to_thread(
+            self.runtime.store.list,
+            owner,
+            TaskQuery(
+                context_id=arguments.get("contextId", ""),
+                page_token=arguments.get("cursor", ""),
+            ),
+        )
+        snapshots, _ = await self._snapshots(owner, tasks)
+        return await self._result(
+            {
+                "tasks": snapshots,
+                "total": total,
+                "nextCursor": cursor or None,
+            }
+        )
+
+    async def _task_cancel(self, user, arguments):
+        owner = user.api_key_id
+        task = await asyncio.shield(self.runtime.cancel(owner, arguments["taskId"]))
+        return await self._task_result(owner, task)
+
+    async def _task_get(self, user, arguments):
+        owner = user.api_key_id
+        task = await self.runtime.wait(owner, arguments["taskId"], arguments.get("waitSeconds", 0))
+        return await self._task_result(owner, task)
+
+    async def _ask(self, user, arguments):
+        message = {"messageId": arguments["requestId"], "role": "ROLE_USER", "parts": []}
+        if arguments.get("contextId"):
+            message["contextId"] = arguments["contextId"]
+        if "message" in arguments:
+            message["parts"].append({"text": arguments["message"]})
+        if "data" in arguments:
+            message["parts"].append({"data": arguments["data"]})
+        return await self._send(user.api_key_id, message, arguments)
+
+    async def _task_resume(self, user, arguments):
+        message = {
+            "messageId": arguments["requestId"],
+            "role": "ROLE_USER",
+            "taskId": arguments["taskId"],
+            "parts": [{"data": reply} for reply in arguments["replies"]],
+        }
+        return await self._send(user.api_key_id, message, arguments)
+
+    async def _send(self, owner, message, arguments):
+        runtime = self.runtime
+        request = {"message": message, "origin": "mcp:" + self.profile}
+        admission = await asyncio.shield(runtime.admit(owner, request))
+        task = await runtime.wait(owner, admission.task.id, arguments.get("waitSeconds", 25))
+        return await self._task_result(owner, task)
+
+    async def _task_result(self, owner, task):
+        snapshots, records = await self._snapshots(owner, [task])
+        snapshot = snapshots[0]
+        return await self._result(
+            snapshot,
+            snapshot["artifacts"],
+            records=records,
+            error=snapshot["status"] in {"failed", "rejected"},
+        )
 
     async def _artifact(self, owner, record):
         descriptor = await self.downloads.descriptor(owner, record)

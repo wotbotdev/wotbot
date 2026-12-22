@@ -144,7 +144,7 @@ async def registry_health() -> dict[str, Any]:
     return {
         "status": "ok",
         "product": "wot_registry",
-        "rest_base_url": get_registry_settings().REGISTRY_PUBLIC_URL,
+        "rest_base_url": get_registry_settings().registry_public_url,
     }
 
 

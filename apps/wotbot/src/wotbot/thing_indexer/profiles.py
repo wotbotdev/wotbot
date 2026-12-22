@@ -189,7 +189,7 @@ class TenantIndexer:
             # A dedicated connection holds only an advisory lock, never an open
             # transaction, during inference. A crashed worker releases it.
             async with await AsyncConnection.connect(
-                psycopg_conninfo(self.settings.DATABASE_URL), autocommit=True
+                psycopg_conninfo(self.settings.registry_database_url), autocommit=True
             ) as conn:
                 lock = await conn.execute(
                     "SELECT pg_try_advisory_lock(hashtextextended(%s, 17))", (tenant_id,)

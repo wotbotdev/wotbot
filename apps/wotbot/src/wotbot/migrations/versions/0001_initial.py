@@ -46,7 +46,7 @@ _DIMENSIONS_PLACEHOLDER = "__VECTOR_DIMENSIONS__"
 def _app_role() -> str:
     """The row-level security role of this database (see docs/administration/tenants.md)."""
     if op.get_context().as_sql:
-        database = sa.make_url(sqlalchemy_url(get_settings().DATABASE_URL)).database or ""
+        database = sa.make_url(sqlalchemy_url(get_settings().registry_database_url)).database or ""
     else:
         database = op.get_bind().scalar(sa.text("SELECT current_database()"))
     # Names longer than 63 bytes are cut off, and others would need escaping.
@@ -99,7 +99,7 @@ def upgrade() -> None:
     schema = Path(__file__).with_suffix(".sql").read_text()
     schema = schema.replace(_ROLE_PLACEHOLDER, f'"{role}"')
     # Embeddings keep the size they were created with (see SEARCH_VECTOR_DIMENSIONS).
-    schema = schema.replace(_DIMENSIONS_PLACEHOLDER, str(int(settings.SEARCH_VECTOR_DIMENSIONS)))
+    schema = schema.replace(_DIMENSIONS_PLACEHOLDER, str(int(settings.search_vector_dimensions)))
     if op.get_context().as_sql:
         op.execute(schema)
     else:

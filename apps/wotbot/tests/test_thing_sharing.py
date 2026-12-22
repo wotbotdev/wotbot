@@ -219,7 +219,7 @@ class ThingSharingTestCase(SharedThings):
         self.assertEqual(seen, [LAMP])  # not that Mia may use the heater
 
     def test_search_and_credentials_follow_sharing(self) -> None:
-        dimensions = get_settings().SEARCH_VECTOR_DIMENSIONS
+        dimensions = get_settings().search_vector_dimensions
         store = SearchVectorStore(
             embeddings=_HashEmbeddings(dimensions),
             embedding_dimensions=dimensions,

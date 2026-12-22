@@ -18,12 +18,12 @@ from wotbot.core.time import utc_now
 from wotbot.tenants.audit import PlatformAudit, audit
 from wotbot.tenants.context import tenant_scope
 from wotbot.tenants.models import Tenant
-from wotbot.users.models import UserAccount, to_record
-from wotbot.users.router import _serialize
-from wotbot.users.providers import registry, ProviderId
-from wotbot.users.oidc import OidcError
 from wotbot.users.login import start_login
-from wotbot.users.store import reset_identity, create_user, delete_sessions_for, UserConflictError
+from wotbot.users.models import UserAccount, to_record
+from wotbot.users.oidc import OidcError
+from wotbot.users.providers import ProviderId, registry
+from wotbot.users.router import _serialize
+from wotbot.users.store import UserConflictError, create_user, delete_sessions_for, reset_identity
 
 router = APIRouter(tags=["platform"])
 Platform = Annotated[User, Depends(require_platform)]

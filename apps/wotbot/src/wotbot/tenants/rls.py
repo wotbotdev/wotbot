@@ -164,8 +164,10 @@ POLICIES: dict[tuple[str, str], Policy] = {
     ("group_members", "group_management"): (
         "restrictive",
         "all",
-        f"({_MANAGER} OR (user_id = {_CALLER}) "
-        f"OR ({_AS_GROUP_ADMIN} AND wotbot_administers_group(tenant_id, group_id)))",
+        (
+            f"({_MANAGER} OR (user_id = {_CALLER}) "
+            f"OR ({_AS_GROUP_ADMIN} AND wotbot_administers_group(tenant_id, group_id)))"
+        ),
         f"({_MANAGER})",
     ),
     ("group_members", "group_management_delete"): (

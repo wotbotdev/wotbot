@@ -401,7 +401,7 @@ class TenantAccessTestCase(unittest.TestCase):
 
         async def embed(adapter, text):
             calls.append((adapter._model, adapter._async_client.api_key, text))
-            return [1.0] * settings.SEARCH_VECTOR_DIMENSIONS
+            return [1.0] * settings.search_vector_dimensions
 
         async def documents(adapter, texts):
             return [await embed(adapter, text) for text in texts]
@@ -414,8 +414,8 @@ class TenantAccessTestCase(unittest.TestCase):
                 with tenant_scope(name):
                     await activate()
                     selected = tenant_settings(settings)
-                    self.assertEqual(selected.OPENAI_MODEL, f"llm-{name}")
-                    self.assertEqual(selected.OPENAI_API_KEY, f"secret-CHAT-{name}")
+                    self.assertEqual(selected.openai_model, f"llm-{name}")
+                    self.assertEqual(selected.openai_api_key, f"secret-CHAT-{name}")
                     return await search.search(name)
 
             try:

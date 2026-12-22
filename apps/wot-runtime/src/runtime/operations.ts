@@ -242,28 +242,6 @@ async function consumeThing(request: any): Promise<{
 }
 
 /**
- * Handles a request to retrieve a Thing Description.
- *
- * @param request The runtime request containing the thingId.
- */
-export async function handleGetThingDescription(request: any): Promise<any> {
-  const thingId = String(request?.thingId || '').trim();
-  if (!thingId) {
-    throw createRuntimeError('invalid_argument', 'thing_id is required');
-  }
-
-  const { document, hash } = await fetchThingDescription(thingId).catch((error) => {
-    throw createRuntimeError('not_found', formatError(error));
-  });
-
-  return {
-    thingId,
-    thingDescription: encodePayloadEnvelope(document, 'application/td+json'),
-    tdHash: hash,
-  };
-}
-
-/**
  * Handles a ReadProperty interaction.
  *
  * @param request The runtime request containing target and options.

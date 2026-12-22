@@ -15,17 +15,17 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StrictBool, field_va
 
 from wotbot.auth import User, require_scopes, require_user
 from wotbot.auth.dependencies import require_platform
-from wotbot.tenants.audit import audit
 from wotbot.core.api_dependencies import SessionDep
-from wotbot.threads.cleanup import close_code_sessions
 from wotbot.core.config import get_settings
-from wotbot.tenants.reconciliation import reconcile_tenant
+from wotbot.tenants import administration
+from wotbot.tenants.audit import audit
 from wotbot.tenants.context import InvalidTenantIdError, current_tenant_id
 from wotbot.tenants.models import TenantRecord
 from wotbot.tenants.policy import FEATURES, Feature, deployment_disabled
 from wotbot.tenants.profiles import profiles
-from wotbot.tenants.routing import routes
 from wotbot.tenants.prompting import invalidate_tenant_guidance
+from wotbot.tenants.reconciliation import reconcile_tenant
+from wotbot.tenants.routing import routes
 from wotbot.tenants.store import (
     TenantConflictError,
     TenantNotEmptyError,
@@ -35,8 +35,7 @@ from wotbot.tenants.store import (
     list_tenants,
     update_tenant,
 )
-
-from wotbot.tenants import administration
+from wotbot.threads.cleanup import close_code_sessions
 from wotbot.users.claims import JoinRule
 from wotbot.users.providers import ProviderId, registry
 
@@ -171,9 +170,9 @@ def create_tenant_record(
     session: SessionDep,
     _user: User = Depends(_PLATFORM),
 ) -> dict[str, Any]:
-    if get_settings().sign_in_enabled or body.oidc_provider is not None:
-        if body.oidc_provider not in registry():
-            raise HTTPException(422, "Choose a configured OIDC provider")
+    needs_provider = get_settings().sign_in_enabled or body.oidc_provider is not None
+    if needs_provider and body.oidc_provider not in registry():
+        raise HTTPException(422, "Choose a configured OIDC provider")
     try:
         record = create_tenant(
             session,

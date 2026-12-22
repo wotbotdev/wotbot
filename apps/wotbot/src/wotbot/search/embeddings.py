@@ -11,7 +11,7 @@ def create_openai_client(
 ) -> AsyncOpenAI:
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY must be set for semantic search features.")
-    return AsyncOpenAI(base_url=base_url, api_key=api_key)
+    return AsyncOpenAI(base_url=base_url or None, api_key=api_key)
 
 
 def _normalize_text(value: str) -> str:
@@ -29,8 +29,8 @@ class OpenAIEmbeddingsAdapter(Embeddings):
         if not api_key:
             raise RuntimeError("OPENAI_API_KEY must be set for semantic search features.")
         self._model = model
-        self._sync_client = OpenAI(base_url=base_url, api_key=api_key)
-        self._async_client = AsyncOpenAI(base_url=base_url, api_key=api_key)
+        self._sync_client = OpenAI(base_url=base_url or None, api_key=api_key)
+        self._async_client = AsyncOpenAI(base_url=base_url or None, api_key=api_key)
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:

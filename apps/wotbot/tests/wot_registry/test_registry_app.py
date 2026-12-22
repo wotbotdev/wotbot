@@ -63,8 +63,8 @@ def flush_outbox(client: TestClient, publisher: RecordingPublisher) -> int:
 
 
 def test_api_me_returns_authenticated_identity(authenticated_headers):
-    from wotbot.core.scopes import ROLE_SCOPES
     from wotbot.core.config import get_settings
+    from wotbot.core.scopes import ROLE_SCOPES
 
     with TestClient(app) as client:
         response = client.get("/api/me", headers=authenticated_headers)

@@ -329,16 +329,14 @@ class ExecutionEnvironment:
                 candidate = frame.f_locals.get("self")
                 if type(candidate) is frame.f_globals.get("DataFrame"):
                     table = candidate
-            elif table is not None and frame.f_code.co_name in (
-                "get_loc",
-                "_raise_if_missing",
-            ):
+            elif (
+                table is not None
+                and frame.f_code.co_name in ("get_loc", "_raise_if_missing")
                 # Both axes use Index lookups. Only diagnose the actual columns.
-                if (
-                    frame.f_locals.get("self") is table.columns
-                    and table.columns is not table.index
-                ):
-                    columns = table.columns
+                and frame.f_locals.get("self") is table.columns
+                and table.columns is not table.index
+            ):
+                columns = table.columns
         if isinstance(exc, ValidationError):
             # Keep validation input, raw data and documentation URLs private.
             errors = exc.errors(

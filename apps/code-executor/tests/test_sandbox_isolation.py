@@ -106,7 +106,11 @@ def test_code_cannot_read_the_hardened_server_and_retired_workers_are_reaped(
         """
     )
     completed = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, timeout=120
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )
     assert completed.returncode == 0, completed.stderr
     out = completed.stdout

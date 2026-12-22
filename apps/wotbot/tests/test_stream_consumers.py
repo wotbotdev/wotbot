@@ -13,9 +13,10 @@ from types import SimpleNamespace
 import pytest
 from redis.exceptions import ConnectionError, ResponseError
 
+from wotbot.core import stream_runtime
 from wotbot.core.config import get_settings
-from wotbot.core.stream_runtime import ensure_stream_group
-from wotbot.rdf import consumer as rdf_consumer
+from wotbot.core.stream_runtime import StreamConsumerState, ensure_stream_group
+from wotbot.rdf.consumer import RdfStreamConsumer
 from wotbot.thing_indexer import consumer as search_consumer
 
 
@@ -73,18 +74,16 @@ def start(request, monkeypatch):
         service = SimpleNamespace(
             process_event=process_event, start=nothing, close=nothing, maintain=nothing
         )
-        settings = get_settings()
+        settings = get_settings().model_copy(
+            update={"search_indexer_retry_seconds": 0, "rdf_events_retry_seconds": 0}
+        )
+        state = StreamConsumerState()
         if request.param == "search":
-            module = search_consumer
-            monkeypatch.setattr(module, "TenantIndexer", lambda *_args, **_kwargs: service)
-            state = module.ThingIndexerConsumerState()
-            consumer = module.ThingIndexerStreamConsumer(settings=settings, state=state)
+            monkeypatch.setattr(search_consumer, "TenantIndexer", lambda *_a, **_k: service)
+            consumer = search_consumer.ThingIndexerStreamConsumer(settings=settings, state=state)
         else:
-            module = rdf_consumer
-            state = module.RdfConsumerState()
-            consumer = module.RdfStreamConsumer(settings=settings, state=state, rdf_store=service)
-        monkeypatch.setattr(module.redis, "from_url", lambda *_a, **_k: connections.pop(0))
-        consumer._stream = SimpleNamespace(**{**vars(consumer._stream), "retry_seconds": 0})
+            consumer = RdfStreamConsumer(settings=settings, state=state, rdf_store=service)
+        monkeypatch.setattr(stream_runtime.redis, "from_url", lambda *_a, **_k: connections.pop(0))
 
         async def main() -> None:
             await asyncio.wait_for(consumer.run_forever(stop), timeout=5)
@@ -149,3 +148,23 @@ def test_only_an_existing_group_is_not_an_error() -> None:
     asyncio.run(ensure_stream_group(FakeStream(), stream="s", group="g"))
     with pytest.raises(ResponseError, match="NOPERM"):
         asyncio.run(ensure_stream_group(NoPermission(), stream="s", group="g"))
+
+
+def test_search_and_rdf_each_get_every_event(monkeypatch) -> None:
+    # Consumers of one group share its events; both indexers need all of them.
+    monkeypatch.setattr(search_consumer, "TenantIndexer", lambda *_a, **_k: None)
+    settings, state = get_settings(), StreamConsumerState()
+    search = search_consumer.ThingIndexerStreamConsumer(settings=settings, state=state)
+    rdf = RdfStreamConsumer(settings=settings, state=state, rdf_store=None)
+    assert search._config.stream == rdf._config.stream == settings.thing_events_stream
+    assert search._config.group != rdf._config.group
+
+
+def test_the_password_of_the_stream_server_is_not_logged(start, caplog, monkeypatch) -> None:
+    monkeypatch.setenv("REDIS_URL", "redis://user:hunter2@valkey:6379")
+    get_settings.cache_clear()
+    with caplog.at_level("INFO"):
+        start([FakeStream(entry("1-0", "urn:a"))], until=1)
+    get_settings.cache_clear()
+    assert "valkey:6379" in caplog.text
+    assert "hunter2" not in caplog.text

@@ -34,8 +34,8 @@ def initialize_app_state(
     app.state.orm_session_factory = session_factory
     app.state.session_factory = session_factory
     app.state.event_publisher = ValkeyThingEventStreamPublisher(
-        settings.REDIS_URL,
-        settings.THING_EVENTS_STREAM,
+        settings.redis_url,
+        settings.thing_events_stream,
     )
     app.state.thing_event_outbox_state = ThingEventOutboxPublisherState()
     app.state.thing_event_outbox_stop_event = asyncio.Event()
@@ -90,8 +90,8 @@ def start_thing_event_outbox(
         session_factory=app.state.orm_session_factory,
         publisher_getter=lambda: app.state.event_publisher,
         state=app.state.thing_event_outbox_state,
-        batch_size=settings.THING_EVENT_OUTBOX_BATCH_SIZE,
-        poll_interval_seconds=settings.THING_EVENT_OUTBOX_POLL_INTERVAL_SECONDS,
+        batch_size=settings.thing_event_outbox_batch_size,
+        poll_interval_seconds=settings.thing_event_outbox_poll_interval_seconds,
     )
     app.state.thing_event_outbox_publisher = publisher
     _start_background_task(

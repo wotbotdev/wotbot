@@ -6,10 +6,8 @@ from contextlib import suppress
 
 from wotbot.core.config import get_settings
 from wotbot.core.database import init_db
-from wotbot.thing_indexer.consumer import (
-    ThingIndexerConsumerState,
-    ThingIndexerStreamConsumer,
-)
+from wotbot.core.stream_runtime import StreamConsumerState
+from wotbot.thing_indexer.consumer import ThingIndexerStreamConsumer
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -19,7 +17,7 @@ logger = logging.getLogger("thing_indexer_consumer")
 
 async def main() -> None:
     settings = get_settings()
-    state = ThingIndexerConsumerState()
+    state = StreamConsumerState()
     stop_event = asyncio.Event()
 
     consumer = ThingIndexerStreamConsumer(

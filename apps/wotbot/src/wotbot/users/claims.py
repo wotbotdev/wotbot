@@ -18,10 +18,43 @@ MAX_VALUE_LENGTH = 512
 # About the token itself, or for people to change themselves at many providers.
 # None of them says that somebody belongs to a tenant.
 _NO_PROOF = frozenset(
-    "iss aud exp iat nbf jti sid nonce azp typ acr amr auth_time at_hash c_hash s_hash "
-    "email email_verified name given_name family_name middle_name nickname "
-    "preferred_username profile picture website gender birthdate zoneinfo locale "
-    "phone_number phone_number_verified address updated_at".split()
+    [
+        "iss",
+        "aud",
+        "exp",
+        "iat",
+        "nbf",
+        "jti",
+        "sid",
+        "nonce",
+        "azp",
+        "typ",
+        "acr",
+        "amr",
+        "auth_time",
+        "at_hash",
+        "c_hash",
+        "s_hash",
+        "email",
+        "email_verified",
+        "name",
+        "given_name",
+        "family_name",
+        "middle_name",
+        "nickname",
+        "preferred_username",
+        "profile",
+        "picture",
+        "website",
+        "gender",
+        "birthdate",
+        "zoneinfo",
+        "locale",
+        "phone_number",
+        "phone_number_verified",
+        "address",
+        "updated_at",
+    ]
 )
 
 ClaimValue = Annotated[

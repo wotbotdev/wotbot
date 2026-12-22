@@ -14,10 +14,10 @@ from wotbot.catalog.events.payloads import TENANT_EVENT_KEY
 from wotbot.catalog.models import Thing, ThingConflictError
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
-from wotbot.virtual_things.db import VirtualThing, VirtualThingBinding
 from wotbot.tenants.context import DEFAULT_TENANT_ID, all_tenants_scope, single_tenant_id
 from wotbot.tenants.orm import tenant_key
 from wotbot.tenants.thing_ids import internal_thing_id
+from wotbot.virtual_things.db import VirtualThing, VirtualThingBinding
 from wotbot.virtual_things.schemas import (
     DefineVirtualThingRequest,
     VirtualThingBindingSpec,
@@ -195,29 +195,6 @@ class VirtualThingStore:
             if row is None or (row.status != "active" and not include_disabled):
                 raise KeyError(thing_id)
             return self._definition_from_row(session, row)
-
-    def get_binding(
-        self,
-        *,
-        thing_id: str,
-        affordance_type: str,
-        affordance_name: str,
-    ) -> VirtualThingBinding:
-        with self._session_factory() as session:
-            thing = session.get(VirtualThing, tenant_key(thing_id))
-            if thing is None or thing.status != "active":
-                raise KeyError(thing_id)
-            binding = session.scalar(
-                select(VirtualThingBinding).where(
-                    VirtualThingBinding.thing_id == thing_id,
-                    VirtualThingBinding.affordance_type == affordance_type,
-                    VirtualThingBinding.affordance_name == affordance_name,
-                )
-            )
-            if binding is None:
-                raise KeyError(affordance_name)
-            session.expunge(binding)
-            return binding
 
     def get_runtime_binding(
         self,
