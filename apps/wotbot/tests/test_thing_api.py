@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -20,8 +21,11 @@ pytestmark = pytest.mark.skipif(
 
 class ThingApiTestCase(SharedThings):
     def _key(self, name: str, scopes: list[str]) -> dict[str, str]:
+        return self._issue_key(name, scopes)[0]
+
+    def _issue_key(self, name: str, scopes: list[str]) -> tuple[dict[str, str], str]:
         with tenant_scope("alpha"), self.sessions() as session:
-            _, raw = create_api_key(
+            key, raw = create_api_key(
                 session,
                 self.ids[name],
                 f"{name}'s integration",
@@ -29,7 +33,7 @@ class ThingApiTestCase(SharedThings):
                 tenant_id="alpha",
                 owner_user_id=self.ids[name],
             )
-        return {"Authorization": f"Bearer {raw}"}
+        return {"Authorization": f"Bearer {raw}"}, key.id
 
     def test_personal_api_keys_reach_things_with_their_owners_shares(self) -> None:
         # What an n8n workflow or a script would hold: a key of Mia's.
@@ -82,7 +86,8 @@ class ThingApiTestCase(SharedThings):
         self.assertEqual(runtime.await_count, 2)
 
     def test_only_the_owner_renews_a_subscription(self) -> None:
-        mia = self._key("mia", ["things:read"])
+        mia, key_id = self._issue_key("mia", ["things:read"])
+        other_key = self._key("mia", ["things:read"])
         max_ = self._key("max", ["things:read"])
         renewed: list[str] = []
 
@@ -91,7 +96,7 @@ class ThingApiTestCase(SharedThings):
                 return {
                     "exists": payload["subscription_id"] == "sub-1",
                     "thingId": LAMP,
-                    "namespace": f"user:alpha:{self.ids['mia']}",
+                    "namespace": f"key:alpha:{key_id}",
                 }
             if path == "/runtime/renew-subscription":
                 renewed.append(payload["subscription_id"])
@@ -110,6 +115,11 @@ class ThingApiTestCase(SharedThings):
                 headers=max_,
                 json={"subscription_id": "sub-1"},
             )
+            same_user = post(
+                "/api/wot/runtime/renew-subscription",
+                headers=other_key,
+                json={"subscription_id": "sub-1"},
+            )
             gone = post(
                 "/api/wot/runtime/renew-subscription",
                 headers=mia,
@@ -118,14 +128,46 @@ class ThingApiTestCase(SharedThings):
         self.assertEqual(own.status_code, 200, own.text)
         self.assertEqual(own.json(), {"renewed": True, "expiresAt": "2026-12-21T19:00:00.000Z"})
         self.assertEqual(foreign.json(), {"renewed": False})
+        self.assertEqual(same_user.json(), {"renewed": False})
         self.assertEqual(gone.json(), {"renewed": False})
         self.assertEqual(renewed, ["sub-1"])
 
     def test_an_open_event_stream_keeps_its_subscriptions_alive(self) -> None:
-        mia = self._key("mia", ["things:read"])
+        mia, key_id = self._issue_key("mia", ["things:read"])
         fake = AsyncMock()
-        fake.xread.return_value = []
+        fake.xrevrange.return_value = [("7-0", {})]
+        now = datetime(2026, 12, 21, tzinfo=UTC)
+        elapsed = 0.0
+        blocks = []
         renewed: list[str] = []
+
+        async def read(streams, *, block, count):
+            nonlocal elapsed
+            self.assertEqual(list(streams.values()), ["7-0"])
+            self.assertIn(HEATER, renewed)
+            blocks.append(block)
+            self.assertLessEqual(len(blocks), 5)
+            elapsed += block / 1000
+            if renewed.count(HEATER) == 1:
+                return []
+            return [
+                (
+                    "stream",
+                    [
+                        (
+                            "8-0",
+                            {
+                                "thing_id": HEATER,
+                                "subscription_id": HEATER,
+                                "event_type": "event_received",
+                                "payload_base64": "MQ==",
+                            },
+                        )
+                    ],
+                )
+            ]
+
+        fake.xread.side_effect = read
 
         async def runtime(_, method, path, payload=None, **kwargs):
             identifier = payload["subscription_id"]
@@ -133,25 +175,29 @@ class ThingApiTestCase(SharedThings):
                 return {
                     "exists": True,
                     "thingId": identifier,
-                    "namespace": f"user:alpha:{self.ids['mia']}",
+                    "namespace": f"key:alpha:{key_id}",
                 }
             if path == "/runtime/renew-subscription":
                 renewed.append(identifier)
-                # The lamp's subscription lapsed before the first renewal; the
-                # heater's is renewed once and then ends too.
-                return {"renewed": identifier == HEATER and renewed.count(HEATER) == 1}
+                if identifier == LAMP or renewed.count(HEATER) > 2:
+                    return {"renewed": False}
+                ttl = 120 if renewed.count(HEATER) == 1 else 4
+                expires = now + timedelta(seconds=elapsed + ttl)
+                return {"renewed": True, "expiresAt": expires.isoformat()}
             raise AssertionError(path)
 
         with (
             patch.object(WotRuntimeClient, "_request", runtime),
             patch("wotbot.api.wot_runtime.redis.from_url", return_value=fake),
-            patch("wotbot.api.wot_runtime._RENEW_INTERVAL_SECONDS", 0.0),
+            patch("wotbot.api.wot_runtime.monotonic", lambda: elapsed),
+            patch("wotbot.api.wot_runtime.utc_now", lambda: now + timedelta(seconds=elapsed)),
         ):
             response = self.client.get(
                 f"/api/wot/runtime/events?subscriptions={LAMP},{HEATER}", headers=mia
             )
         self.assertEqual(response.status_code, 200, response.text)
-        # The stream renews after every read and ends when nothing is left to renew.
         self.assertEqual(sorted(renewed[:2]), sorted([LAMP, HEATER]))
-        self.assertEqual(renewed[2:], [HEATER])
-        self.assertEqual(fake.xread.await_count, 2)
+        self.assertEqual(renewed[2:], [HEATER, HEATER])
+        self.assertEqual(blocks, [15000, 15000, 15000, 15000, 2000])
+        fake.xrevrange.assert_awaited_once()
+        self.assertIn(HEATER, response.text)

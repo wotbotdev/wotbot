@@ -24,7 +24,9 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable
-from typing import Any, TypeVar
+from datetime import datetime
+from time import monotonic
+from typing import Any
 
 import redis.asyncio as redis
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -36,6 +38,7 @@ from wotbot.auth.dependencies import require_identity, stream_guard
 from wotbot.auth.providers import get_current_user
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.settings import Settings
+from wotbot.core.time import utc_now
 from wotbot.runtime_events import decode_runtime_payload, parse_runtime_stream_fields
 from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
@@ -47,9 +50,8 @@ router = APIRouter(prefix="/api/wot/runtime", tags=["wot-runtime"])
 # Stream event types worth relaying to a live interface.
 _RELAYED_EVENT_TYPES = {"property_observed", "event_received"}
 _SSE_BLOCK_MS = 15000
-# An open event stream renews its subscriptions this often, well inside the
-# runtime's idle lease (an hour by default).
-_RENEW_INTERVAL_SECONDS = 300.0
+# Recheck readability periodically even when leases have no expiry.
+_MAX_RENEW_INTERVAL_SECONDS = 300.0
 
 
 def _runtime_client(request: Request) -> WotRuntimeClient:
@@ -113,10 +115,7 @@ class RemoveSubscriptionBody(BaseModel):
     cancellation_input_base64: str | None = None
 
 
-_T = TypeVar("_T")
-
-
-async def _call(coro: Awaitable[_T]) -> _T:
+async def _call[T](coro: Awaitable[T]) -> T:
     try:
         return await coro
     except LookupError as exc:  # Thing not visible in the caller's tenant
@@ -282,18 +281,30 @@ async def remove_subscription(
     )
 
 
-async def _renew_all(runtime: WotRuntimeClient, subscription_ids: dict[str, str]) -> None:
-    """Renew the stream's subscriptions; drop those that ended or became unreadable."""
-    for subscription_id in list(subscription_ids):
+async def _renew_all(runtime: WotRuntimeClient, subscription_ids: dict[str, str]) -> float:
+    """Drop ended subscriptions and return the earliest monotonic renewal time."""
+    # Each renewal makes its own HTTP requests. Bound concurrent connections
+    # when one stream watches many subscriptions.
+    slots = asyncio.Semaphore(8)
+
+    async def renew(subscription_id: str) -> float:
         try:
-            renewed = (await runtime.renew_subscription(subscription_id=subscription_id)).get(
-                "renewed"
-            )
-        except Exception:  # the runtime may be restarting; try again next time
+            async with slots:
+                result = await runtime.renew_subscription(subscription_id=subscription_id)
+            if not result.get("renewed"):
+                subscription_ids.pop(subscription_id, None)
+            elif expires_at := result.get("expiresAt"):
+                remaining = (datetime.fromisoformat(expires_at) - utc_now()).total_seconds()
+                # Leave half the remaining lease for transport delays and retries.
+                return monotonic() + max(0.1, remaining / 2)
+        except Exception:  # the runtime may be restarting
             logger.warning("Renewing subscription %s failed", subscription_id, exc_info=True)
-            continue
-        if not renewed:
-            subscription_ids.pop(subscription_id, None)
+            return monotonic() + 1
+        return float("inf")
+
+    next_check = monotonic() + _MAX_RENEW_INTERVAL_SECONDS
+    deadlines = await asyncio.gather(*(renew(identifier) for identifier in subscription_ids))
+    return min([next_check, *deadlines])
 
 
 async def _event_stream(
@@ -302,25 +313,29 @@ async def _event_stream(
     redis_url: str,
     stream: str,
     subscription_ids: dict[str, str],
-    runtime: WotRuntimeClient | None = None,
-    renew_interval: float = _RENEW_INTERVAL_SECONDS,
+    runtime: WotRuntimeClient,
 ):
     client = redis.from_url(redis_url, decode_responses=True)
     allowed = stream_guard(request)
-    last_id = "$"
-    loop = asyncio.get_running_loop()
-    renew_at = loop.time() + renew_interval
     try:
+        # Resolve the tail once. Reusing "$" after a timeout would skip events
+        # published during renewal, including the very first delivery.
+        tail = await client.xrevrange(stream, count=1) if subscription_ids else []
+        last_id = tail[0][0] if tail else "0-0"
         # Prime the SSE so the browser's EventSource opens promptly.
         yield ": connected\n\n"
         tenant = current_tenant_id()
+        renew_at = 0.0
         while subscription_ids and not await request.is_disconnected():
-            records = await client.xread({stream: last_id}, block=_SSE_BLOCK_MS, count=20)
+            if monotonic() >= renew_at:
+                renew_at = await _renew_all(runtime, subscription_ids)
+                if not subscription_ids:
+                    break
+            # BLOCK 0 would wait forever, even on a short lease.
+            block_ms = min(_SSE_BLOCK_MS, max(1, int((renew_at - monotonic()) * 1000)))
+            records = await client.xread({stream: last_id}, block=block_ms, count=20)
             if not await allowed():
                 break
-            if runtime is not None and loop.time() >= renew_at:
-                await _renew_all(runtime, subscription_ids)
-                renew_at = loop.time() + renew_interval
             if not records:
                 continue
             for _stream_name, entries in records:
@@ -386,7 +401,6 @@ async def events(
         stream=settings.wot_runtime_stream,
         subscription_ids=readable,
         runtime=client,
-        renew_interval=_RENEW_INTERVAL_SECONDS,
     )
     return StreamingResponse(
         generator,

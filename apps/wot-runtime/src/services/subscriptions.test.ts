@@ -6,9 +6,11 @@ import { Redis } from 'ioredis';
 import { getWotClient, shutdownWot } from '../runtime/servient.js';
 import { closeValkeyClient } from './valkey-client.js';
 import {
+  ensureEventSubscription,
   ensurePropertyObservation,
   removeSubscription,
   renewSubscription,
+  stopAllSubscriptions,
   stopExpiredSubscriptions,
   subscriptionStatus,
 } from './subscriptions.js';
@@ -27,6 +29,11 @@ before(async () => {
           type: 'number',
           observable: true,
           forms: [{ href: 'http://device/temperature', op: ['observeproperty'] }],
+        },
+      },
+      events: {
+        alarm: {
+          forms: [{ href: 'http://device/{room}/alarm', op: ['subscribeevent'] }],
         },
       },
     },
@@ -125,4 +132,48 @@ test('idle subscriptions are stopped after their lease; renewing or ensuring aga
   assert.equal(again.created, false);
   assert.ok(Date.parse(again.subscription.expiresAt) >= Date.parse(subscriptionStatus(renewedId).expiresAt!) - 1);
   await removeSubscription({ subscriptionId: renewedId });
+});
+
+function failFirstStop() {
+  const attempts: unknown[] = [];
+  const stop = async (options: unknown) => {
+    attempts.push(options);
+    if (attempts.length === 1) throw new Error('device unavailable');
+  };
+  return { attempts, stop };
+}
+
+test('a later sweep retries an expired event with its original URI variables', async (t) => {
+  const { attempts, stop } = failFirstStop();
+  t.mock.method(await getWotClient(), 'consume', async () => ({ subscribeEvent: async () => ({ stop }) }));
+  const { subscription } = await ensureEventSubscription({
+    target: { thingId: 'urn:test:subscription', affordanceName: 'alarm' },
+    uriVariables: [{ name: 'room', value: { body: Buffer.from('"office"') } }],
+    formSelector: { formIndex: 0 },
+    subscriptionInput: { body: Buffer.from('"urgent"') },
+  });
+  await waitUntilActive(subscription.subscriptionId);
+  assert.equal(await stopExpiredSubscriptions(Date.parse(subscription.expiresAt)), 1);
+  assert.equal(subscriptionStatus(subscription.subscriptionId).exists, false);
+  assert.equal(renewSubscription(subscription.subscriptionId).renewed, false);
+  const options = { uriVariables: { room: 'office' } };
+  assert.deepEqual(attempts, [options]);
+  assert.equal(await stopExpiredSubscriptions(), 0);
+  assert.deepEqual(attempts, [options, options]);
+  await stopAllSubscriptions();
+  assert.deepEqual(attempts, [options, options]);
+});
+
+test('shutdown retries a failed observation stop with its URI variables', async (t) => {
+  const { attempts, stop } = failFirstStop();
+  t.mock.method(await getWotClient(), 'consume', async () => ({ observeProperty: async () => ({ stop }) }));
+  const { subscription } = await ensurePropertyObservation({
+    target: { thingId: 'urn:test:subscription', affordanceName: 'temperature' },
+    uriVariables: [{ name: 'floor', value: { body: Buffer.from('3') } }],
+  });
+  await waitUntilActive(subscription.subscriptionId);
+  assert.equal(await stopExpiredSubscriptions(Date.parse(subscription.expiresAt)), 1);
+  await stopAllSubscriptions();
+  const options = { uriVariables: { floor: 3 } };
+  assert.deepEqual(attempts, [options, options]);
 });
