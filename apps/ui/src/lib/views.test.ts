@@ -8,6 +8,7 @@ import {
 import { toPanelLabel } from './panel-origin';
 
 import { panelTicket, readPanelTicket } from './panel-ticket';
+import { frameAncestors } from './embed';
 import { fetchWithView, isViewToken, viewPageHeaders } from './views';
 
 const SIGNATURE = 'A'.repeat(43);
@@ -31,13 +32,12 @@ test('views may be framed anywhere unless configured otherwise', () => {
   const saved = process.env.VIEW_FRAME_ANCESTORS;
   try {
     delete process.env.VIEW_FRAME_ANCESTORS;
-    const headers = viewPageHeaders();
-    assert.equal(headers['Content-Security-Policy'], 'frame-ancestors *');
-    assert.equal(headers['Referrer-Policy'], 'no-referrer');
+    assert.equal(frameAncestors('/v/wbv_x.y'), '*');
+    assert.equal(viewPageHeaders()['Referrer-Policy'], 'no-referrer');
     process.env.VIEW_FRAME_ANCESTORS = "'self' https://chat.example.org";
     assert.equal(
-      viewPageHeaders()['Content-Security-Policy'],
-      "frame-ancestors 'self' https://chat.example.org",
+      frameAncestors('/v/wbv_x.y'),
+      "'self' https://chat.example.org",
     );
   } finally {
     if (saved === undefined) delete process.env.VIEW_FRAME_ANCESTORS;

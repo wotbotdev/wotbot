@@ -2,12 +2,12 @@
 
 from sqlalchemy import select, tuple_
 
-from wotbot.agent_api.models import AgentArtifactRecord
 from wotbot.auth.actor import Actor
 from wotbot.core.database import get_session_factory
-from wotbot.panels.access import owned_by, sees_every_panel
+from wotbot.panels.access import sees_every_panel, visible_to
+from wotbot.panels.links import panel_links
 from wotbot.panels.models import Panel, PanelVersion
-from wotbot.views.service import view_url
+from wotbot.tenants.context import current_tenant_id
 
 
 def _visible(actor: Actor):
@@ -21,7 +21,7 @@ def _visible(actor: Actor):
     statement = select(
         Panel.id, Panel.title, Panel.created_at, Panel.updated_at, latest.label("version_id")
     )
-    return statement if sees_every_panel(actor) else statement.where(owned_by(actor))
+    return statement if sees_every_panel(actor) else statement.where(visible_to(actor))
 
 
 def _summary(row):
@@ -53,17 +53,4 @@ def get_panel(actor: Actor, panel_id: str, settings):
         row = session.execute(_visible(actor).where(Panel.id == panel_id)).one_or_none()
         if row is None:
             raise ValueError("Panel not found")
-        result = _summary(row)
-        result["panelUrl"] = f"{settings.public_ui_origin.rstrip('/')}/panels?panelId={row.id}"
-        # The link shows the version returned here. Only reuse this key's own artifact,
-        # even when another key belongs to the same person or an administrator.
-        record = session.scalar(
-            select(AgentArtifactRecord)
-            .join(PanelVersion, PanelVersion.id == AgentArtifactRecord.panel_version_id)
-            .where(PanelVersion.panel_id == row.id, AgentArtifactRecord.owner == actor.api_key_id)
-            .order_by(AgentArtifactRecord.created_at.desc(), AgentArtifactRecord.id.desc())
-            .limit(1)
-        )
-        if url := view_url(settings, record, version_id=row.version_id):
-            result["viewUrl"] = url
-        return result
+        return {**_summary(row), **panel_links(settings, row.id, current_tenant_id())}

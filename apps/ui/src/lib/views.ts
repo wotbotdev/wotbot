@@ -2,8 +2,9 @@ import type { WotCapability } from '@/components/panels/web-interface-model';
 import { backendUnavailableResponse, getWotbotUrl } from '@/lib/backend-env';
 
 /**
- * View links: `/v/<token>` shows one panel, chart or picture of an agent
- * result without signing in. The token is the only credential. It is sent to
+ * View links: `/v/<token>` shows one chart or picture of an agent result
+ * without signing in, or a panel in the frame of a host that vouches for the
+ * person. The token is the only credential. It is sent to
  * the backend as such and never combined with the browser's session or the
  * UI server's own key, so a view can do exactly what its token allows.
  */
@@ -58,19 +59,9 @@ export async function describeView(
   return (await response.json()) as ViewDescription;
 }
 
-/**
- * Response headers of a view page.
- *
- * Views are made to be shown inside other sites (chat clients, MCP Apps
- * hosts), so they may be framed anywhere unless `VIEW_FRAME_ANCESTORS` says
- * otherwise. Framing grants nothing a link holder does not already have: the
- * token, not the visitor's cookies, carries the rights. `no-referrer` keeps the
- * token out of requests the page makes.
- */
+/** Response headers of a view page. `no-referrer` keeps the token out of requests. */
 export function viewPageHeaders(): Record<string, string> {
-  const ancestors = (process.env.VIEW_FRAME_ANCESTORS || '*').trim() || '*';
   return {
-    'Content-Security-Policy': `frame-ancestors ${ancestors}`,
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': 'private, no-store',
     'X-Robots-Tag': 'noindex',

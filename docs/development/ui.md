@@ -34,13 +34,17 @@ With [sign-in](../administration/sign-in.md) on, the UI acts for each person:
 - **Session checks:** `SessionProvider` asks `/api/me` on load, after a 401 and when the tab becomes visible.
   While the backend cannot answer, it keeps the session it knows.
 - **Permissions:** the UI hides what scopes and each Thing's `access` do not allow. The backend enforces it.
-- **Panel hosts** need a 60-second ticket bound to the panel ID. Shared panels use an encrypted ticket, so
+- **Panel hosts** need a 60-second ticket bound to the panel ID. Panels embedded with a delegated token use an encrypted ticket, so
   the generated script cannot read the view token from its URL, and `/api/views/document` rechecks that token
   on every request.
 - **Other origins:** `proxy.ts` refuses state-changing `/api` requests from them (`Sec-Fetch-Site`),
   including from panel hosts.
-- **Embedding** the whole UI in another site does not work, as browsers do not send the cookie there. Use
-  [view links](../integrations/a2a-mcp.md#view-links-and-mcp-apps).
+- **Embedding:** only `/embed/panels/<id>` (by sites in `EMBED_FRAME_ANCESTORS`) and `/v/<token>` may be
+  framed; see [view links](../integrations/a2a-mcp.md#view-links-and-mcp-apps).
+- **Frames** on app pages may load only panel hosts (`frame-src`). This also keeps a panel from navigating
+  its own frame to another site with what it read.
+- **Device calls of a panel** name it (`?panel=<id>`). The backend works out for each call what the panel may
+  do for the signed-in person; the checks in the bridge are only a convenience.
 
 Platform administrators land at `/platform`, where workspace requests stay disabled. Tenant users land on
 their Things.

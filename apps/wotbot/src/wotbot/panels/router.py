@@ -9,6 +9,8 @@ from wotbot.core.api_dependencies import SessionDep
 from wotbot.panels.render import wrap_panel_document
 from wotbot.panels.reports import get_report
 from wotbot.panels.service import PanelService
+from wotbot.panels.sharing import WantedShare, describe_sharing, replace_panel_shares
+from wotbot.tenants.audit import audit
 from wotbot.tenants.context import all_tenants_scope
 
 router = APIRouter(prefix="/api", tags=["panels"])
@@ -27,6 +29,24 @@ class UpdatePanelBody(BaseModel):
     html: str | None = None
     capabilities: list[dict[str, Any]] | None = None
     data: dict[str, str] | None = None
+
+
+class PanelShareBody(BaseModel):
+    """For a user, a group, or with neither for everyone in the tenant."""
+
+    user_id: str | None = None
+    group_id: str | None = None
+    level: Literal["view", "use"]
+    # The panel works for them without access to its Things of their own.
+    include_things: bool = False
+
+
+class PanelSharesBody(BaseModel):
+    shares: list[PanelShareBody] = Field(default_factory=list, max_length=500)
+    # The version whose Things and operations the shares are to include.
+    version_id: str | None = None
+    # Extend shares that include Things to what the panel does by now.
+    approve_changes: bool = False
 
 
 @router.get("/panel-validation/{report_id}")
@@ -126,6 +146,52 @@ def get_panel(
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
     return PanelService(session).get_panel(panel_id, include_html=include_html)
+
+
+def _shares_panels(user: User = Depends(require_scopes(["things:read"]))) -> User:
+    """People share their panels; keys only if they may change every Thing."""
+    if user.auth_type not in {"session", "development"} and "things:write" not in (
+        user.scopes or []
+    ):
+        raise HTTPException(403, "Sign in to share panels")
+    return user
+
+
+@router.get("/panels/{panel_id}/shares")
+def get_panel_shares(
+    panel_id: str, session: SessionDep, _user: User = Depends(_shares_panels)
+) -> dict[str, Any]:
+    """Who may open the panel, who could, and which Things it would open up."""
+    panels = PanelService(session)
+    panel = panels.for_change(panel_id, lock=False)
+    return describe_sharing(session, panel, panels.latest_version_id(panel_id))
+
+
+@router.put("/panels/{panel_id}/shares")
+def put_panel_shares(
+    panel_id: str,
+    body: PanelSharesBody,
+    request: Request,
+    session: SessionDep,
+    user: User = Depends(_shares_panels),
+) -> dict[str, Any]:
+    """Replace the panel's shares; an empty list shares it with nobody."""
+    panels = PanelService(session)
+    panel = panels.for_change(panel_id)
+    version_id = panels.latest_version_id(panel_id)
+    # Nobody approves Things that the panel got after they looked.
+    if any(share.include_things for share in body.shares) and body.version_id != version_id:
+        raise HTTPException(409, "The panel has changed. Look at what it does again.")
+    replace_panel_shares(
+        session,
+        panel,
+        [WantedShare(**share.model_dump()) for share in body.shares],
+        approve_changes=body.approve_changes,
+        created_by=user.account_id or user.user_id,
+    )
+    audit(session, request, user, "panel.share", user.tenant_id, panel_id)
+    session.commit()
+    return describe_sharing(session, panel, version_id)
 
 
 @router.get("/panels/{panel_id}/versions")

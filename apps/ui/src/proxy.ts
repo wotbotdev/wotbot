@@ -10,7 +10,12 @@ import {
   UI_TENANT,
   UI_SIGNATURE,
 } from '@/lib/tenant-routing';
-import { isPanelHostname, toPanelLabel } from '@/lib/panel-origin';
+import {
+  isPanelHostname,
+  panelFrameSource,
+  toPanelLabel,
+} from '@/lib/panel-origin';
+import { frameAncestors } from '@/lib/embed';
 import { viewPageHeaders } from '@/lib/views';
 
 /**
@@ -138,6 +143,13 @@ export async function proxy(request: NextRequest) {
 
   if (!isPanelHostname(hostname)) {
     const response = await appRequest(request);
+    // `frame-src` also holds for where a panel navigates its own frame. Without
+    // it a panel could send what it read to any site in an address.
+    response.headers.set(
+      'Content-Security-Policy',
+      `frame-ancestors ${frameAncestors(request.nextUrl.pathname)}; ` +
+        `frame-src ${panelFrameSource(host.toLowerCase())}`,
+    );
     if (request.nextUrl.pathname.startsWith('/v/')) {
       for (const [name, value] of Object.entries(viewPageHeaders())) {
         response.headers.set(name, value);

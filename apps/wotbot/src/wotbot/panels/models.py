@@ -2,8 +2,12 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -88,6 +92,57 @@ class PanelVersion(TenantScoped, Base):
         DateTime(timezone=True),
         nullable=False,
         server_default=text("now()"),
+    )
+
+
+class PanelShare(TenantScoped, Base):
+    """One person, one group, or the whole tenant (neither) may open one panel.
+
+    See ``panels/access.py`` for what they may then do.
+    """
+
+    __tablename__ = "panel_shares"
+    __table_args__ = (
+        CheckConstraint("level IN ('view', 'use')", name="ck_panel_shares_level"),
+        CheckConstraint("user_id IS NULL OR group_id IS NULL", name="ck_panel_shares_grantee"),
+        # Gone with the person or group. Never SET NULL: a share that lost its
+        # grantee would be for everyone.
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_panel_shares_user",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "group_id"],
+            ["user_groups.tenant_id", "user_groups.id"],
+            ondelete="CASCADE",
+            name="fk_panel_shares_group",
+        ),
+        # One share per panel and grantee, including one for the whole tenant.
+        Index(
+            "uq_panel_shares_grantee",
+            "panel_id",
+            "user_id",
+            "group_id",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    panel_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("panels.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str | None] = mapped_column(Text)
+    group_id: Mapped[str | None] = mapped_column(Text)
+    level: Mapped[str] = mapped_column(Text, nullable=False)
+    # What the panel may do for these people without Thing access of their own: the
+    # capabilities it had when the share was made. NULL: they need their own.
+    capabilities: Mapped[PanelCapabilities | None] = mapped_column(JSONB(none_as_null=True))
+    created_by: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
 
 

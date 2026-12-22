@@ -19,7 +19,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
   // Generated scripts must never run with the long-lived bearer in their URL.
   // Shared panels use the isolated render route and a short-lived ticket.
   if (res.headers.get('x-wotbot-document') === 'panel') {
-    await res.body?.cancel();
+    // Not body.cancel(): Next.js keeps a copy of the stream, so it never ends.
+    await res.arrayBuffer();
     return new Response('Not found', { status: 404 });
   }
   if (!res.ok) {

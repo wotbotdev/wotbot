@@ -82,7 +82,7 @@ async def test_tenant_switches_leave_delegation_listed(environment, monkeypatch)
     assert (await call(mcp, "panel_get", panelId="unknown")).is_error
 
 
-async def test_panel_tools_find_visible_panels_and_only_reuse_the_calling_keys_views(
+async def test_panel_tools_find_visible_panels_and_never_hand_out_a_link_without_sign_in(
     environment, monkeypatch
 ):
     from dataclasses import replace
@@ -90,7 +90,6 @@ async def test_panel_tools_find_visible_panels_and_only_reuse_the_calling_keys_v
     from wotbot.agent_api.outputs import publish_panel
     from wotbot.auth.actor import actor_for, actor_scope
     from wotbot.panels.service import PanelService
-    from wotbot.views.tokens import read_view_token
 
     owner, _, other, *_ = environment
     caller = replace(principal(owner), account_id="creator")
@@ -140,10 +139,7 @@ async def test_panel_tools_find_visible_panels_and_only_reuse_the_calling_keys_v
     assert opened["title"] == "Renamed"
     assert opened["panelVersionId"] == latest != first["panelVersionId"]
     assert opened["panelUrl"] == first["panelUrl"]
-    assert set(opened) == set(summary) | {"viewUrl", "panelUrl"}
-    # The rename made no artifact, but the link still opens the version returned.
-    named = read_view_token(settings, opened["viewUrl"].split("/v/")[1])
-    assert (named[0], named[2]) == (owner, latest)
+    assert set(opened) == set(summary) | {"embedUrl", "panelUrl"}
 
     caller = principal(other)
     assert (await call(mcp, "panel_search")).structured_content["panels"] == []
@@ -154,8 +150,7 @@ async def test_panel_tools_find_visible_panels_and_only_reuse_the_calling_keys_v
         replace(caller, scopes=[*caller.scopes, "things:write"]),
     ):
         caller = permitted
-        fallback = (await call(mcp, "panel_get", panelId=panel_id)).structured_content
-        assert fallback == {k: v for k, v in opened.items() if k != "viewUrl"}
+        assert (await call(mcp, "panel_get", panelId=panel_id)).structured_content == opened
     caller = replace(principal(owner), scopes=["agent:invoke"])
     assert (await call(mcp, "panel_search")).is_error
     assert (await call(mcp, "panel_get", panelId=panel_id)).is_error

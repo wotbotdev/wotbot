@@ -55,7 +55,6 @@ tools.
 
 ## Panels belong to whoever makes them
 
-A panel belongs to its creator; a personal API key counts as its owner. Only the creator and
-users with `things:write` can open it in the UI. Others get `404`. Panels without an owner are
-visible to administrators only. [View links](../integrations/a2a-mcp.md#view-links-and-mcp-apps)
-grant separate access.
+A panel belongs to its creator; a personal API key counts as its owner. The creator and users with
+`things:write` can open it, and share it with others (see [Sharing panels](sharing.md#sharing-panels)).
+Everyone else gets `404`. Panels without an owner are visible to administrators only.

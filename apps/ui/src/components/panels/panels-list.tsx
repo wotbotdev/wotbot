@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { useRouter, useSearchParams } from 'next/navigation';
 
 import { SavedPanelFrame } from '@/components/panels/panel-frame';
+import { useSession } from '@/components/session-provider';
 import { PanelDrawer } from '@/components/panels/panel-drawer';
 import { type PanelRecord, deletePanel, fetchPanels } from '@/lib/panels-api';
 import { Badge } from '@/components/ui/badge';
@@ -143,6 +144,8 @@ function PanelCard({
   onDeleted: (id: string) => void;
 }) {
   const [isDeleting, setIsDeleting] = useState(false);
+  const { can } = useSession();
+  const shared = panel.access !== 'manage';
 
   const handleDelete = async () => {
     setIsDeleting(true);
@@ -164,18 +167,20 @@ function PanelCard({
     <Card className="overflow-hidden py-0">
       <CardHeader className="gap-0 border-b border-border/55 px-3 py-2.5">
         <CardTitle className="truncate text-sm">{panel.title}</CardTitle>
-        <CardAction>
-          <Button
-            aria-label="Delete panel"
-            disabled={isDeleting}
-            onClick={() => void handleDelete()}
-            size="icon-xs"
-            type="button"
-            variant="ghost"
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </CardAction>
+        {!shared && can('things:write') ? (
+          <CardAction>
+            <Button
+              aria-label="Delete panel"
+              disabled={isDeleting}
+              onClick={() => void handleDelete()}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          </CardAction>
+        ) : null}
       </CardHeader>
 
       <CardContent className="p-0">
@@ -201,6 +206,7 @@ function PanelCard({
       <CardFooter className="justify-between px-3 py-2 text-[0.7rem] text-muted-foreground">
         <span>
           {deviceCount} device{deviceCount === 1 ? '' : 's'}
+          {shared ? ` · shared with you to ${panel.access}` : ''}
         </span>
         {panel.created_at ? (
           <span>{new Date(panel.created_at).toLocaleDateString()}</span>

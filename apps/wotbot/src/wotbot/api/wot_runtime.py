@@ -9,7 +9,9 @@ stream.
 
 Authorization reuses the registry user scopes: reads/observes require
 ``things:read``; writes/invocations require ``things:operate`` and the Thing
-shared for use (or the right to manage Things). View tokens also require the exact panel capability for each request.
+shared for use (or the right to manage Things). Panels name themselves
+(``?panel=``): their calls are limited to what the panel may do for that person
+(``wotbot.panels.opening``), and each write or action is recorded.
 
 Subscriptions belong to whoever started them and lapse after an idle period
 (``WOT_SUBSCRIPTION_IDLE_TTL_SECONDS`` in the runtime). Subscribing again,
@@ -32,14 +34,17 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from wotbot.auth import User, require_scopes
+from wotbot.auth import User, require_scopes, require_user
 from wotbot.auth.dependencies import require_identity, stream_guard
 from wotbot.auth.providers import get_current_user
 from wotbot.clients.wot_runtime import WotRuntimeClient
+from wotbot.core.database import get_session_factory
 from wotbot.core.settings import Settings
 from wotbot.core.time import utc_now
+from wotbot.panels.opening import OpenPanel
 from wotbot.panels.validate import interaction_allowed
 from wotbot.runtime_events import decode_runtime_payload, parse_runtime_stream_fields
+from wotbot.tenants.audit import audit
 from wotbot.tenants.context import current_tenant_id
 from wotbot.tenants.visibility import ThingNotVisibleError, require_visible_thing
 
@@ -55,13 +60,53 @@ _MAX_RENEW_INTERVAL_SECONDS = 300.0
 
 
 def _check_view(request: Request, user: User, op: str, thing_id: str, name: str) -> None:
-    if user.auth_type != "view":
+    view = getattr(request.state, "view", None)
+    if view is None and user.auth_type != "view":
         return
     if thing_id not in (user.things or ()):
-        raise HTTPException(404, "Thing not found")
-    view = getattr(request.state, "view", None)
+        detail = "Thing not found"
+        if isinstance(view, OpenPanel):
+            detail = (
+                "This panel cannot reach the device for you: you have no access to it, "
+                "or the panel's creator has lost theirs."
+            )
+        raise HTTPException(404, detail)
     if view is None or not interaction_allowed(view.capabilities, op, thing_id, name):
         raise HTTPException(403, "Operation not permitted by this panel")
+
+
+def _may_operate(request: Request, user: User = Depends(require_user)) -> User:
+    if (
+        isinstance(getattr(request.state, "view", None), OpenPanel)
+        and "things:operate" not in user.scopes
+    ):
+        raise HTTPException(
+            403,
+            "This panel cannot operate devices for you: it is shared with you to view, "
+            "or you or its creator may not operate them.",
+        )
+    return require_scopes(["things:operate"])(user)
+
+
+def _record_operation(request: Request, op: str, thing_id: str, name: str) -> None:
+    """Note who operates a device through which panel, before it happens.
+
+    The call itself runs with the identity of the panel's creator.
+    """
+    view = getattr(request.state, "view", None)
+    if not isinstance(view, OpenPanel):
+        return
+    factory = getattr(request.app.state, "orm_session_factory", None) or get_session_factory()
+    with factory() as session, session.begin():
+        audit(
+            session,
+            request,
+            view.viewer,
+            f"panel.{op}",
+            view.viewer.tenant_id,
+            f"{view.panel_id} {thing_id} {name}",
+            outcome="requested",
+        )
 
 
 def _runtime_client(request: Request) -> WotRuntimeClient:
@@ -162,9 +207,12 @@ async def read_property(
 async def write_property(
     body: WritePropertyBody,
     request: Request,
-    _user: User = Depends(require_scopes(["things:operate"])),
+    _user: User = Depends(_may_operate),
 ) -> dict[str, Any]:
     _check_view(request, _user, "writeProperty", body.thing_id, body.property_name)
+    await asyncio.to_thread(
+        _record_operation, request, "writeProperty", body.thing_id, body.property_name
+    )
     return await _call(
         _runtime_client(request).write_property(
             thing_id=body.thing_id,
@@ -182,9 +230,12 @@ async def write_property(
 async def invoke_action(
     body: InvokeActionBody,
     request: Request,
-    _user: User = Depends(require_scopes(["things:operate"])),
+    _user: User = Depends(_may_operate),
 ) -> dict[str, Any]:
     _check_view(request, _user, "invokeAction", body.thing_id, body.action_name)
+    await asyncio.to_thread(
+        _record_operation, request, "invokeAction", body.thing_id, body.action_name
+    )
     result = await _call(
         _runtime_client(request).invoke_action(
             thing_id=body.thing_id,

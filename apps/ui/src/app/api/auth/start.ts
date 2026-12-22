@@ -2,7 +2,12 @@ import { UI_TENANT } from '@/lib/tenant-routing';
 import { NextRequest } from 'next/server';
 
 import { redirectTo, signInFailed } from '@/app/api/auth/redirect';
-import { getLoginMode, loginStateCookie } from '@/lib/backend-auth';
+import {
+  getLoginMode,
+  loginStateCookie,
+  quietSignInCookie,
+} from '@/lib/backend-auth';
+import { isEmbedPath, quietSignInFailed } from '@/lib/embed';
 import { getLocalReturnTo } from '@/lib/return-to';
 import { fetchWotbot } from '@/lib/wotbot-backend';
 
@@ -43,10 +48,20 @@ export async function startSignIn(req: NextRequest, tenantId: string | null) {
     },
     { asServer: true },
   );
-  return redirectToProvider(req, res);
+  const quiet = req.nextUrl.searchParams.get('quiet') === '1';
+  return redirectToProvider(
+    req,
+    res,
+    quiet && isEmbedPath(returnTo) ? returnTo : undefined,
+  );
 }
 
-export async function redirectToProvider(req: NextRequest, res: Response) {
+/** With `quietReturnTo` the provider may only confirm an existing sign-in. */
+export async function redirectToProvider(
+  req: NextRequest,
+  res: Response,
+  quietReturnTo?: string,
+) {
   const body = (await res.json().catch(() => ({}))) as {
     authorization_url?: unknown;
     state?: unknown;
@@ -57,14 +72,23 @@ export async function redirectToProvider(req: NextRequest, res: Response) {
     typeof body.authorization_url !== 'string' ||
     typeof body.state !== 'string'
   ) {
+    if (quietReturnTo) return redirectTo(quietSignInFailed(quietReturnTo));
     return signInFailed(res.status === 403 ? 'not-allowed' : 'unavailable');
   }
 
-  const response = redirectTo(body.authorization_url);
+  const target = new URL(body.authorization_url);
+  if (quietReturnTo) target.searchParams.set('prompt', 'none');
+  const response = redirectTo(target.href);
   response.cookies.set({
     ...loginStateCookie(req.headers),
     value: body.state,
     maxAge: typeof body.expires_in === 'number' ? body.expires_in : 600,
   });
+  const quietCookie = quietSignInCookie(req.headers);
+  if (quietReturnTo) {
+    response.cookies.set({ ...quietCookie, value: quietReturnTo, maxAge: 60 });
+  } else if (req.cookies.has(quietCookie.name)) {
+    response.cookies.delete(quietCookie);
+  }
   return response;
 }

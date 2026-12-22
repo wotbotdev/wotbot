@@ -138,6 +138,28 @@ def test_bridge_panel_reports_all_checks_passed(fixture_server, page):
 
 
 @pytest.mark.external
+@pytest.mark.parametrize(
+    "attempt", range(6), ids=["tab", "top", "popup", "refresh", "location", "link"]
+)
+def test_a_panel_cannot_carry_data_to_another_site(fixture_server, page, attempt):
+    """The app's ``frame-src`` also decides where a panel may navigate its own frame."""
+    opened, _ = page
+    asked: list[str] = []
+    opened.context.on("request", lambda request: asked.append(request.url))
+    opened.goto(f"{fixture_server}/leaving-host?attempt={attempt}")
+    opened.wait_for_timeout(700)
+    assert any("leaving-panel" in url for url in asked)
+    assert not [url for url in asked if "stolen" in url]
+    assert "leaving-host" in opened.url
+
+
+def test_without_the_policy_a_panel_would_get_away(fixture_server, page):
+    """Keeps the test above honest: the same panel does leave an unguarded page."""
+    opened, _ = page
+    with opened.expect_request("**/stolen?by=location"):
+        opened.goto(f"{fixture_server}/leaving-host?attempt=4&guarded=false")
+
+
 def test_data_panel_reports_all_attachment_checks_passed(fixture_server, page):
     """`data-panel.html`: attachment transport, snapshot isolation and exact geometry.
 

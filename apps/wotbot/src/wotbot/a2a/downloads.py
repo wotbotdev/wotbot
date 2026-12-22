@@ -6,6 +6,7 @@ from a2a.types import Artifact, Task, TaskArtifactUpdateEvent
 
 from wotbot.agent_api.downloads import ArtifactDownloadLinks as SharedDownloadLinks
 from wotbot.agent_api.downloads import InvalidDownloadLink as InvalidDownloadLink  # noqa: PLC0414
+from wotbot.agent_api.downloads import panel_addresses
 from wotbot.views.service import view_url
 
 
@@ -13,6 +14,9 @@ class ArtifactDownloadLinks(SharedDownloadLinks):
     async def _present_artifact(self, artifact: Artifact, record):
         if view := view_url(self.settings, record):
             artifact.metadata["viewUrl"] = view
+        if record is not None:
+            for name, address in panel_addresses(self.settings, record).items():
+                artifact.metadata[name] = address
         # Structured results and panel descriptors have no downloadable URL
         # parts. Panels keep their separate MCP launch-grant mechanism.
         if not any(part.HasField("url") for part in artifact.parts):

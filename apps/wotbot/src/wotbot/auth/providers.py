@@ -16,6 +16,8 @@ from wotbot.users.roles import current_role
 from wotbot.users.store import SESSION_TOKEN_PREFIX, get_account, resolve_session
 from wotbot.views.tokens import VIEW_TOKEN_PREFIX, VIEW_TOKEN_ROUTES
 
+# Device calls, which a panel makes for the person looking at it.
+PANEL_CALL_ROUTES = "/api/wot/runtime/"
 SERVICE_NAME_HEADER = "X-Registry-Service"
 SERVICE_TOKEN_HEADER = "X-Registry-Service-Token"
 
@@ -292,6 +294,19 @@ def get_agent_principal(owner: str, *, session_factory=None, auth_type="api_key"
 
 
 def get_current_user(request: Request) -> User | None:
+    user = _authenticated(request)
+    if (
+        user is None
+        or user.auth_type == "service"
+        or not request.url.path.startswith(PANEL_CALL_ROUTES)
+    ):
+        return user
+    from wotbot.panels.opening import through_panel
+
+    return through_panel(request, user)
+
+
+def _authenticated(request: Request) -> User | None:
     if get_settings().wotbot_delegation_file and request.headers.get("X-Delegated-Read"):
         from wotbot.auth.delegation import authenticate
 

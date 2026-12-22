@@ -32,7 +32,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
   const access = await wotFetch('/panels/' + encodeURIComponent(id), {
     cache: 'no-store',
   });
-  await access.body?.cancel();
+  // Not body.cancel(): Next.js keeps a copy of the stream, so it never ends.
+  await access.arrayBuffer();
   if (!access.ok)
     return new Response('Panel not found', { status: access.status });
   return Response.json(

@@ -11,7 +11,7 @@ WoTBot turns the feature off for every tenant, whatever the tenant's own
 
 | Switch | Container | Without it |
 | --- | --- | --- |
-| `PANELS_ENABLED` | `panel-validator` | No panels. Existing panels and their view links do not open. Charts stay interactive, but clients that cannot show them get no picture. |
+| `PANELS_ENABLED` | `panel-validator` | No panels. Existing panels do not open. Charts stay interactive, but clients that cannot show them get no picture. |
 | `CODE_EXECUTION_ENABLED` | `code-executor` | No Python, so no charts, calculations or file exports. Existing charts still open; saved pictures and files do not. Computed virtual Things do not work. |
 | `VIRTUAL_THINGS_ENABLED` | `virtual-servient` | No virtual Things. |
 | `RDF_ENABLED` | `rdf-service` | No SPARQL queries over the local catalog. Search, and SPARQL endpoints registered as Things, still work. |

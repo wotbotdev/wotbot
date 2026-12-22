@@ -31,11 +31,56 @@ with their own share. Virtual Thing definitions are visible only to those who ma
 
 Writing or invoking on a Thing shared to view returns `403`.
 
+## Sharing panels
+
+A panel is private to its creator and the tenant's admins until one of them shares it, with
+**Share** in the opened panel or `GET` and `PUT /api/panels/{id}/shares`. People open it with
+their own sign-in, find it in their panel list and always see its current version. They cannot
+change it, but may ask the agent for a changed copy of their own.
+
+| Level | May |
+| --- | --- |
+| `view` | open the panel and see live data |
+| `use` | also write properties and invoke actions through it |
+
+**With whom:** members share with their groups and the people in them, admins with anyone or the
+whole tenant. Shares disappear with their panel, user or group and can be stopped at any time,
+also for panels that are open.
+
+**Its Things:** a panel never does more than it declares, nor more than its creator may do at that
+moment. Beyond that:
+
+- By default people also need access to the Things themselves. The same goes for admins who open
+  someone else's panel.
+- A share can *include access to the Things*. The panel then works for people who have no access
+  to them, and gives them none outside the panel. Only someone who manages all Things of the panel
+  can include them; group admins only for their groups and the people in them.
+- Included access covers what the panel did when it was shared. If the panel later gets another
+  Thing or operation, someone who may include it has to approve it in the same dialog.
+
+If the creator loses access to a Thing, leaves or is paused, the panel loses that access for
+everyone. Data saved inside a panel is visible to everyone who can open it.
+
+`PUT` replaces all shares. `version_id`, from `GET`, is needed to include Things and must still be
+the current version (`409` otherwise). `approve_changes` extends existing shares to what the panel
+does now:
+
+```json
+{"version_id": "<version id>", "approve_changes": false, "shares": [
+  {"group_id": "<group id>", "level": "use", "include_things": true},
+  {"user_id": "<user id>", "level": "view"}
+]}
+```
+
+The [audit log](tenants.md) records changes to shares (`panel.share`) and each write and action
+through a panel (`panel.writeProperty`, `panel.invokeAction`) with the person who made it, the
+panel, the Thing and the affordance.
+
 ## Groups
 
 Admins create groups under **Settings → Groups**. Members see what is shared with the group as
-soon as they join and lose it when they leave. Groups only affect Things, not conversations,
-panels or roles.
+soon as they join and lose it when they leave. Groups affect Things and panels, not
+conversations or roles.
 
 | Task | API |
 | --- | --- |

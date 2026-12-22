@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { usePathname } from 'next/navigation';
 
+import { isEmbedPath } from '@/lib/embed';
 import { readSession, type Session } from '@/lib/session';
 import { sessionRedirect } from '@/lib/tenant-selection';
 import { signInHref, UNAUTHORIZED_EVENT } from '@/lib/sign-in';
@@ -67,9 +68,9 @@ function isViewPath(pathname: string | null): boolean {
   return pathname?.startsWith('/v/') ?? false;
 }
 
-/** Pages that must load without a session. */
+/** Pages that must load without a session. Embedded panels sign in themselves. */
 function isPublicPath(pathname: string | null): boolean {
-  return pathname === '/login' || isViewPath(pathname);
+  return pathname === '/login' || isViewPath(pathname) || isEmbedPath(pathname);
 }
 
 function currentLocation(): string {

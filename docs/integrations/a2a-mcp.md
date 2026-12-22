@@ -61,46 +61,49 @@ can use two read-only tools.
     exact `thingId`, `limit` (1–50, default 20) and `cursor`. It returns `panels`
     ordered by most recent update and a `nextCursor` for the same key and filters.
 - `panel_get` takes a `panelId`. It returns the current title, IDs, timestamps
-    and signed-in `panelUrl`. It also returns a `viewUrl` for that version when view
-    links are enabled and the calling key owns an artifact for that panel. Neither tool returns
-    source code or attachment contents.
+    and the links `panelUrl` and `embedUrl`. Neither tool returns source code or
+    attachment contents.
 
-The creator (same key or account) and administrators with `things:write` can
+Both also find panels [shared](../administration/sharing.md#sharing-panels) with
+the caller. The creator (same key or account) and administrators with `things:write` can
 find and revise the panel. Send the ID and the desired change to `ask_wotbot`
 or A2A. The agent reads the saved definition with `get_web_interface` and
 submits the complete HTML with `panel_id` and `base_version_id` to
 `create_web_interface`. Omitted title, capabilities and attachments are preserved.
 Validation failures and stale revisions leave the current panel unchanged.
 A successful change saves the version and its artifact reference together in
-PostgreSQL. The artifact records that version ID, and its view link always opens
-that version. For a link to the current version, call `panel_get`. The signed-in
-`panelUrl` always opens the current version. Use the administration UI to restore an earlier version.
+PostgreSQL. A panel's links always open the current version. Use the administration UI to restore an earlier version.
 
 ## View links and MCP Apps
 
-Panels, Plotly charts and pictures in a result carry a `viewUrl`
+Plotly charts and pictures in a result carry a `viewUrl`
 (`<PUBLIC_UI_ORIGIN>/v/<token>`). It shows the result on a page of its own,
 without signing in, so it also works inside other sites and chat clients.
-The token is signed, names the artifact and the API key it was made for, and
-does not expire: it works while the key is active, the artifact is retained and
-the key's owner may still see it, all checked on every request. Revoking the
-key revokes its views. Changing `VIEW_SIGNING_KEY` (by default derived from
-`INTERNAL_API_KEY`) revokes every view.
+Whoever has the link can see the result, but reaches no devices. The link works
+for 7 days after the result was made, while the API key it was made for is active
+and the artifact is retained. Changing `VIEW_SIGNING_KEY` (by default derived from
+`INTERNAL_API_KEY`) revokes every link. Charts are drawn on a host of their own,
+like panels. The panel validator's browser also draws a PNG of each chart for
+clients that cannot show interactive results.
 
-The backend checks each view request against the key's current Thing visibility,
-the tenant's panels setting and the panel's declared Thing, operation and
-affordance. Each open frame has its own subscriptions. A panel may write properties and invoke actions only if the panel declares
-those operations and the key has `things:operate`; Thing shares apply as
-usual. Charts and pictures reach no devices. Charts are drawn on their own
-panel host, like panels, and the panel validator's browser also draws a PNG of
-each chart for clients that cannot show interactive results.
+Panels have no such link, because they can operate devices. People open them with
+their own sign-in:
+
+- `panelUrl` opens the panel in WoTBot.
+- `embedUrl` (`<PUBLIC_UI_ORIGIN>/embed/panels/<id>?tenant=<tenant>`) shows only
+    the panel, for a frame in your own application. Set `EMBED_FRAME_ANCESTORS` on
+    the UI to the application's origin. Someone who is signed in with the same
+    sign-in provider is signed in to WoTBot without being asked; otherwise the
+    frame shows a sign-in button. The application must share WoTBot's main domain
+    (`chat.example.com` and `wotbot.example.com`), because browsers send no
+    sign-in cookies to frames inside other sites.
 
 `/mcp/assistant` implements [MCP Apps](https://modelcontextprotocol.io/extensions/apps):
 `ask_wotbot`, `task_get`, `task_resume`, `artifact_get` and `panel_get` point at one fixed
 `ui://wotbot/view` page. Hosts that support MCP Apps show it with the tool
-result, and it frames the result's view links. Its only permission is framing
-`PUBLIC_UI_ORIGIN`; the views load their libraries, map tiles and device data
-under WoTBot's own policy. Other hosts get the text and pictures as before.
+result. It frames charts and pictures by their view links, and shows a button that
+opens a panel in WoTBot. Its only permission is framing `PUBLIC_UI_ORIGIN`; the
+views load their libraries and map tiles under WoTBot's own policy. Other hosts get the text and pictures as before.
 View pages may be framed by any site; restrict that with
 `VIEW_FRAME_ANCESTORS` on the UI (a CSP `frame-ancestors` source list).
 

@@ -18,14 +18,17 @@ export const PanelFrame = memo(function PanelFrame({
   className,
   interactive = true,
   runtimeBase,
+  panelId,
 }: {
   src: string;
   capabilities: WotCapability[];
   title: string;
   className?: string;
   interactive?: boolean;
-  /** Where the bridge sends device calls; a view link passes its own route. */
+  /** Where the bridge sends device calls; an embed token has its own route. */
   runtimeBase?: string;
+  /** The saved panel whose rights those calls have. */
+  panelId?: string;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -43,6 +46,7 @@ export const PanelFrame = memo(function PanelFrame({
   useWotBridge(iframeRef, capabilities, {
     enabled: canRunScripts,
     runtimeBase,
+    panelId,
   });
 
   return (
@@ -74,7 +78,10 @@ export const PanelFrame = memo(function PanelFrame({
 export function SavedPanelFrame({
   panelId,
   ...props
-}: Omit<ComponentProps<typeof PanelFrame>, 'src'> & { panelId: string }) {
+}: Omit<
+  ComponentProps<typeof PanelFrame>,
+  'src' | 'panelId' | 'runtimeBase'
+> & { panelId: string }) {
   const path = '/api/panels/' + encodeURIComponent(panelId) + '/render';
   const [frame, setFrame] = useState<{ path: string; src: string }>();
   useEffect(() => {
@@ -101,5 +108,5 @@ export function SavedPanelFrame({
   }, [panelId, path]);
   if (frame?.path !== path) return null;
   if (!frame.src) return <p role="status">Panel unavailable</p>;
-  return <PanelFrame {...props} src={frame.src} />;
+  return <PanelFrame {...props} panelId={panelId} src={frame.src} />;
 }

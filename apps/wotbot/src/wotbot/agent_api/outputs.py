@@ -16,7 +16,9 @@ from wotbot.agent_api.types import Artifact, Part
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
+from wotbot.panels.links import panel_links
 from wotbot.panels.service import PanelService
+from wotbot.tenants.context import current_tenant_id
 from wotbot.views.documents import plotly_preview
 
 logger = logging.getLogger(__name__)
@@ -72,7 +74,7 @@ def publish_panel(
             "version": 1,
             "panelId": panel["id"],
             "panelVersionId": version_id,
-            "panelUrl": f"{settings.public_ui_origin.rstrip('/')}/panels?panelId={panel['id']}",
+            "panelUrl": panel_links(settings, panel["id"], current_tenant_id())["panelUrl"],
         }
         session.add(
             AgentArtifactRecord(

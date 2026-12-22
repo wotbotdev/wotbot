@@ -97,6 +97,20 @@ export function getPanelOrigin(
   return `${location.protocol}//${label}.panels.${location.hostname}${port}`;
 }
 
+/**
+ * The panel hosts as a CSP source, for the `host` the app was asked for.
+ *
+ * Without a scheme it takes that of the page, which a proxy may have changed.
+ */
+export function panelFrameSource(
+  host: string,
+  template: string | undefined = configuredTemplate(),
+): string {
+  return isUsableTemplate(template)
+    ? template.replace(KEY_TOKEN, '*')
+    : `*.panels.${host}`;
+}
+
 /** Whether a request arrived on a panel host rather than the app's own. */
 export function isPanelHostname(
   hostname: string,

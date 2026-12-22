@@ -47,7 +47,7 @@ by including the same `token` in the POST body with a valid host access token.
 The read-only grant in Redis expires after at most two minutes or at the
 access token's expiry, whichever comes first. Renewal retains the version.
 Omit the token to open the latest version. Access still depends on the active
-account, panel ownership or administration rights, and the tenant's panel policy.
+account, on owning the panel, administering the tenant or the panel being shared with the account, and the tenant's panel policy.
 
 The host must restrict its gateway routes and handle approval for any tool
 that can perform actions. The normal `/mcp/assistant` endpoint still requires

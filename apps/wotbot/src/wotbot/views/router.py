@@ -55,8 +55,6 @@ def describe(view: View = Depends(current_view)) -> dict:
             "capabilities": list(view.capabilities),
             "canOperate": "things:operate" in (view.principal.scopes or []),
         }
-        if isinstance(record, AgentArtifactRecord):
-            described["openUrl"] = record.artifact_metadata["descriptor"].get("panelUrl")
     return described
 
 

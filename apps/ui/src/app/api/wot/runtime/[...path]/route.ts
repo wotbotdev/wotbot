@@ -39,11 +39,15 @@ export async function POST(
   }
   const { path } = await params;
   const body = await req.text();
-  const res = await wotFetch(runtimePath(path), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body,
-  });
+  const query = req.nextUrl.searchParams.toString();
+  const res = await wotFetch(
+    `${runtimePath(path)}${query ? `?${query}` : ''}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    },
+  );
   return NextResponse.json(await res.json(), { status: res.status });
 }
 

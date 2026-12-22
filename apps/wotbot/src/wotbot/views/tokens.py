@@ -1,8 +1,4 @@
-"""Signed view tokens: an API key and one of its artifacts, with no expiry of their own.
-
-A token may also name a version of the artifact's panel. Without one it shows
-the version the artifact was made for.
-"""
+"""Signed view tokens: an API key and one of its artifacts (see ``views/service.py``)."""
 
 from __future__ import annotations
 
@@ -43,19 +39,16 @@ def _signature(key: bytes, payload: str) -> str:
     return _b64(hmac.new(key, payload.encode(), hashlib.sha256).digest())
 
 
-def issue_view_token(
-    settings, *, owner: str, artifact_id: str, version_id: str | None = None
-) -> str | None:
+def issue_view_token(settings, *, owner: str, artifact_id: str) -> str | None:
     key = signing_key(settings)
     if key is None:
         return None
-    named = [owner, artifact_id] if version_id is None else [owner, artifact_id, version_id]
-    payload = _b64(json.dumps(named, separators=(",", ":")).encode())
+    payload = _b64(json.dumps([owner, artifact_id], separators=(",", ":")).encode())
     return f"{VIEW_TOKEN_PREFIX}{payload}.{_signature(key, payload)}"
 
 
-def read_view_token(settings, token: str) -> tuple[str, str, str | None] | None:
-    """The (owner, artifact ID, panel version ID) a genuine token names, or None."""
+def read_view_token(settings, token: str) -> tuple[str, str] | None:
+    """The (owner, artifact ID) a genuine token names, or None."""
     key = signing_key(settings)
     if key is None or not token.startswith(VIEW_TOKEN_PREFIX) or len(token) > _MAX_TOKEN:
         return None
@@ -68,9 +61,8 @@ def read_view_token(settings, token: str) -> tuple[str, str, str | None] | None:
         return None
     if (
         not isinstance(named, list)
-        or len(named) not in (2, 3)
+        or len(named) != 2
         or not all(isinstance(part, str) for part in named)
     ):
         return None
-    owner, artifact_id, *version = named
-    return owner, artifact_id, version[0] if version else None
+    return named[0], named[1]

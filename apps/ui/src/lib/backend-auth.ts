@@ -38,6 +38,10 @@ export const sessionCookie = (request: Headers) =>
 export const loginStateCookie = (request: Headers) =>
   signInCookie('wotbot-login-state', request);
 
+/** Marks a sign-in that runs in a frame, with the page to go back to. */
+export const quietSignInCookie = (request: Headers) =>
+  signInCookie('wotbot-quiet-sign-in', request);
+
 export type LoginMode = 'oidc' | 'none';
 
 const LOGIN_MODE_TTL_MS = 30_000;

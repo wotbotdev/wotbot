@@ -49,6 +49,7 @@ TENANT_TABLES: tuple[str, ...] = (
     "users",
     "panels",
     "panel_versions",
+    "panel_shares",
     "panel_data",
     "panel_validation_reports",
     "virtual_things",

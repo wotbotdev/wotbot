@@ -76,8 +76,9 @@ What changed for clients:
     and the dedicated AI edit route have been removed. The administration UI
     keeps search, open, rename, delete, history and restore.
 - The old chat UI's `/api/artifacts/{id}` and `/api/internal/artifacts/{id}`
-    proxies are gone. Use the `viewUrl` returned by WoTBot for embedded panels,
-    charts and images. Use `downloadUrl` for files and refresh expired links
+    proxies are gone. Use the `viewUrl` returned by WoTBot for charts and
+    images, and `embedUrl` to embed panels, which need a sign-in (see
+    [view links](../integrations/a2a-mcp.md#view-links-and-mcp-apps)). Use `downloadUrl` for files and refresh expired links
     through the task or artifact tools.
 - `/mcp/assistant` is on by default and needs an API key with `agent:invoke`. Set
     `MCP_ENABLED=false` to turn it off.

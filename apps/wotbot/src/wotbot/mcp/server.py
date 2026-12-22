@@ -199,8 +199,8 @@ def assistant_tools():
         (
             "panel_get",
             (
-                "Open a saved panel by ID. Returns current metadata, panelUrl and, when available, "
-                "this key's viewUrl. To change it, send the panelId and request to ask_wotbot."
+                "Open a saved panel by ID. Returns current metadata and its panelUrl, which "
+                "the user opens with their own WoTBot sign-in. To change it, send the panelId and request to ask_wotbot."
             ),
             schema({"panelId": ID}, ["panelId"]),
         ),

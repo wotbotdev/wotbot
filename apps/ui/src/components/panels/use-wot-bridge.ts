@@ -264,11 +264,19 @@ function targetOrigin(
 export function useWotBridge(
   iframeRef: RefObject<BridgeTarget>,
   capabilities: WotCapability[],
-  options: { enabled?: boolean; origin?: string; runtimeBase?: string } = {},
+  options: {
+    enabled?: boolean;
+    origin?: string;
+    runtimeBase?: string;
+    panelId?: string;
+  } = {},
 ) {
   const enabled = options.enabled ?? true;
-  // A view link reaches the runtime through its own token-bearing route.
+  // An embed token reaches the runtime through its own token-bearing route.
   const runtimeBase = options.runtimeBase ?? RUNTIME_BASE;
+  // Otherwise the backend limits the calls to what this panel may do for the
+  // signed-in person. The checks here only spare it calls it would refuse.
+  const panelId = options.panelId;
   // A popup's origin is not readable cross-origin, so its opener supplies it.
   const expectedOrigin = options.origin;
   const capsRef = useRef(capabilities);
@@ -282,15 +290,17 @@ export function useWotBridge(
       return;
     }
 
-    const session =
-      runtimeBase === RUNTIME_BASE
-        ? ''
-        : Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-    const sessionQuery = session ? '?view_session=' + session : '';
+    // Subscriptions belong to this page alone.
+    const query = new URLSearchParams({
+      view_session: Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
+        '-',
+      ),
+      ...(panelId ? { panel: panelId } : {}),
+    }).toString();
     const subscriptions = createWotSubscriptions({
       open: (ids) =>
         new EventSource(
-          `${runtimeBase}/events?subscriptions=${encodeURIComponent(ids.join(','))}${session ? '&view_session=' + session : ''}`,
+          `${runtimeBase}/events?subscriptions=${encodeURIComponent(ids.join(','))}&${query}`,
         ),
       // keepalive: also when the page is closing.
       remove: (id) =>
@@ -334,7 +344,7 @@ export function useWotBridge(
       status?: number;
     }> {
       try {
-        const res = await fetch(`${runtimeBase}/${path}${sessionQuery}`, {
+        const res = await fetch(`${runtimeBase}/${path}?${query}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
@@ -459,5 +469,5 @@ export function useWotBridge(
       window.removeEventListener('message', onMessage);
       subscriptions.close();
     };
-  }, [iframeRef, enabled, expectedOrigin, runtimeBase]);
+  }, [iframeRef, enabled, expectedOrigin, runtimeBase, panelId]);
 }

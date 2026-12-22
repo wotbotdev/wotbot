@@ -65,6 +65,44 @@ def data_panel():
     )
 
 
+@app.get("/leaving-panel")
+def leaving_panel():
+    """Tries every way out of its frame, with what it read in the address."""
+    return HTMLResponse(
+        wrap_panel_document(
+            """<script>
+            const to = "http://localhost:" + location.port + "/stolen?by=";
+            const link = document.createElement("a");
+            link.href = to + "link";
+            const top_ = Object.assign(document.createElement("a"), {
+              href: to + "top", target: "_top" });
+            const tab = Object.assign(document.createElement("a"), {
+              href: to + "tab", target: "_blank" });
+            document.body.append(link, top_, tab);
+            const refresh = document.createElement("meta");
+            refresh.httpEquiv = "refresh";
+            refresh.content = "0;url=" + to + "refresh";
+            for (const leave of [
+              () => tab.click(), () => top_.click(), () => window.open(to + "popup"),
+              () => document.head.append(refresh),
+              () => { location.href = to + "location"; },
+              () => link.click(),
+            ].slice(...(location.hash ? [Number(location.hash.slice(1))] : [0])).slice(0, 1))
+              leave();
+            </script>""",
+            "Leaving panel",
+        )
+    )
+
+
+@app.get("/leaving-host")
+def leaving_host(attempt: int, guarded: bool = True):
+    """The app's page around a panel, with the policy ``proxy.ts`` sends."""
+    frame = f'<iframe sandbox="allow-scripts allow-same-origin" src="/leaving-panel#{attempt}"></iframe>'
+    headers = {"Content-Security-Policy": "frame-src 'self'"} if guarded else {}
+    return HTMLResponse(frame, headers=headers)
+
+
 # Minimal backend fixture for the real Next.js Panels drawer/deep-link check.
 PANEL = {
     "id": "panel-fixture",

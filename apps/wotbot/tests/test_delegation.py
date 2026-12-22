@@ -210,7 +210,10 @@ class DelegationTest(SignInCase):
 
     @patch("wotbot.views.embeds._client")
     def test_delegated_panels(self, client):
+        from tests.test_thing_sharing import _td
         from wotbot.auth.actor import actor_for, actor_scope
+        from wotbot.catalog.sharing import Share, replace_shares
+        from wotbot.catalog.store import create_thing
         from wotbot.panels.router import router as panels_router
         from wotbot.panels.service import PanelService
         from wotbot.views.router import router as views_router
@@ -224,6 +227,10 @@ class DelegationTest(SignInCase):
         cache.set.side_effect = lambda key, value, exat: saved.update({key: value})
         cache.get.side_effect = saved.get
         owner = authenticate(self.request(), agent=True)
+        with tenant_scope("host"), self.sessions() as session:
+            create_thing(session, _td("weather"))
+            replace_shares(session, "weather", [Share(None, "use")], created_by=None)
+            session.commit()
         with tenant_scope("host"), actor_scope(actor_for(owner)), self.sessions() as session:
             service = PanelService(session)
             panel_id = service.create_panel(
