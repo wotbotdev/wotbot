@@ -156,7 +156,9 @@ async def things_list(
     origin_kind: str = "",
 ) -> dict[str, Any]:
     """List stored Thing Descriptions from the registry catalog. Optionally
-    filter by origin kind ("manual" or "discovery")."""
+    filter by origin kind ("manual" or "discovery"), and by words in the ID or
+    the Thing Description. All words of the query must occur, so if nothing is
+    found, use fewer words or things_search before saying a Thing is missing."""
     normalized_page = _bounded_int(page, default=1, minimum=1, maximum=1_000_000)
     normalized_per_page = _bounded_int(per_page, default=25, minimum=1, maximum=200)
     normalized_origin_kind = origin_kind.strip() or None
