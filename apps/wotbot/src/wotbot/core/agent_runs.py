@@ -23,14 +23,11 @@ from wotbot.threads import sync_thread_after_run
 
 logger = logging.getLogger(__name__)
 
-# "custom" is included so graph nodes can push progress via get_stream_writer()
-# without another transport. "checkpoints"/"tasks"/"debug" are deliberately left
-# out: the client has callbacks for them but nothing here consumes them, and
-# they dominate payload size on graphs with large state.
-RUN_STREAM_MODES: tuple[str, ...] = ("values", "messages", "updates", "custom")
+# The output collector consumes values and updates. Message chunks let us
+# preserve a partial answer if the run is interrupted.
+RUN_STREAM_MODES: tuple[str, ...] = ("values", "messages", "updates")
 _INTERRUPTED_TURN_NOTICE = "The response was interrupted before it finished. Try asking again."
-# Stands in for a tool result that never arrived. Without it the call has no
-# result forever, and the UI renders it as still executing on every reload.
+# Pair interrupted tool calls with a result so later turns have valid history.
 _STOPPED_TOOL_RESULT = json.dumps(
     {"status": "stopped", "reason": "run_interrupted"}, separators=(",", ":")
 )

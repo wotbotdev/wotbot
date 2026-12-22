@@ -69,7 +69,6 @@ def test_model_requests_preserve_open_virtual_schema_and_shared_state(responses_
         llm,
         [add_virtual_property, create_virtual_thing],
         parallel_tool_calls=True,
-        reasoning_effort=None,
     )
     payload = llm._get_request_payload([HumanMessage(content="create a Thing")], **bound.kwargs)
     functions = {

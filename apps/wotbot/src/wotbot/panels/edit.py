@@ -1,4 +1,4 @@
-"""LLM-assisted editing of a pinned panel.
+"""LLM-assisted editing of a saved panel.
 
 Runs a focused turn of the foreground agent graph, seeded with the panel's
 current HTML + capabilities and the user's natural-language instruction, and

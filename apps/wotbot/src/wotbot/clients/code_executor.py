@@ -150,7 +150,7 @@ class CodeExecutorClient:
 
     @asynccontextmanager
     async def stream_artifact_view(self, identifier: str):
-        """An artifact as the chat shows it (Plotly figures rendered as HTML)."""
+        """Stream the artifact preview, rendering Plotly figures as HTML."""
         async with (
             httpx.AsyncClient(timeout=self._settings.code_executor_timeout_seconds) as client,
             client.stream(
@@ -178,7 +178,7 @@ class CodeExecutorClient:
         return response.json()["owner"]
 
     async def delete_session(self, session_id: str) -> None:
-        """End a chat's code session; its variables and worker go away."""
+        """Stop the conversation worker and discard its variables."""
         async with httpx.AsyncClient(
             timeout=self._settings.code_executor_timeout_seconds
         ) as client:

@@ -6,7 +6,7 @@ from wotbot.core.settings import ReasoningEffortStyle
 
 
 def reasoning_effort_kwargs(effort: str, style: ReasoningEffortStyle) -> dict[str, Any]:
-    """Build ``ChatOpenAI`` kwargs (constructor or ``.bind()``) for one level.
+    """Build ``ChatOpenAI`` constructor arguments for the configured level.
 
     "openai" sends the level as the OpenAI/vLLM-standard ``reasoning_effort``
     request field directly. "qwen" instead sets Qwen's own

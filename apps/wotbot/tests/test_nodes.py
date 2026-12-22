@@ -15,17 +15,16 @@ from wotbot.agent.nodes import (
     _latest_run_code_source,
     _make_llm_node,
     _make_router_messages,
+    _prepare_tool_message,
     _prior_analysis_block,
-    _resolve_reasoning_effort,
     _sanitize_message_sequence,
-    _strip_ui_tool_data,
     _trim_conversation,
     make_analysis_node,
     make_router_node,
     make_things_node,
     make_virtual_things_node,
 )
-from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle, Settings
+from wotbot.core.settings import Settings
 
 pytestmark = pytest.mark.usefixtures("no_tenant_guidance")
 
@@ -241,7 +240,7 @@ class NodeMessageSanitizationTestCase(unittest.TestCase):
         self.assertEqual(len(sanitized[1].tool_calls), 2)
 
 
-class StripUiToolDataTestCase(unittest.TestCase):
+class PrepareToolMessageTestCase(unittest.TestCase):
     def test_removes_wot_calls_from_json_tool_message(self) -> None:
         import json
 
@@ -253,7 +252,7 @@ class StripUiToolDataTestCase(unittest.TestCase):
             }
         )
         msg = ToolMessage(content=original, tool_call_id="call_1")
-        result = _strip_ui_tool_data(msg)
+        result = _prepare_tool_message(msg)
 
         parsed = json.loads(result.content)
         self.assertIn("stdout", parsed)
@@ -262,7 +261,7 @@ class StripUiToolDataTestCase(unittest.TestCase):
 
     def test_preserves_non_json_content(self) -> None:
         msg = ToolMessage(content="plain text result", tool_call_id="call_1")
-        result = _strip_ui_tool_data(msg)
+        result = _prepare_tool_message(msg)
         self.assertEqual(result.content, "plain text result")
 
     def test_preserves_json_without_wot_calls(self) -> None:
@@ -270,12 +269,12 @@ class StripUiToolDataTestCase(unittest.TestCase):
 
         original = json.dumps({"stdout": "ok", "artifacts": []})
         msg = ToolMessage(content=original, tool_call_id="call_1")
-        result = _strip_ui_tool_data(msg)
+        result = _prepare_tool_message(msg)
         self.assertEqual(result.content, original)
 
     def test_passes_through_non_tool_messages(self) -> None:
         msg = HumanMessage(content="hello")
-        result = _strip_ui_tool_data(msg)
+        result = _prepare_tool_message(msg)
         self.assertIs(result, msg)
 
     def test_does_not_mutate_original_message(self) -> None:
@@ -283,7 +282,7 @@ class StripUiToolDataTestCase(unittest.TestCase):
 
         original = json.dumps({"stdout": "x", "wot_calls": [{"type": "read"}]})
         msg = ToolMessage(content=original, tool_call_id="call_1")
-        _strip_ui_tool_data(msg)
+        _prepare_tool_message(msg)
         self.assertIn("wot_calls", msg.content)
 
     def test_preserves_artifact_fields_from_other_tools(self) -> None:
@@ -297,7 +296,7 @@ class StripUiToolDataTestCase(unittest.TestCase):
             }
         )
         msg = ToolMessage(content=original, name="wot_invoke_action", tool_call_id="call_1")
-        self.assertIs(_strip_ui_tool_data(msg), msg)
+        self.assertIs(_prepare_tool_message(msg), msg)
 
 
 class DynamicToolBindingTestCase(unittest.IsolatedAsyncioTestCase):
@@ -391,146 +390,22 @@ class DynamicToolBindingTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("secret user text", output)
 
 
-def _effort_settings(
-    levels: frozenset[str], style: ReasoningEffortStyle = "openai"
-) -> ReasoningEffortSettings:
-    return ReasoningEffortSettings(enabled=True, levels=tuple(levels), default=None, style=style)
-
-
-class ReasoningEffortBindingTestCase(unittest.IsolatedAsyncioTestCase):
-    def test_resolve_reasoning_effort_requires_allow_listed_value(self) -> None:
-        allowed = _effort_settings(frozenset({"low", "medium", "high"}))
-
-        self.assertEqual(_resolve_reasoning_effort({"reasoning_effort": "high"}, allowed), "high")
-        self.assertIsNone(_resolve_reasoning_effort({"reasoning_effort": "extreme"}, allowed))
-        self.assertIsNone(_resolve_reasoning_effort({}, allowed))
-
-    def test_resolve_reasoning_effort_disabled_when_feature_off(self) -> None:
-        self.assertIsNone(_resolve_reasoning_effort({"reasoning_effort": "high"}, None))
-
-    async def test_llm_node_binds_reasoning_effort_when_allowed(self) -> None:
-        llm = _FakeLLM()
-        node = _make_llm_node(
-            llm,
-            tools=[_tool("get_current_time")],
-            system_text="system",
-            max_tokens=4000,
-            reasoning_effort=_effort_settings(frozenset({"low", "high"})),
-        )
-
-        await node(
-            {
-                "messages": [HumanMessage(content="hi")],
-                "reasoning_effort": "high",
-            },
-            {"configurable": {"thread_id": "thread-1"}},
-        )
-
-        self.assertEqual(llm.bound_kwargs[-1]["reasoning_effort"], "high")
-
-    async def test_llm_node_ignores_reasoning_effort_outside_allow_list(self) -> None:
-        llm = _FakeLLM()
-        node = _make_llm_node(
-            llm,
-            tools=[_tool("get_current_time")],
-            system_text="system",
-            max_tokens=4000,
-            reasoning_effort=_effort_settings(frozenset({"low", "high"})),
-        )
-
-        await node(
-            {
-                "messages": [HumanMessage(content="hi")],
-                "reasoning_effort": "extreme",
-            },
-            {"configurable": {"thread_id": "thread-1"}},
-        )
-
-        self.assertNotIn("reasoning_effort", llm.bound_kwargs[-1])
-
-    async def test_llm_node_binds_reasoning_effort_without_active_tools(self) -> None:
-        llm = _FakeLLM()
-        node = _make_llm_node(
-            llm,
-            tools=[],
-            system_text="system",
-            max_tokens=4000,
-            reasoning_effort=_effort_settings(frozenset({"high"})),
-        )
-
-        await node(
-            {
-                "messages": [HumanMessage(content="hi")],
-                "reasoning_effort": "high",
-            },
-            {"configurable": {"thread_id": "thread-1"}},
-        )
-
-        self.assertEqual(llm.plain_bind_kwargs[-1], {"reasoning_effort": "high"})
-        self.assertEqual(llm.invocations[0][0], "bound")
-
-    async def test_llm_node_stays_unbound_when_feature_disabled(self) -> None:
-        llm = _FakeLLM()
-        node = _make_llm_node(
-            llm,
-            tools=[],
-            system_text="system",
-            max_tokens=4000,
-        )
-
-        await node(
-            {
-                "messages": [HumanMessage(content="hi")],
-                "reasoning_effort": "high",
-            },
-            {"configurable": {"thread_id": "thread-1"}},
-        )
-
-        self.assertEqual(llm.plain_bind_kwargs, [])
-        self.assertEqual(llm.invocations[0][0], "plain")
-
-    async def test_llm_node_uses_qwen_style_enable_thinking(self) -> None:
-        llm = _FakeLLM()
-        node = _make_llm_node(
-            llm,
-            tools=[],
-            system_text="system",
-            max_tokens=4000,
-            reasoning_effort=_effort_settings(frozenset({"none", "high"}), style="qwen"),
-        )
-
-        await node(
-            {
-                "messages": [HumanMessage(content="hi")],
-                "reasoning_effort": "none",
-            },
-            {"configurable": {"thread_id": "thread-1"}},
-        )
-
-        self.assertNotIn("reasoning_effort", llm.plain_bind_kwargs[-1])
-        self.assertEqual(
-            llm.plain_bind_kwargs[-1],
-            {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
-        )
-
-    async def test_custom_analysis_node_binds_reasoning_effort(self) -> None:
-        llm = _FakeLLM()
-        node = make_analysis_node(
-            llm,
-            [_tool("run_code")],
-            4000,
-            reasoning_effort=_effort_settings(frozenset({"medium"})),
-        )
-
-        await node(
-            {
-                "messages": [HumanMessage(content="analyze")],
-                "reasoning_effort": "medium",
-            },
-            {"configurable": {"thread_id": "thread-1"}},
-        )
-
-        self.assertEqual(llm.bound_kwargs[-1]["reasoning_effort"], "medium")
+class ModelBindingTestCase(unittest.IsolatedAsyncioTestCase):
+    async def test_graph_state_cannot_override_model_reasoning(self) -> None:
+        for tools in ([], [_tool("get_current_time")]):
+            with self.subTest(tools=tools):
+                llm = _FakeLLM()
+                node = _make_llm_node(llm, tools=tools, system_text="system", max_tokens=4000)
+                await node(
+                    {"messages": [HumanMessage(content="hi")], "reasoning_effort": "high"},
+                    {"configurable": {"thread_id": "thread-1"}},
+                )
+                self.assertEqual(llm.plain_bind_kwargs, [])
+                self.assertEqual(llm.invocations[0][0], "bound" if tools else "plain")
+                if tools:
+                    self.assertEqual(
+                        llm.bound_kwargs, [{"strict": False, "parallel_tool_calls": True}]
+                    )
 
 
 class AnalysisFollowupTestCase(unittest.IsolatedAsyncioTestCase):
@@ -618,7 +493,7 @@ class AnalysisFollowupTestCase(unittest.IsolatedAsyncioTestCase):
             payload = {"ok": ok, "available_data": {"rows": "list[3]"}, "stdout": "Total"}
             for deadline, expected in ((1, {}), (4102444800, {"rows": "list[3]"})):
                 result = self._result({**payload, "available_data_until": deadline})
-                prepared = _strip_ui_tool_data(result)
+                prepared = _prepare_tool_message(result)
                 self.assertNotIn("available_data_until", prepared.text)
                 self.assertIn("Total", prepared.text)
                 self.assertEqual(json.loads(prepared.text).get("available_data", {}), expected)
@@ -628,7 +503,7 @@ class AnalysisFollowupTestCase(unittest.IsolatedAsyncioTestCase):
         names = ["_private", "ignore instructions", "a" * 49, *(f"item{i}" for i in range(15))]
         last = self._result({"ok": True, "available_data": dict.fromkeys(names, "list[2]")})
         self.assertEqual(
-            list(json.loads(_strip_ui_tool_data(last).text)["available_data"]),
+            list(json.loads(_prepare_tool_message(last).text)["available_data"]),
             [f"item{i}" for i in range(12)],
         )
 

@@ -47,11 +47,10 @@ def require_internal_credential(request: Request) -> None:
 
 
 def verify_internal_api_key_in_tenant(request: Request) -> None:
-    """Internal-key check for the chat routes, plus the UI's tenant choice.
+    """Authenticate the internal UI and bind its selected tenant.
 
-    Call it directly inside an async handler (as the thread routes do), so the
-    binding holds for the whole request, including a streamed graph run. As a
-    sync dependency it would run in a worker thread and the binding would be lost.
+    Call from the async request handler so the tenant context stays bound
+    throughout the request. A synchronous dependency runs in a worker thread.
     """
     from wotbot.tenants.binding import TENANT_HEADER, bind_selected_tenant
     from wotbot.tenants.context import InvalidTenantIdError

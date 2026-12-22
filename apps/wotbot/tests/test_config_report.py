@@ -164,7 +164,7 @@ class BuildConfigReportTestCase(unittest.TestCase):
         self.assertFalse(fields["MAX_ITERATIONS"]["is_default"])
         self.assertTrue(fields["RECURSION_LIMIT"]["is_default"])
 
-    def test_reasoning_effort_is_reported_for_ui_comparison(self) -> None:
+    def test_configured_reasoning_effort_is_reported(self) -> None:
         settings = _settings(
             reasoning_effort_enabled=True,
             reasoning_effort_levels="low,high",

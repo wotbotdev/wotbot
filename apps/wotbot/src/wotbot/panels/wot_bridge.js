@@ -9,7 +9,7 @@
  *
  * This file is the single canonical source. It is inlined into every generated
  * panel document by `wrap_panel_document` (panels/render.py), so a strict CSP
- * (which can't match `'self'` for an opaque origin) still allows it and pinned
+ * (which can't match `'self'` for an opaque origin) still allows it and saved
  * panels stay self-contained.
  *
  * Protocol (this iframe <-> parent host):
@@ -61,7 +61,7 @@
           delete pending[id];
           reject(
             new Error(
-              'This panel has no host. Open it from the chat rather than directly.',
+              'This panel has no host. Open it in WoTBot or use its view link.',
             ),
           );
           return;

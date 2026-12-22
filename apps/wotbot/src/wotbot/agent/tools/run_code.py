@@ -46,9 +46,9 @@ async def run_code(code: str, config: RunnableConfig) -> dict:
     Failed code may have performed earlier device actions. Inspect the returned
     interactions and current device state before retrying any actions.
     """
-    chat_id = config.get("configurable", {}).get("thread_id", "default")
+    session_id = config.get("configurable", {}).get("thread_id", "default")
     try:
-        response = await _code_executor_client.execute(session_id=chat_id, code=code)
+        response = await _code_executor_client.execute(session_id=session_id, code=code)
         return format_code_execution_result(response)
     except CodeExecutionUncertainError as exc:
         return {"ok": False, "error": str(exc), "execution_uncertain": True}

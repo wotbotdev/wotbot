@@ -168,9 +168,7 @@ class Settings(BaseSettings):
     )
     openai_embedding_model: str = "mxbai-embed-large"
 
-    # Reasoning effort: lets the chat UI ask a reasoning-capable model (o-series,
-    # gpt-5, etc.) how hard to think. Off by default; when disabled, no
-    # reasoning_effort is ever sent and the UI selector stays hidden.
+    # Model defaults can be overridden by the tenant inference profile.
     reasoning_effort_enabled: bool = False
     reasoning_effort_levels: str = "low,medium,high"
     reasoning_effort_default: str = ""
@@ -370,8 +368,8 @@ class Settings(BaseSettings):
             )
 
         if self.sign_in_enabled:
-            from wotbot.users.providers import registry
             from wotbot.tenants.routing import routes
+            from wotbot.users.providers import registry
 
             routes(self)
             registry(self)

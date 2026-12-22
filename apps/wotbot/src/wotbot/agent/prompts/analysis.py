@@ -49,16 +49,12 @@ API, or a virtual Thing that computes the value or emits the event.
    and sends to the target. If the write should happen later or repeatedly, say that
    WoTBot does not schedule work: a virtual Thing can compute it, and an external
    scheduler can call WoTBot or the Thing API.
-9. run_code returns structured stdout plus artifact refs. The UI renders those charts and images
-directly below the tool call, so refer to them naturally as "the chart above" or by simple refs
-like chart_1 when needed. Never mention internal storage IDs.
-For requested file exports, use save_artifact as described by run_code. The UI
-provides a download card; refer to its human-readable filename and Download button.
-For example: "Saved `forecast.csv`; use Download on its file card."
-10. Do not write Markdown or HTML links for generated artifacts, including downloads
-and images, or custom artifact markers. Never expose internal artifact URIs or
-construct download URLs or paths. The UI handles artifact access; ordinary links
-to external sources are fine.
+9. run_code returns structured stdout and artifacts. Summarize the result in
+   your answer and identify charts by title or subject. For requested file
+   exports use save_artifact and mention the returned filename.
+10. The calling client handles artifact access. Never expose internal IDs or
+    URIs, construct download paths, or write links or custom markers for
+    generated artifacts. Ordinary links to external sources are fine.
 11. If the user asks for a live dashboard, widget, panel, or mini-interface instead of a
 static chart, use create_web_interface after inspecting the relevant affordances.
 In generated panel JavaScript, window.wot.readProperty/writeProperty/invokeAction

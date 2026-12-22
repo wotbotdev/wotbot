@@ -19,13 +19,10 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
-from langgraph.graph import MessagesState
+from langgraph.graph import END, MessagesState
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
-from wotbot.agent.device_interactions import (
-    without_device_interaction_summary_messages,
-)
 from wotbot.agent.intents import IntentId
 from wotbot.agent.prompts import (
     ANALYSIS_PROMPT,
@@ -34,8 +31,6 @@ from wotbot.agent.prompts import (
     VIRTUAL_THINGS_PROMPT,
 )
 from wotbot.agent.tool_access import rights_note, tool_allowed
-from wotbot.core.reasoning_effort import reasoning_effort_kwargs
-from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle
 from wotbot.core.time import utc_now
 from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.tenants.prompting import tenant_guidance
@@ -54,9 +49,6 @@ class WotbotState(MessagesState):
     # branch; consumed and cleared by the dispatch node. Absent/None means the
     # turn ends normally. Only used when agent_handoff_enabled is set.
     next: NotRequired[str | None]
-    # Submitted as plain graph state by the chat UI. Only honored when it
-    # matches the operator-configured allow-list; see _resolve_reasoning_effort.
-    reasoning_effort: NotRequired[str | None]
 
 
 class IntentClassification(BaseModel):
@@ -90,13 +82,11 @@ def _current_inventory(result: dict[str, Any]) -> dict[str, str]:
     return public
 
 
-def _strip_ui_tool_data(message: BaseMessage, *, latest_run: bool = True) -> BaseMessage:
-    """Remove UI-only tool data from the copy sent to the LLM.
+def _prepare_tool_message(message: BaseMessage, *, latest_run: bool = True) -> BaseMessage:
+    """Keep bulky device logs and storage URIs out of the model's context.
 
-    ``wot_calls`` are only needed by the UI to render device-interaction
-    summaries. Artifact IDs remain available for follow-up tool calls such as
-    panel data attachments. Storage URIs are not browser links and stay only
-    in the persisted graph state for the frontend's download cards.
+    Preserve artifact IDs for follow-up calls such as panel data attachments.
+    The original tool result remains available to the agent API.
     """
     if not isinstance(message, ToolMessage):
         return message
@@ -223,16 +213,15 @@ def _trim_conversation(messages: Sequence[BaseMessage], max_tokens: int) -> list
     # payloads are removed from the prompt anyway, but a single run_code result
     # can carry megabytes of them. Trimming on the un-stripped messages let that
     # invisible data consume the whole budget and evict the real conversation.
-    history = without_device_interaction_summary_messages(messages)
     latest_run = next(
         (
             msg
-            for msg in reversed(history)
+            for msg in reversed(messages)
             if isinstance(msg, ToolMessage) and msg.name == "run_code"
         ),
         None,
     )
-    prepared = [_strip_ui_tool_data(msg, latest_run=msg is latest_run) for msg in history]
+    prepared = [_prepare_tool_message(msg, latest_run=msg is latest_run) for msg in messages]
     # Repair tool_call/ToolMessage pairing BEFORE grouping into eviction units
     # (below), so every unit is already internally valid going in -- trimming
     # can then only ever drop or keep a whole unit, never cut through one.
@@ -309,7 +298,7 @@ def _sanitize_message_sequence(messages: Sequence[BaseMessage]) -> list[BaseMess
 
 def _make_router_messages(messages: Sequence[BaseMessage], max_tokens: int) -> list[BaseMessage]:
     trimmed = trim_messages(
-        without_device_interaction_summary_messages(messages),
+        messages,
         max_tokens=max_tokens,
         token_counter=_count_tokens,
         strategy="last",
@@ -428,20 +417,17 @@ async def _with_call_context(
     # Every user-facing branch builds its per-call context here, so this is
     # also where the active tenant's guidance and the caller's limits are added.
     messages = await _with_caller_context(messages)
-    if config and (
-        config.get("configurable", {}).get("external_agent")
-        or config.get("configurable", {}).get("a2a")
-    ):
+    if config and config.get("configurable", {}).get("external_agent"):
         messages = [
             messages[0],
             SystemMessage(
                 content=(
-                    "This request comes from an external agent through the agent API, with no chat UI. "
+                    "This request comes from an external agent through the agent API. "
                     "Use the normal tools and router. Generated outputs are exported as artifacts; "
                     "panels are saved automatically and include a panel link. "
-                    "Explain results independently of those outputs. Do not refer to a panel above, "
-                    "a download button, or invent URLs. Credentials are provisioned through the "
-                    "existing credential API and must never be requested in conversation content."
+                    "Explain results independently of the client layout. Never invent URLs. "
+                    "Credentials are provisioned through the credential API. Never request "
+                    "them in conversation content."
                 )
             ),
             *messages[1:],
@@ -453,43 +439,19 @@ def _tool_names(tools: list[Any]) -> list[str]:
     return sorted(str(name) for tool in tools if (name := getattr(tool, "name", None)))
 
 
-def _resolve_reasoning_effort(
-    state: WotbotState, reasoning_effort: ReasoningEffortSettings | None
-) -> str | None:
-    """Read ``state["reasoning_effort"]`` (set by the chat UI)
-
-    and return it only when it's one of the operator-configured allowed
-    levels. Returns ``None`` (provider default) when the feature is disabled
-    (``reasoning_effort`` is ``None``), unset, or the value isn't recognized.
-    """
-    if reasoning_effort is None:
-        return None
-    value = state.get("reasoning_effort")
-    return value if isinstance(value, str) and value in reasoning_effort.levels else None
-
-
 def _bind_runnable(
     llm: ChatOpenAI,
     active_tools: list[Any],
     *,
     parallel_tool_calls: bool,
-    reasoning_effort: str | None,
-    reasoning_effort_style: ReasoningEffortStyle = "openai",
 ):
-    bind_kwargs: dict[str, Any] = (
-        reasoning_effort_kwargs(reasoning_effort, reasoning_effort_style)
-        if reasoning_effort
-        else {}
-    )
     if active_tools:
         # Tools accept open JSON objects (TD schemas, shared state, action input).
         # Provider defaults can normalize these into closed strict schemas, making
         # the model emit {} or null. Keep those objects open on the wire; tool
         # contracts still validate arguments and reject unknown outer fields.
-        return llm.bind_tools(
-            active_tools, strict=False, parallel_tool_calls=parallel_tool_calls, **bind_kwargs
-        )
-    return llm.bind(**bind_kwargs) if bind_kwargs else llm
+        return llm.bind_tools(active_tools, strict=False, parallel_tool_calls=parallel_tool_calls)
+    return llm
 
 
 def _log_branch_entry(
@@ -498,18 +460,15 @@ def _log_branch_entry(
     config: RunnableConfig | None,
     active_tools: list[Any],
     parallel_tool_calls: bool,
-    reasoning_effort: str | None = None,
 ) -> None:
     names = _tool_names(active_tools)
     logger.debug(
-        "Agent branch entered branch=%s thread_id=%s tool_count=%d tools=%s "
-        "parallel_tool_calls=%s reasoning_effort=%s",
+        "Agent branch entered branch=%s thread_id=%s tool_count=%d tools=%s parallel_tool_calls=%s",
         branch,
         _thread_id_from_config(config),
         len(names),
         names,
         parallel_tool_calls,
-        reasoning_effort,
     )
 
 
@@ -547,32 +506,22 @@ def _prepare_branch_runnable(
     llm: ChatOpenAI,
     tools: list[Any],
     *,
-    state: WotbotState,
     config: RunnableConfig | None,
     parallel_tool_calls: bool,
     branch_name: str,
-    reasoning_effort: ReasoningEffortSettings | None,
 ):
-    """Resolve active tools + reasoning effort for one node invocation, log
-
-    the branch entry, and return the bound runnable. Shared by every
-    LLM-calling node body (things/analysis/virtual_things).
-    """
+    """Bind the tools available to this caller for the current branch."""
     active_tools = _active_tools_for_config(tools, config)
-    resolved_effort = _resolve_reasoning_effort(state, reasoning_effort)
     _log_branch_entry(
         branch_name,
         config=config,
         active_tools=active_tools,
         parallel_tool_calls=parallel_tool_calls,
-        reasoning_effort=resolved_effort,
     )
     return _bind_runnable(
         llm,
         active_tools,
         parallel_tool_calls=parallel_tool_calls,
-        reasoning_effort=resolved_effort,
-        reasoning_effort_style=reasoning_effort.style if reasoning_effort else "openai",
     )
 
 
@@ -584,7 +533,6 @@ def _make_llm_node(
     max_tokens: int,
     parallel_tool_calls: bool = True,
     branch_name: str = "llm",
-    reasoning_effort: ReasoningEffortSettings | None = None,
 ):
     prompt = _make_node_prompt(system_text, max_tokens)
 
@@ -593,17 +541,15 @@ def _make_llm_node(
     # LangGraph only injects the runtime config when it reads as
     # ``"RunnableConfig"`` or ``"Optional[RunnableConfig]"``. Writing it as
     # ``RunnableConfig | None`` silently disables injection, so ``config`` (and
-    # with it the caller's thread and agent-API flags) arrives as ``None``.
+    # with it the caller's thread and agent-API context) arrives as ``None``.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
         await refresh_policy()
         runnable = _prepare_branch_runnable(
             llm,
             tools,
-            state=state,
             config=config,
             parallel_tool_calls=parallel_tool_calls,
             branch_name=branch_name,
-            reasoning_effort=reasoning_effort,
         )
         messages = await _with_call_context(
             prompt(state),
@@ -622,7 +568,6 @@ def make_things_node(
     *,
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
     response_instructions: str = "",
 ):
     # The current time is deliberately not inlined into the system text; it
@@ -635,7 +580,6 @@ def make_things_node(
         max_tokens=max_tokens,
         parallel_tool_calls=parallel_tool_calls,
         branch_name="things",
-        reasoning_effort=reasoning_effort,
     )
 
 
@@ -646,7 +590,6 @@ def make_analysis_node(
     *,
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
     response_instructions: str = "",
 ):
     return _make_llm_node(
@@ -656,7 +599,6 @@ def make_analysis_node(
         max_tokens=max_tokens,
         parallel_tool_calls=parallel_tool_calls,
         branch_name="analysis",
-        reasoning_effort=reasoning_effort,
     )
 
 
@@ -667,7 +609,6 @@ def make_virtual_things_node(
     *,
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
     response_instructions: str = "",
 ):
     # Static except for the prior-analysis block, which is derived from state and
@@ -689,11 +630,9 @@ def make_virtual_things_node(
         runnable = _prepare_branch_runnable(
             llm,
             tools,
-            state=state,
             config=config,
             parallel_tool_calls=parallel_tool_calls,
             branch_name="virtual_things",
-            reasoning_effort=reasoning_effort,
         )
         response = await runnable.ainvoke(messages)
         return {"messages": [response]}
@@ -701,24 +640,21 @@ def make_virtual_things_node(
     return node
 
 
-def make_dispatch_node(targets: dict[str, str], *, finish_node: str):
+def make_dispatch_node(targets: dict[str, str]):
     """Route a finished action branch into its requested successor branch.
 
     Reads ``state["next"]`` (set by the route_to handoff tool), clears it, and
-    jumps to the mapped target node. When ``next`` is unset/unknown it falls
-    through to ``finish_node`` — making the handoff path identical to the
-    single-branch flow whenever no handoff was requested. Clearing and jumping
-    happen atomically via ``Command`` so a stale field can never re-trigger.
+    jumps to the mapped target node or ends the turn if no target matches.
     """
 
     def dispatch(state: WotbotState) -> Command:
         requested = state.get("next")
-        goto = targets.get(requested, finish_node) if requested else finish_node
-        if requested and goto == finish_node:
+        goto = targets.get(requested, END) if requested else END
+        if requested and goto == END:
             logger.warning(
                 "Agent handoff target unknown requested=%s resolved=%s",
                 requested,
-                finish_node,
+                END,
             )
         elif requested:
             logger.info(

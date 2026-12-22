@@ -21,12 +21,12 @@ PanelCapabilities = list[dict[str, Any]]
 
 
 class Panel(TenantScoped, Base):
-    """A pinned generative WoT mini-interface.
+    """A saved generative WoT mini-interface.
 
     Stores the agent's raw body markup (re-wrapped at render time so the latest
-    bridge/CSP applies) plus the capability allowlist the UI enforces. Decoupled
-    from chats: ``source_thread_id`` is soft provenance only, never a foreign
-    key, so deleting a conversation never removes a pinned panel.
+    bridge/CSP applies) plus the capability allowlist the UI enforces.
+    ``source_thread_id`` records provenance. Deleting a conversation leaves the
+    saved panel intact.
     """
 
     __tablename__ = "panels"

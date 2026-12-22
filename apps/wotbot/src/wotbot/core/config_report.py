@@ -1,12 +1,5 @@
 """A redacted, read-only view of the settings this process actually resolved.
 
-The point of this module is to answer "what is this deployment *actually*
-configured with", which is otherwise only knowable by shelling into a container
-and reading the environment. It exists because the same environment variables
-are read independently by more than one service -- the chat UI parses
-``REASONING_EFFORT_*`` out of its own process environment while the agent parses
-them here -- so the two can silently disagree, and nothing surfaces it.
-
 Redaction is an **allowlist**: a field is reported only if it is named in
 ``CONFIG_SECTIONS`` below. A denylist keyed on names like ``*_KEY``/``*_TOKEN``
 would be wrong in both directions -- it flags ``MAX_CONTEXT_TOKENS``, and it
