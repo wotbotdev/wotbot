@@ -28,7 +28,10 @@ import {
   type TenantData,
 } from './tenant-types';
 
-type EditorData = { tenant?: Tenant; profiles: TenantData['profiles'] };
+type EditorData = { tenant?: Tenant } & Pick<
+  TenantData,
+  'profiles' | 'unavailable'
+>;
 
 export function TenantEditor({ id }: { id?: string }) {
   const { data, error, refresh } = usePlatformData<EditorData>(
@@ -57,6 +60,7 @@ export function TenantEditor({ id }: { id?: string }) {
 function Editor({
   tenant,
   profiles,
+  unavailable,
   refresh,
 }: EditorData & { refresh: () => void }) {
   const router = useRouter();
@@ -117,7 +121,11 @@ function Editor({
 
   const form = (
     <form id="tenant-settings" className="text-sm" onSubmit={submit}>
-      <TenantFields tenant={tenant} profiles={profiles} />
+      <TenantFields
+        tenant={tenant}
+        profiles={profiles}
+        unavailable={unavailable}
+      />
     </form>
   );
   return (
@@ -203,7 +211,7 @@ function Editor({
   );
 }
 
-function TenantFields({ tenant, profiles }: EditorData) {
+function TenantFields({ tenant, profiles, unavailable }: EditorData) {
   return (
     <div className="grid items-start gap-5 lg:grid-cols-2">
       <div className="min-w-0 space-y-5">
@@ -271,7 +279,17 @@ function TenantFields({ tenant, profiles }: EditorData) {
                 key={name}
                 className="flex cursor-pointer items-center justify-between gap-3 py-2 first:pt-0 last:pb-0"
               >
-                {featureLabels[name]}
+                <span>
+                  {featureLabels[name]}
+                  {/* The switch stays usable: a disabled one is missing from
+                      the form data and would be saved as off. */}
+                  {unavailable.includes(name) && (
+                    <span className="block text-muted-foreground">
+                      Not part of this deployment. The setting applies once it
+                      is added.
+                    </span>
+                  )}
+                </span>
                 <Switch
                   name={name}
                   defaultChecked={tenant?.features[name] ?? true}

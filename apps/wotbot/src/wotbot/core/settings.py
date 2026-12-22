@@ -226,7 +226,7 @@ class Settings(BaseSettings):
 
     # Inbound agents reach the existing assistant stack over A2A and MCP.
     a2a_enabled: bool = False
-    mcp_enabled: bool = False
+    mcp_enabled: bool = True
     public_ui_origin: str = "http://localhost:3000"
     mcp_allowed_hosts: str = ""
     mcp_allowed_origins: str = ""
@@ -243,6 +243,13 @@ class Settings(BaseSettings):
     discovery_download_ttl_seconds: int = Field(default=300, ge=30, le=3600)
     discovery_refresh_ttl_seconds: int = Field(default=600, ge=60, le=3600)
 
+    # Features with a container of their own. A deployment that leaves one out
+    # turns the feature off here (see DEPLOYMENT_SWITCHES in tenants/policy.py).
+    code_execution_enabled: bool = True
+    panels_enabled: bool = True
+    virtual_things_enabled: bool = True
+    rdf_enabled: bool = True
+
     # Code Executor
     code_executor_url: str = "http://localhost:8888"
     panel_validator_url: str = "http://localhost:8919"
@@ -257,6 +264,9 @@ class Settings(BaseSettings):
 
     # Search and Thing indexing
     search_vector_dimensions: int = Field(default=1024, gt=0)
+    # How long one search waits for the embedding server, retries included.
+    # Indexing runs in the background and waits longer.
+    search_query_timeout_seconds: float = Field(default=15, gt=0)
     thing_events_stream: str = "thing_events"
     thing_event_outbox_batch_size: int = Field(default=20, gt=0)
     thing_event_outbox_poll_interval_seconds: float = Field(default=0.5, gt=0)

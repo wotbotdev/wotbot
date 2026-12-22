@@ -22,7 +22,7 @@ from wotbot.core.config import get_settings
 from wotbot.tenants.reconciliation import reconcile_tenant
 from wotbot.tenants.context import InvalidTenantIdError, current_tenant_id
 from wotbot.tenants.models import TenantRecord
-from wotbot.tenants.policy import Feature
+from wotbot.tenants.policy import FEATURES, Feature, deployment_disabled
 from wotbot.tenants.profiles import profiles
 from wotbot.tenants.routing import routes
 from wotbot.tenants.prompting import invalidate_tenant_guidance
@@ -124,6 +124,12 @@ def list_profiles(_user: User = Depends(_PLATFORM)):
             for name, p in profiles().items()
         ]
     }
+
+
+@router.get("/deployment-features")
+def list_deployment_features(_user: User = Depends(_PLATFORM)):
+    """Tenant features that no tenant can use, because this deployment runs without them."""
+    return {"unavailable": sorted(deployment_disabled().intersection(FEATURES))}
 
 
 def _serialize(record: TenantRecord, *, admin: bool = True) -> dict[str, Any]:

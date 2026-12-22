@@ -53,11 +53,21 @@ def view_kind(record: AgentArtifactRecord | None) -> str | None:
     return None
 
 
-def view_url(settings, record: AgentArtifactRecord | None) -> str | None:
-    """The view link for an artifact, or None when it has no view or links are off."""
+def view_url(
+    settings, record: AgentArtifactRecord | None, *, version_id: str | None = None
+) -> str | None:
+    """The view link for an artifact, or None when it has no view or links are off.
+
+    A panel link keeps showing the version the artifact was made for, or
+    ``version_id`` if another version of the same panel is wanted.
+    """
     if view_kind(record) is None or _expired(record):
         return None
-    token = issue_view_token(settings, owner=record.owner, artifact_id=record.id)
+    if version_id == record.panel_version_id:
+        version_id = None
+    token = issue_view_token(
+        settings, owner=record.owner, artifact_id=record.id, version_id=version_id
+    )
     if token is None:
         return None
     return f"{settings.public_ui_origin.rstrip('/')}/v/{token}"
@@ -90,7 +100,7 @@ def resolve_view(
     named = read_view_token(settings, token)
     if named is None:
         return None
-    owner, artifact_id = named
+    owner, artifact_id, version_id = named
     principal = get_agent_principal(owner, session_factory=session_factory, auth_type="view")
     if principal is None or principal.tenant_id is None:
         return None
@@ -104,11 +114,20 @@ def resolve_view(
             return View(kind, record, replace(principal, scopes=[], things=frozenset()))
         if not load_policy(principal.tenant_id, session_factory).allows("panels"):
             return None
-        return _panel_view(record, principal, session_factory, consumer, document)
+        return _panel_view(
+            record, principal, session_factory, consumer, document, version_id=version_id
+        )
 
 
 def _panel_view(
-    record, principal: User, session_factory, consumer: str, document: bool, *, grant=None
+    record,
+    principal: User,
+    session_factory,
+    consumer: str,
+    document: bool,
+    *,
+    grant=None,
+    version_id: str | None = None,
 ) -> View | None:
     from wotbot.panels.access import may_see_panel
     from wotbot.panels.data import data_contents
@@ -119,11 +138,12 @@ def _panel_view(
         panel = session.get(Panel, panel_id) if isinstance(panel_id, str) else None
         if panel is None or not may_see_panel(panel, actor_for(principal)):
             return None
-        source = panel
+        # Later edits and restores do not change what a link shows.
+        version_id = grant.version_id if grant else version_id or record.panel_version_id
+        source = session.get(PanelVersion, version_id)
+        if source is None or source.panel_id != panel_id:
+            return None
         if grant:
-            source = session.get(PanelVersion, grant.version_id)
-            if source is None or source.panel_id != panel_id:
-                return None
             record = source
             principal = replace(
                 principal,
@@ -157,8 +177,8 @@ def _panel_view(
     grants = {"things:read"}
     if any(OPERATE_OPS.intersection(entry["ops"]) for entry in capabilities):
         grants.add("things:operate")
-    # Scope subscriptions to one frame and its grants. An edited panel cannot
-    # renew or read handles created under an earlier, broader declaration.
+    # Scope subscriptions to one frame and its grants. A key that lost rights
+    # cannot renew or read handles created under its earlier, broader ones.
     owner = grant.account_id if grant else record.owner
     identity = json.dumps([owner, record.id, consumer, capabilities], sort_keys=True)
     limited = replace(

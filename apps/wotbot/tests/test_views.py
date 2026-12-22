@@ -81,7 +81,9 @@ class TokenTestCase(unittest.TestCase):
     def test_tokens_name_their_key_and_artifact_and_cannot_be_forged(self) -> None:
         token = issue_view_token(_Settings, owner="key-1", artifact_id="art-1")
         self.assertTrue(token.startswith("wbv_"))
-        self.assertEqual(read_view_token(_Settings, token), ("key-1", "art-1"))
+        self.assertEqual(read_view_token(_Settings, token), ("key-1", "art-1", None))
+        pinned = issue_view_token(_Settings, owner="key-1", artifact_id="art-1", version_id="v2")
+        self.assertEqual(read_view_token(_Settings, pinned), ("key-1", "art-1", "v2"))
         payload, signature = token.split(".")
         forged = issue_view_token(_Settings, owner="key-2", artifact_id="art-1")
         for bad in (
@@ -246,6 +248,49 @@ class ViewTestCase(unittest.TestCase):
         self.assertEqual(view.principal.things, frozenset({LAMP, HEATER}))
         self.assertEqual(sorted(view.principal.scopes), ["things:operate", "things:read"])
         self.assertEqual(view.principal.auth_type, "view")
+
+    def _edit_panel(self, **changes) -> str:
+        """Save another version of the panel and return its ID."""
+        actor = Actor(
+            scopes=frozenset(ROLE_SCOPES["member"]), user_id=self.mia, api_key_id=self.key
+        )
+        with tenant_scope("alpha"), actor_scope(actor), self.sessions() as session:
+            service = PanelService(session)
+            service.update_panel(self.panel_id, **changes)
+            version = service.latest_version_id(self.panel_id)
+            session.commit()
+        return version
+
+    def test_a_link_keeps_showing_the_version_it_was_made_for(self) -> None:
+        latest = self._edit_panel(
+            title="Safe",
+            html="<p>edited</p>",
+            capabilities=[{"thingId": LAMP, "ops": ["readProperty"]}],
+        )
+
+        def show(version_id=None):
+            record = self.store._get("panel-art", self.key)
+            url = view_url(self.settings, record, version_id=version_id)
+            return resolve_view(url.split("/v/")[1], session_factory=self.sessions, document=True)
+
+        made_for = show()
+        self.assertEqual(
+            (made_for.title, made_for.render_payload[0]), ("Heating", "<p>heating</p>")
+        )
+        # Its controls match its own markup, not the edited panel's.
+        self.assertEqual(made_for.principal.things, frozenset({LAMP, HEATER}))
+        edited = show(latest)
+        self.assertEqual((edited.title, edited.render_payload[0]), ("Safe", "<p>edited</p>"))
+        self.assertEqual(edited.principal.things, frozenset({LAMP}))
+        self.assertEqual(edited.principal.scopes, ["things:read"])
+
+    def test_a_link_cannot_name_a_version_of_another_panel(self) -> None:
+        other = self._panel_metadata(self._panel([]))["panelVersionId"]
+        for version in (other, "missing"):
+            token = issue_view_token(
+                self.settings, owner=self.key, artifact_id="panel-art", version_id=version
+            )
+            self.assertIsNone(resolve_view(token, session_factory=self.sessions))
 
     def test_a_read_only_panel_gets_no_operate_rights(self) -> None:
         panel = self._panel([{"thingId": LAMP, "ops": ["readProperty"]}])

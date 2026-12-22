@@ -192,7 +192,16 @@ async def things_search(
     if search_service is None:
         return {"error": "Search service is not ready", "items": [], "query": normalized_query}
 
-    items = await search_service.search(query=normalized_query, k=normalized_k)
+    try:
+        items = await search_service.search(query=normalized_query, k=normalized_k)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        return {
+            "error": f"{exc.detail}. This is not an empty result; use things_list instead.",
+            "items": [],
+            "query": normalized_query,
+        }
     if not include_summary:
         items = [{key: value for key, value in item.items() if key != "summary"} for item in items]
     return {"items": items, "query": normalized_query, "k": normalized_k}

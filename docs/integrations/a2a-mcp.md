@@ -1,12 +1,12 @@
 # A2A and MCP
 
 External agents can use WoTBot to find, operate, onboard, and analyze Things.
-Enable either connection type in `.env`, then recreate the API service with
-`docker compose up -d --no-deps wotbot`:
+MCP is on by default; A2A has to be turned on. Set the following in `.env`, then
+recreate the API service with `docker compose up -d --no-deps wotbot`:
 
 ```dotenv
-A2A_ENABLED=true
 MCP_ENABLED=true
+A2A_ENABLED=true
 REGISTRY_PUBLIC_URL=http://localhost:8123
 PUBLIC_UI_ORIGIN=http://localhost:3000
 ```
@@ -33,8 +33,8 @@ assistant, which picks the capabilities it needs; the task and artifact tools
 follow the work it started. With `things:read` and panels enabled, use
 `panel_search` to find a saved panel and `panel_get` to open it. To change it,
 include the returned `panelId` in an `ask_wotbot` message or an A2A request.
-The agent saves a new version on the same panel. Existing view links still
-show the current panel when opened.
+The agent saves a new version on the same panel. Existing view links keep
+showing the version they were made for.
 
 Keep the same `messageId` (A2A) or `requestId` (MCP) when retrying identical work
 so actions are not repeated. Reuse the returned `contextId` to continue a
@@ -61,8 +61,8 @@ can use two read-only tools.
     exact `thingId`, `limit` (1–50, default 20) and `cursor`. It returns `panels`
     ordered by most recent update and a `nextCursor` for the same key and filters.
 - `panel_get` takes a `panelId`. It returns the current title, IDs, timestamps
-    and signed-in `panelUrl`. It also returns a `viewUrl` when view links are enabled
-    and the calling key owns an artifact for that panel. Neither tool returns
+    and signed-in `panelUrl`. It also returns a `viewUrl` for that version when view
+    links are enabled and the calling key owns an artifact for that panel. Neither tool returns
     source code or attachment contents.
 
 The creator (same key or account) and administrators with `things:write` can
@@ -72,8 +72,9 @@ submits the complete HTML with `panel_id` and `base_version_id` to
 `create_web_interface`. Omitted title, capabilities and attachments are preserved.
 Validation failures and stale revisions leave the current panel unchanged.
 A successful change saves the version and its artifact reference together in
-PostgreSQL. The artifact records that version ID. Opening a view link continues
-to load the current panel. Use the administration UI to restore an earlier version.
+PostgreSQL. The artifact records that version ID, and its view link always opens
+that version. For a link to the current version, call `panel_get`. The signed-in
+`panelUrl` always opens the current version. Use the administration UI to restore an earlier version.
 
 ## View links and MCP Apps
 

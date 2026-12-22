@@ -159,6 +159,10 @@ class TenantAccessTestCase(unittest.TestCase):
             client.patch(path, json={"status": "suspended"}, headers=member).status_code, 403
         )
         self.assertEqual(client.get("/api/inference-profiles", headers=member).status_code, 403)
+        self.assertEqual(client.get("/api/deployment-features", headers=member).status_code, 403)
+        self.assertEqual(
+            client.get("/api/deployment-features", headers=admin).json(), {"unavailable": []}
+        )
         for invalid in [
             {"features": {"alien": True}},
             {"inference_profile": "missing"},

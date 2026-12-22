@@ -58,6 +58,9 @@ def plotly_document(figure: dict, *, title: str = "", static: bool = False) -> s
 
 async def plotly_preview(settings, figure: dict) -> bytes | None:
     """A PNG of the chart, or None when the browser could not draw it."""
+    if not settings.panels_enabled:
+        # This deployment has no panel validator to draw it.
+        return None
     document = plotly_document(figure, static=True)
     # A slow CDN can miss the validator's per-dependency timeout once.
     for _attempt in range(2):

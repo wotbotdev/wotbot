@@ -17,6 +17,7 @@ FIGURE = {"data": [{"type": "scatter", "y": [1, 2]}], "layout": {"title": {"text
 
 class _Settings:
     panel_validator_url = "http://validator"
+    panels_enabled = True
 
 
 def _validator(monkeypatch, *replies):
@@ -71,3 +72,12 @@ def test_a_slow_library_download_is_tried_once_more(monkeypatch):
 def test_an_unavailable_validator_means_no_picture(monkeypatch):
     _validator(monkeypatch, (503, {"detail": "busy"}))
     assert asyncio.run(plotly_preview(_Settings, FIGURE)) is None
+
+
+def test_without_the_validator_no_picture_is_requested(monkeypatch):
+    class WithoutPanels(_Settings):
+        panels_enabled = False
+
+    calls = _validator(monkeypatch, (200, _shot()))
+    assert asyncio.run(plotly_preview(WithoutPanels, FIGURE)) is None
+    assert calls == []

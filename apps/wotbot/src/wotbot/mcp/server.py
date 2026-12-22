@@ -331,7 +331,7 @@ class MCPToolRuntime(MCPServerRuntime):
         if tool is None:
             return tool_error("Unknown tool for this MCP profile")
         if not current_policy().permits_tool(name):
-            return tool_error("Feature disabled for this tenant")
+            return tool_error("This feature is turned off here")
         if name in TOOL_SCOPES and not tool_allowed(name, actor_for(user)):
             return tool_error("This API key lacks the scopes for this tool; no operation ran")
         if list(Draft202012Validator(tool.input_schema).iter_errors(arguments)):

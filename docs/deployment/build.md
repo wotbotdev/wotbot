@@ -1,7 +1,8 @@
 # Deployment build
 
 Build WoTBot's five application images from source. Postgres with pgvector and
-Valkey come from their upstream registries.
+Valkey come from their upstream registries. To start fewer services or use your own
+database, see [Optional services](minimal.md).
 
 Coming from 0.3 or earlier, start with [Upgrading to 0.4.0](upgrading-to-0.4.md).
 

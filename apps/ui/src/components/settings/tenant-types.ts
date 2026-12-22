@@ -27,4 +27,6 @@ export interface Tenant {
 export interface TenantData {
   tenants: Tenant[];
   profiles: { name: string; model: string; embedding_model: string }[];
+  /** Features this deployment runs without, for every tenant. */
+  unavailable: Feature[];
 }

@@ -69,6 +69,9 @@ models. `GET /api/inference-profiles` lists the [configured profiles](../deploym
 | `virtual_things` | Blocks virtual handlers and creation. |
 | `panels` | Blocks panel creation, editing and rendering, including a direct panel URL. |
 
+A deployment can also [leave out features](../deployment/minimal.md) for every tenant. The
+tenant editor marks these; `GET /api/deployment-features` lists them.
+
 Features only restrict what roles, key scopes and sharing already allow. Cleanup and
 cancellation stay available.
 

@@ -68,15 +68,16 @@ class SearchVectorStore:
         query: str,
         *,
         limit: int,
+        embedding_timeout: float | None = None,
     ) -> list[SearchIndexMatch]:
         if limit < 1:
             return []
 
         await self.validate_schema()
         embeddings = self._require_embeddings()
-        query_embedding = self._validate_embedding(
-            await embeddings.aembed_query(query),
-        )
+        async with asyncio.timeout(embedding_timeout):
+            vector = await embeddings.aembed_query(query)
+        query_embedding = self._validate_embedding(vector)
         return await asyncio.to_thread(
             self._query_similar_sync,
             query_embedding,

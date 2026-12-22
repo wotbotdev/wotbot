@@ -79,6 +79,8 @@ What changed for clients:
     proxies are gone. Use the `viewUrl` returned by WoTBot for embedded panels,
     charts and images. Use `downloadUrl` for files and refresh expired links
     through the task or artifact tools.
+- `/mcp/assistant` is on by default and needs an API key with `agent:invoke`. Set
+    `MCP_ENABLED=false` to turn it off.
 - `/mcp/intents`, `/mcp/raw` and the backend's `/threads` routes are gone.
 - WoTBot no longer schedules work, reacts to events by itself or stores
     structured records. A scheduler or workflow tool such as n8n does this

@@ -59,6 +59,7 @@ before(async () => {
     cache.set(key, value);
     return 'OK';
   });
+  mock.method(Redis.prototype, 'del', async (key: string) => Number(cache.delete(key)));
   mock.method(Redis.prototype, 'quit', async () => 'OK');
 });
 
@@ -195,17 +196,14 @@ test('runtime rejects mislabelled HTML in actions and properties before caching 
   );
 });
 
-test('runtime rejects HTML already present in the response cache', async () => {
-  cache.set(
-    buildCacheKey(document.id, 'invoke_action', 'query', {}, undefined, 0),
-    JSON.stringify({
-      contentType: 'application/json',
-      payload: Buffer.from('<html>Error</html>').toString('base64'),
-      statusCode: 200,
-    }),
-  );
-  await assert.rejects(invoke(), { code: 'invalid_response', status: 502 });
-  assert.equal(received.length, 0);
+test('runtime replaces HTML already present in the response cache', async () => {
+  const key = buildCacheKey(document.id, 'invoke_action', 'query', {}, undefined, 0);
+  const page = Buffer.from('<html>Error</html>').toString('base64');
+  cache.set(key, JSON.stringify({ contentType: 'application/json', payload: page, statusCode: 200 }));
+  const result = await invoke();
+  assert.deepEqual(decodePayloadEnvelope(result.completedResult.payload), { query: {}, body: null });
+  assert.equal(received.length, 1);
+  assert.notEqual(JSON.parse(cache.get(key) ?? '{}').payload, page);
 });
 
 test('runtime preserves JSON strings containing HTML on both fresh and cached reads', async () => {

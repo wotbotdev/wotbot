@@ -6,6 +6,7 @@ from wotbot.catalog.validation import validate_document
 from wotbot.rdf.contexts import expand_cached_jsonld_contexts
 from wotbot.rdf.iris import RDF_THING_GRAPH_PREFIX, thing_graph_iri
 from wotbot.rdf.runtime import RdfStreamConfig
+from wotbot.rdf.schema import AFFORDANCE_QUERY, summarize_schema
 from wotbot.rdf.store import RdfStoreService, sparql_query_kind
 
 
@@ -405,3 +406,23 @@ def test_rdf_stream_config_reads_settings_values():
         claim_idle_ms=45000,
         retry_seconds=7,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("language", [None, "en"])
+async def test_the_query_given_to_the_model_finds_things_by_property(tmp_path, language):
+    document = _minted_td()
+    if language:
+        # Virtual Things declare one, which tags their names.
+        document["@context"] = [document["@context"], {"@language": language}]
+    store = RdfStoreService(str(tmp_path / "rdf"))
+    await store.upsert_thing("urn:wotbot:virtual:room-1", document)
+
+    note = summarize_schema(class_rows=[], predicate_rows=[], limit=1)["note"]
+    assert AFFORDANCE_QUERY in note
+    found = await store.query(
+        query=AFFORDANCE_QUERY.replace("<name>", "latest_temperature"), limit=10
+    )
+    assert _values(found, "thing") == ["urn:wotbot:virtual:room-1"]
+    missing = await store.query(query=AFFORDANCE_QUERY.replace("<name>", "other"), limit=10)
+    assert missing["rows"] == []

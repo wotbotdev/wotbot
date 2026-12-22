@@ -10,6 +10,7 @@ from typing import Literal, get_args
 
 from fastapi import HTTPException
 
+from wotbot.core.config import get_settings
 from wotbot.tenants.context import current_tenant_id
 
 Feature = Literal[
@@ -41,7 +42,25 @@ TOOL_FEATURES = {
         "intent.virtual_things",
     },
     "panels": {"create_web_interface", "get_web_interface", "panel_search", "panel_get"},
+    # Not a tenant feature: only a deployment can leave the RDF service out.
+    "rdf": {"things_sparql", "describe_rdf_schema"},
 }
+
+# Features served by a container that a deployment can leave out, with their setting.
+DEPLOYMENT_SWITCHES = {
+    "code_execution": "code_execution_enabled",
+    "virtual_things": "virtual_things_enabled",
+    "panels": "panels_enabled",
+    "rdf": "rdf_enabled",
+}
+
+
+def deployment_disabled() -> frozenset[str]:
+    """Features this deployment runs without, whatever a tenant's settings say."""
+    settings = get_settings()
+    return frozenset(
+        name for name, setting in DEPLOYMENT_SWITCHES.items() if not getattr(settings, setting)
+    )
 
 
 @dataclass(frozen=True)
@@ -54,20 +73,25 @@ class Policy:
     signature: str | None = None
     title: str | None = None
 
+    @property
+    def unavailable(self) -> frozenset[str]:
+        return self.disabled | deployment_disabled()
+
     def allows(self, *features: str) -> bool:
-        return self.status == "active" and not self.disabled.intersection(features)
+        return self.status == "active" and not self.unavailable.intersection(features)
 
     def permits_tool(self, name: str) -> bool:
-        return self.allows() and not any(name in TOOL_FEATURES[f] for f in self.disabled)
+        return self.allows() and not any(name in TOOL_FEATURES[f] for f in self.unavailable)
 
     def require(self, *features: str) -> None:
         if not self.allows(*features):
-            raise HTTPException(
-                403,
-                "Tenant suspended"
-                if self.status != "active"
-                else "Feature disabled for this tenant",
-            )
+            if self.status != "active":
+                detail = "Tenant suspended"
+            elif deployment_disabled().intersection(features):
+                detail = "Feature not available in this deployment"
+            else:
+                detail = "Feature disabled for this tenant"
+            raise HTTPException(403, detail)
 
 
 _bound: ContextVar[Policy | None] = ContextVar("tenant_policy", default=None)

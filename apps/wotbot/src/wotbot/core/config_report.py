@@ -114,6 +114,7 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
             ),
             FieldSpec("openai_embedding_model"),
             FieldSpec("search_vector_dimensions"),
+            FieldSpec("search_query_timeout_seconds"),
         ),
     ),
     SectionSpec(
@@ -123,6 +124,10 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
             FieldSpec("wot_runtime_url", Render.URL),
             FieldSpec("wot_runtime_timeout_seconds"),
             FieldSpec("wot_runtime_subscription_timeout_seconds"),
+            FieldSpec("code_execution_enabled"),
+            FieldSpec("panels_enabled"),
+            FieldSpec("virtual_things_enabled"),
+            FieldSpec("rdf_enabled"),
             FieldSpec("code_executor_url", Render.URL),
             FieldSpec("code_executor_timeout_seconds"),
             FieldSpec("code_executor_retry_attempts"),

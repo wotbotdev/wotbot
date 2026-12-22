@@ -62,6 +62,15 @@ check_deployment() {
   done < "$tmp/images.env"
 }
 
+# Each switch leaves out one container; the rest must not depend on it.
+count() { config -f docker-compose.yaml | jq '[.services[] | select(.deploy.replicas != 0)] | length'; }
+[[ $(count) == 10 ]]
+for switch in PANELS_ENABLED CODE_EXECUTION_ENABLED VIRTUAL_THINGS_ENABLED RDF_ENABLED BUNDLED_POSTGRES BUNDLED_VALKEY; do
+  [[ $(env "$switch=0" bash -c "$(declare -f config count); count") == 9 ]]
+done
+REDIS_URL=rediss://cache.example.org:6380/1 config -f docker-compose.yaml | jq -e '
+  [.services[].environment.REDIS_URL // empty] | length == 5 and all(. == "rediss://cache.example.org:6380/1")' >/dev/null
+
 build
 [[ $(grep -c -- ' --load ' "$CALLS") == 5 ]]
 if grep -q -- '--push' "$CALLS"; then exit 1; fi

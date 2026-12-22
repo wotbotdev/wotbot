@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import HTTPException
+from openai import OpenAIError
 from sqlalchemy.orm import Session
 
 from wotbot.catalog.store import get_thing
@@ -11,6 +13,8 @@ from wotbot.tenants.policy import refresh
 from wotbot.tenants.profiles import signature, resolve
 from wotbot.search.embeddings import create_openai_embeddings
 from wotbot.search.vector_store import SearchVectorStore
+
+logger = logging.getLogger(__name__)
 
 
 def _coerce_string_list(value: Any) -> list[str]:
@@ -57,7 +61,15 @@ class ThingSearchService:
             policy.signature and policy.signature != expected
         ):
             raise HTTPException(503, "Tenant search index is not ready")
-        results = await selected._vector_store.query_similar(query, limit=k)
+        try:
+            results = await selected._vector_store.query_similar(
+                query,
+                limit=k,
+                embedding_timeout=self._settings.search_query_timeout_seconds,
+            )
+        except (TimeoutError, OpenAIError) as exc:
+            logger.warning("Embedding server unavailable for search: %s", type(exc).__name__)
+            raise HTTPException(503, "Thing search is unavailable: no embeddings") from exc
         if any(
             result.metadata.get("embeddingSignature", expected) != expected for result in results
         ):

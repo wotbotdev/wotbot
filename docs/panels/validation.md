@@ -58,7 +58,7 @@ after 30 days or with their conversation.
 
 ## Running the validator
 
-Compose starts it and sets `PANEL_VALIDATOR_URL`. It uses the WoTBot image, which includes headless
+Compose starts it and sets `PANEL_VALIDATOR_URL`, unless panels are [left out](../deployment/minimal.md). It uses the WoTBot image, which includes headless
 Chromium. For a backend on the host, set `PANEL_VALIDATOR_URL=http://localhost:8919` and use the
 development Compose override, or install it yourself:
 

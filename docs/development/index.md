@@ -33,7 +33,9 @@ scripts/check-version.sh
 
 Release tags should be `v<version>` (for example `v0.4.0`). CI checks tag
 and manifest versions, the virtual-servient contract, both Compose modes
-and the notices inside all five builds. CI has read-only repository access
+and the notices inside all five builds. It also runs the unit tests of every
+service and the integration tests against Postgres and Valkey, but not the
+[browser tests](panel-tests.md). CI has read-only repository access
 and does not publish container images.
 
 ## Licensing

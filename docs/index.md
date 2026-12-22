@@ -12,6 +12,7 @@ panels and access.
 - [A2A and MCP](integrations/a2a-mcp.md): connect a chat client or agent.
 - [Thing API](integrations/thing-api.md): use devices from scripts and workflow tools.
 - [Deployment build](deployment/build.md): run it without source mounts.
+- [Optional services](deployment/minimal.md): leave out features, or use your own Postgres and Valkey.
 - [Upgrading to 0.4.0](deployment/upgrading-to-0.4.md): coming from 0.3 or earlier.
 - [Development](development/index.md): work on WoTBot itself.
 
@@ -34,4 +35,4 @@ chat clients (MCP, A2A) -> wotbot -> code-executor
 | [virtual-servient](development/virtual-servient.md) | Serves computed (virtual) Things |
 
 Docker Compose also starts Postgres with pgvector, Valkey, an RDF service, a Thing
-indexer and the panel validator.
+indexer and the panel validator. Several of these are [optional](deployment/minimal.md).

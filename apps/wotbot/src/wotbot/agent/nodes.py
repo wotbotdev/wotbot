@@ -31,7 +31,7 @@ from wotbot.agent.prompts import (
     VIRTUAL_THINGS_PROMPT,
 )
 from wotbot.agent.prompts.things import LOCAL_THINGS_PROMPT
-from wotbot.agent.tool_access import rights_note, tool_allowed
+from wotbot.agent.tool_access import features_note, rights_note, tool_allowed
 from wotbot.core.time import utc_now
 from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.tenants.prompting import tenant_guidance
@@ -404,7 +404,9 @@ async def _with_caller_context(messages: list[BaseMessage]) -> list[BaseMessage]
     # Keep tenant guidance and caller restrictions after the static prompt
     # so providers can cache the shared prefix across tenants and users.
     guidance = await asyncio.to_thread(tenant_guidance)
-    notes = [SystemMessage(content=text) for text in (guidance, rights_note()) if text]
+    notes = [
+        SystemMessage(content=text) for text in (guidance, features_note(), rights_note()) if text
+    ]
     if not notes or not messages:
         return messages
     return [messages[0], *notes, *messages[1:]]

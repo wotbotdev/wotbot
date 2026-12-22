@@ -141,7 +141,9 @@ async def test_panel_tools_find_visible_panels_and_only_reuse_the_calling_keys_v
     assert opened["panelVersionId"] == latest != first["panelVersionId"]
     assert opened["panelUrl"] == first["panelUrl"]
     assert set(opened) == set(summary) | {"viewUrl", "panelUrl"}
-    assert read_view_token(settings, opened["viewUrl"].split("/v/")[1])[0] == owner
+    # The rename made no artifact, but the link still opens the version returned.
+    named = read_view_token(settings, opened["viewUrl"].split("/v/")[1])
+    assert (named[0], named[2]) == (owner, latest)
 
     caller = principal(other)
     assert (await call(mcp, "panel_search")).structured_content["panels"] == []

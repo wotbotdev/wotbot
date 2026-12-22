@@ -55,7 +55,7 @@ def get_panel(actor: Actor, panel_id: str, settings):
             raise ValueError("Panel not found")
         result = _summary(row)
         result["panelUrl"] = f"{settings.public_ui_origin.rstrip('/')}/panels?panelId={row.id}"
-        # Views follow the current panel. Only reuse this key's own artifact,
+        # The link shows the version returned here. Only reuse this key's own artifact,
         # even when another key belongs to the same person or an administrator.
         record = session.scalar(
             select(AgentArtifactRecord)
@@ -64,6 +64,6 @@ def get_panel(actor: Actor, panel_id: str, settings):
             .order_by(AgentArtifactRecord.created_at.desc(), AgentArtifactRecord.id.desc())
             .limit(1)
         )
-        if url := view_url(settings, record):
+        if url := view_url(settings, record, version_id=row.version_id):
             result["viewUrl"] = url
         return result

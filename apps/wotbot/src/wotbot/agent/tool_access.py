@@ -105,11 +105,35 @@ def refusal(name: str) -> str:
     if required is None:
         return f"The tool {name} is not available; nothing was done."
     if not current_policy().permits_tool(name):
-        return "Feature disabled for this tenant."
+        return "This feature is turned off here; nothing was done."
     missing = ", ".join(scope for scope in required if scope not in actor.scopes)
     return (
         f"The person you act for lacks the rights for {name} ({missing}); nothing was done. "
         "An administrator can do this for them."
+    )
+
+
+# What the model should not promise or try while a feature is off.
+_FEATURE_ABILITIES: dict[str, str] = {
+    "external_discovery": "search or add Things from external sources",
+    "thing_operations": "write properties or invoke actions",
+    "code_execution": "run Python code or draw charts (run_code)",
+    "virtual_things": "build or change virtual Things",
+    "panels": "build or edit panels, dashboards and other web interfaces",
+    "rdf": "query the local Thing graph (things_sparql, describe_rdf_schema)",
+}
+
+
+def features_note() -> str | None:
+    """A note for the model listing features that are off, if any."""
+    off = current_policy().unavailable
+    if not off:
+        return None
+    return (
+        "Turned off here, for everyone: "
+        + "; ".join(text for name, text in _FEATURE_ABILITIES.items() if name in off)
+        + ". Tools for that are not available to you, even where these instructions mention "
+        "them. If asked for it, say that it is turned off; otherwise use what is available."
     )
 
 

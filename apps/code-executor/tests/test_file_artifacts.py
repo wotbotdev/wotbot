@@ -101,7 +101,9 @@ class FileArtifactsTest(unittest.TestCase):
         published_at = time.time()
         descriptor = self.store.publish(self.run, [staged])[0]
         self.assertGreaterEqual(
-            self.store.path(staged["id"]).stat().st_mtime, published_at
+            # Linux stamps files with a clock that can lag by a few milliseconds.
+            self.store.path(staged["id"]).stat().st_mtime,
+            published_at - 0.1,
         )
         self.assertEqual(descriptor["ttl_seconds"], 120)
 

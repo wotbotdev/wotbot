@@ -31,7 +31,8 @@ The documentation is in [`docs/`](docs/index.md):
 - [Connect chat clients over A2A and MCP](docs/integrations/a2a-mcp.md), or use the
   [Thing API](docs/integrations/thing-api.md)
 - [External discovery](docs/integrations/discovery.md)
-- [Deployment](docs/deployment/build.md), [sign-in](docs/administration/sign-in.md) and
+- [Deployment](docs/deployment/build.md), [optional services](docs/deployment/minimal.md),
+  [sign-in](docs/administration/sign-in.md) and
   [tenants](docs/administration/tenants.md)
 - [Development](docs/development/index.md)
 

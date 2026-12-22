@@ -63,6 +63,101 @@ jobs:
           npm ci
           npm run check:contract
 
+  test-backend:
+    name: Test wotbot (${{ matrix.part }}/3)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: apps/wotbot/pyproject.toml
+      - name: Install
+        run: python -m pip install -e 'apps/wotbot[test]'
+      # Each part has a database of its own.
+      - name: Run the unit tests
+        env:
+          WOTBOT_TEST_DATABASE_URL: postgresql://postgres:test@127.0.0.1:5432/postgres
+        run: |
+          git ls-files 'apps/wotbot/tests/test_*.py' 'apps/wotbot/tests/**/test_*.py' |
+            grep -Ev '/(integration|browser)/' | sort -u |
+            awk 'NR % 3 == ${{ matrix.part }} - 1' > "$RUNNER_TEMP/tests"
+          xargs python -m pytest -q -c apps/wotbot/pyproject.toml \
+            -m 'not integration and not external and not browser' < "$RUNNER_TEMP/tests"
+
+  test-integration:
+    name: Test wotbot against Postgres and Valkey
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: apps/wotbot/pyproject.toml
+      - name: Install
+        run: python -m pip install -e 'apps/wotbot[test]'
+      - name: Run the integration tests
+        working-directory: apps/wotbot
+        run: python -m pytest -q tests/integration -m 'integration and not external'
+
+  test-code-executor:
+    name: Test code-executor
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # As root, so the tests of session isolation can switch users.
+      - name: Run the tests
+        run: |
+          docker run --rm -v "$PWD/apps/code-executor":/src:ro python:3.12-slim sh -c '
+            cp -r /src /work && cd /work &&
+            pip install -q --root-user-action=ignore . pytest &&
+            python -m pytest -q -p no:cacheprovider tests'
+
+  test-node:
+    name: Test ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [ui, wot-runtime, virtual-servient]
+    defaults:
+      run:
+        working-directory: apps/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/${{ matrix.app }}/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - if: matrix.app == 'ui'
+        run: npm run typecheck
+
   build:
     name: Verify ${{ matrix.app }}
     needs: check-stack-version
