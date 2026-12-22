@@ -18,10 +18,10 @@ from wotbot.tenants.models import Tenant
 from wotbot.tenants.routing import BrowserRoute
 from wotbot.users.claims import claim_values, describe_claims, may_join
 from wotbot.users.groups import sync_login_groups
-from wotbot.users.roles import platform_admin_emails
 from wotbot.users.models import LoginAttempt, UserAccount
 from wotbot.users.oidc import OidcClient, new_secret
 from wotbot.users.providers import provider_version, registry
+from wotbot.users.roles import platform_admin_emails
 from wotbot.users.store import (
     UserConflictError,
     create_session,
@@ -189,12 +189,20 @@ def apply_login(
     """
     if account.tenant_id is None:
         return True
+    from wotbot.auth.delegation import workspace
+
+    managed = workspace(account.tenant_id)
     rule = _join_rule(session, account.tenant_id)
     stays = (
         not account.joined_automatically
         or rule is None
         or may_join(rule, claims, client.groups_claim)
     )
+    if managed:
+        stays = stays and client.provider_id == "legacy" and managed.admits(claims)
+        account.role = (
+            "admin" if stays and managed.admin_role in claims["realm_roles"] else "member"
+        )
     if not stays:
         delete_sessions_for(session, account.id)
     account.login_confirmed_at = utc_now() if stays else None
@@ -213,6 +221,10 @@ def match_account(
     client: OidcClient,
     attempt: LoginAttempt,
 ) -> UserAccount | None:
+    from wotbot.auth.delegation import subject_account, workspace
+
+    if managed := workspace(tenant_id):
+        return subject_account(session, claims, managed, client)
     issuer, subject = claims["iss"], claims["sub"]
     email = str(claims.get("email") or "").strip().lower()
     verified = claims.get("email_verified") is True or client.trust_email

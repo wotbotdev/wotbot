@@ -292,6 +292,17 @@ def get_agent_principal(owner: str, *, session_factory=None, auth_type="api_key"
 
 
 def get_current_user(request: Request) -> User | None:
+    if get_settings().wotbot_delegation_file and request.headers.get("X-Delegated-Read"):
+        from wotbot.auth.delegation import authenticate
+
+        route = getattr(request.scope.get("route"), "path", "")
+        if (request.method, route) not in {
+            ("GET", "/api/things"),
+            ("GET", "/api/things/{thing_id:path}"),
+            ("POST", "/api/wot/runtime/read-property"),
+        }:
+            raise HTTPException(403, "Unsupported delegated operation")
+        return authenticate(request, agent=False)
     if request.headers.get("X-WoTBot-Development") == "workspace":
         from wotbot.core.api_dependencies import require_internal_credential
         from wotbot.tenants.binding import TENANT_HEADER

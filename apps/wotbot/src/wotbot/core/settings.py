@@ -198,6 +198,7 @@ class Settings(BaseSettings):
 
     wotbot_auth_mode: Literal["oidc", "development"] = "oidc"
     wotbot_tenant_routing_file: str = ""
+    wotbot_delegation_file: str = ""
     panel_host_template: str = ""
     wotbot_oidc_providers_file: str = ""
     wotbot_platform_oidc_provider: str = "legacy"

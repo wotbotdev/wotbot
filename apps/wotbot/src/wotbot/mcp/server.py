@@ -318,7 +318,12 @@ class MCPToolRuntime(MCPServerRuntime):
         ]
 
     async def _call_tool(self, ctx, params):
-        user = request_user()
+        return await self.call_as(request_user(), params)
+
+    async def call_as(self, user, params):
+        """Run an assistant tool for an authenticated agent principal."""
+        if not user.api_key_id or "agent:invoke" not in (user.scopes or ()):
+            return tool_error("Agent authentication required")
         bind_principal_tenant(user)
         await activate()
         name, arguments = params.name, params.arguments or {}

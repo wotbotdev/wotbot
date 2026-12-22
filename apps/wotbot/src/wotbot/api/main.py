@@ -100,6 +100,10 @@ async def lifespan(app: FastAPI):
     app.state.graph = None
     configure_logging(settings.log_level)
     await asyncio.to_thread(init_db)
+    if settings.wotbot_delegation_file:
+        from wotbot.auth.delegation import provision
+
+        await asyncio.to_thread(provision)
 
     registry_settings = get_registry_settings()
     connection_pool = get_connection_pool()
@@ -233,5 +237,9 @@ if surface_settings.a2a_enabled or surface_settings.mcp_enabled:
                 get_runtime=lambda: getattr(app.state, "agent_runtime", None),
             )
         )
+    if surface_settings.mcp_enabled and surface_settings.wotbot_delegation_file:
+        from wotbot.mcp.delegated import DelegatedMCP
+
+        mcp_runtimes.append(DelegatedMCP(mcp_runtimes[0], surface_settings))
     for mcp_runtime in mcp_runtimes:
         mcp_runtime.install(app)
