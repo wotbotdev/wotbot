@@ -36,6 +36,14 @@ def _partition(values: Any, marker: str) -> tuple[dict[str, Any], set[str]]:
     return manual, generated
 
 
+def _security_names(value: Any) -> list[str]:
+    """The names in a TD ``security`` field, which may be a single name or a list."""
+
+    if isinstance(value, str):
+        return [value]
+    return [str(name) for name in value] if isinstance(value, list) else []
+
+
 def merge_generated_document(
     current: dict[str, Any],
     generated: dict[str, Any],
@@ -94,23 +102,11 @@ def merge_generated_document(
         or current_definitions.get(name) != generated_definitions.get(name)
     }
 
-    current_security = current.get("security")
-    current_security = current_security if isinstance(current_security, list) else []
     manual_security = [
-        str(name) for name in current_security if str(name) not in old_generated_names
+        name for name in _security_names(current.get("security")) if name not in old_generated_names
     ]
-    generated_security = generated.get("security")
     replacement["security"] = list(
-        dict.fromkeys(
-            [
-                *manual_security,
-                *(
-                    [str(name) for name in generated_security]
-                    if isinstance(generated_security, list)
-                    else []
-                ),
-            ]
-        )
+        dict.fromkeys([*manual_security, *_security_names(generated.get("security"))])
     )
 
     current_links = current.get("links")
