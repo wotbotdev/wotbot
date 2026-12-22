@@ -104,6 +104,35 @@ under WoTBot's own policy. Other hosts get the text and pictures as before.
 View pages may be framed by any site; restrict that with
 `VIEW_FRAME_ANCESTORS` on the UI (a CSP `frame-ancestors` source list).
 
+## n8n
+
+Use the **MCP Client** node for fixed steps, or attach the **MCP Client Tool** to
+an AI Agent. Choose HTTP Streamable, the URL of `/mcp/assistant` and Bearer Auth
+with the API key. When n8n reaches WoTBot under another host name than
+`REGISTRY_PUBLIC_URL`, such as `wotbot:8123` in a Compose network, add that name to
+`MCP_ALLOWED_HOSTS`.
+
+- Set `requestId` to something new for each run, for example `{{ $execution.id }}`.
+- Loop over `task_get` with `waitSeconds` until `status` is no longer `submitted`
+    or `working`. The node stops after 60 seconds unless you raise its timeout.
+- Charts and pictures arrive as binary data. Fetch other files with an HTTP
+    Request node from the artifact's `downloadUrl`, which starts with
+    `REGISTRY_PUBLIC_URL`; n8n must be able to reach that address.
+
 ## Scheduling and automation
 
-WoTBot runs nothing on its own schedule and does not act on events by itself. A scheduler or workflow tool (n8n, cron, a CI job) calls WoTBot over MCP or A2A with an API key, or uses the Thing routes under `/api/wot/runtime` directly. A virtual Thing can compute a value on each read or emit an event when a condition is met. Stacks that ran jobs before follow the [upgrade steps](../deployment/upgrading-to-0.4.md).
+WoTBot has no general job scheduler. There are two ways to do something regularly:
+
+- **A new live value**, such as an hourly average that panels and the agent can
+    read: ask for a virtual Thing. An event of a virtual Thing can run on an
+    interval, keep samples in the Thing's state and publish the result as an event
+    and a property.
+- **Work with the data**, such as reports, messages or long-term storage: use a
+    scheduler or workflow tool (n8n, cron, a CI job). For plain values, let it call
+    the [Thing API](thing-api.md). To have the assistant analyze something, call
+    WoTBot over MCP or A2A with an API key.
+
+WoTBot does not record sensor values. An average over the last hour needs a source
+with its own history, or one of the two ways above to collect samples during that hour.
+The state of a virtual Thing is meant for a small number of values, not as a history.
+Stacks that ran jobs before follow the [upgrade steps](../deployment/upgrading-to-0.4.md).

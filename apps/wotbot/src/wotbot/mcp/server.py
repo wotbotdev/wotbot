@@ -109,9 +109,9 @@ def invocation_schema():
         },
         data={"description": "JSON input or context for the request, supplied to the assistant."},
     )
-    result = schema(fields, ["requestId"])
-    result["anyOf"] = [{"required": ["message"]}, {"required": ["data"]}]
-    return result
+    # That one of message and data is needed is checked in the call. As a top-level
+    # anyOf here, clients such as the AI agent of n8n cannot use the tool.
+    return schema(fields, ["requestId"])
 
 
 def assistant_tools():
@@ -447,6 +447,8 @@ class MCPToolRuntime(MCPServerRuntime):
         return await self._task_result(owner, task)
 
     async def _ask(self, user, arguments):
+        if "message" not in arguments and "data" not in arguments:
+            raise ValueError("Provide message, data, or both; no operation ran")
         message = {"messageId": arguments["requestId"], "role": "ROLE_USER", "parts": []}
         if arguments.get("contextId"):
             message["contextId"] = arguments["contextId"]

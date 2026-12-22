@@ -420,6 +420,8 @@ async def test_official_mcp_client_and_auth(environment):
                 descriptor = json.loads(resource.contents[0].text)
                 assert descriptor["artifactId"] == artifacts[0].artifact_id
                 assert descriptor["artifact"]["parts"][0]["data"]["result"] == {"time": "now"}
+                empty = await client.call_tool("ask_wotbot", {"requestId": "sdk-empty"})
+                assert empty.is_error and "Provide message, data" in empty.content[0].text
             async with (
                 httpx2.AsyncClient(
                     headers={"Authorization": "Bearer " + other_token, "Host": "localhost:8000"}

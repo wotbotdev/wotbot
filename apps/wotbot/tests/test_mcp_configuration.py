@@ -21,6 +21,16 @@ def test_agent_discovery_describes_external_scheduling():
         assert "automate Things" not in description
 
 
+def test_tool_schemas_are_plain_objects():
+    # Some clients, such as the AI agent of n8n, cannot call a tool whose
+    # arguments are combined with anyOf, oneOf or allOf at the top.
+    from wotbot.mcp.server import assistant_tools
+
+    for name, tool in assistant_tools().items():
+        assert tool.input_schema["type"] == "object", name
+        assert not {"anyOf", "oneOf", "allOf"} & set(tool.input_schema), name
+
+
 @pytest.mark.parametrize("a2a,mcp", [(False, False), (True, False), (False, True), (True, True)])
 def test_independent_surface_flags(a2a, mcp):
     result = subprocess.run(

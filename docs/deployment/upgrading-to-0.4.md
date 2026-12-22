@@ -82,11 +82,11 @@ What changed for clients:
 - `/mcp/assistant` is on by default and needs an API key with `agent:invoke`. Set
     `MCP_ENABLED=false` to turn it off.
 - `/mcp/intents`, `/mcp/raw` and the backend's `/threads` routes are gone.
-- WoTBot no longer schedules work, reacts to events by itself or stores
-    structured records. A scheduler or workflow tool such as n8n does this
-    instead, calling WoTBot over MCP or A2A, or the [Thing API](../integrations/thing-api.md)
-    directly. A virtual Thing can compute a value on every read or emit an event
-    when a condition is met.
+- WoTBot no longer runs jobs or stores structured records. A scheduler or
+    workflow tool such as n8n does this instead, calling WoTBot over MCP or A2A,
+    or the [Thing API](../integrations/thing-api.md) directly. A virtual Thing can still compute a value on every read, or check a
+    condition or calculate an average on an interval (see
+    [scheduling and automation](../integrations/a2a-mcp.md#scheduling-and-automation)).
 - The `automation` tenant feature and the `jobs:manage` key scope are gone.
 - A per-turn reasoning level can no longer be chosen; `REASONING_EFFORT_DEFAULT`
     applies.
