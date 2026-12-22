@@ -27,6 +27,7 @@ from code_executor.constants import MAX_STDOUT_CHARS, SINGLE_THREAD_ENV
 from code_executor.processes import harden_run_process, sandbox_environment
 from code_executor.run_users import RunUser
 
+READY = b"ready"
 _START_TIMEOUT_SECONDS = 60
 _FORK_TIMEOUT_SECONDS = 10
 
@@ -49,7 +50,10 @@ class Loader:
             self._ensure_started()
 
     def fork(self, user: RunUser | None) -> tuple[Connection, int]:
-        """Start a run. Returns its connection and pid; it has no code yet."""
+        """Start a run. Returns its connection and pid.
+
+        It gets its code when it has reported READY.
+        """
         with self._lock:
             for attempt in (1, 2):
                 try:
@@ -183,6 +187,8 @@ def _run(
         harden_run_process()
         # The fork copied the generator's state: runs would draw equal numbers.
         environment.np.random.seed()
+        # Only now can the server find and stop this process by its user.
+        connection.send_bytes(READY)
         request = json.loads(connection.recv_bytes())
         result = _execute(environment, request, config)
         connection.send_bytes(json.dumps(result, default=str, skipkeys=True).encode())
@@ -209,7 +215,7 @@ def _execute(
         if data is not None and result["ok"]:
             result["loaded"] = data.loaded
             try:
-                result["saved"], result["not_saved"] = data.save(
+                result["saved"], result["not_saved"], result["replaced"] = data.save(
                     environment.user_variables()
                 )
             except BaseException:  # noqa: BLE001 - objects define how they pickle

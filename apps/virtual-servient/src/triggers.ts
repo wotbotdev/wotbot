@@ -37,6 +37,23 @@ function eventInput(binding: VirtualThingBinding): Record<string, unknown> {
   };
 }
 
+/**
+ * Calls that would overlap are left out. A handler that takes longer than its
+ * interval would otherwise pile up and use all runs of the code executor.
+ */
+export function skipWhileRunning(task: () => Promise<void>): () => void {
+  let running = false;
+  return () => {
+    if (running) {
+      return;
+    }
+    running = true;
+    void task().finally(() => {
+      running = false;
+    });
+  };
+}
+
 async function startIntervalTrigger(
   definition: VirtualThingDefinition,
   binding: VirtualThingBinding,
@@ -59,7 +76,7 @@ async function startIntervalTrigger(
       );
     }
   };
-  const timer = setInterval(() => void fire(), seconds * 1000);
+  const timer = setInterval(skipWhileRunning(fire), seconds * 1000);
   active.timers.push(timer);
 }
 

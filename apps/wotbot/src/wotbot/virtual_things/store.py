@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -26,6 +26,8 @@ from wotbot.virtual_things.schemas import (
     json_safe,
 )
 
+_MAX_NESTING = 4
+
 
 class VirtualThingStateConflict(RuntimeError):
     """Raised when shared state changed between handler read and write."""
@@ -49,6 +51,8 @@ class VirtualThingRuntimeBinding:
     shared_state_version: int
     # The virtual Thing's tenant: its handlers run there.
     tenant_id: str = DEFAULT_TENANT_ID
+    # How many levels of other computed virtual Things the handler reads through.
+    nesting: int = 0
 
 
 class VirtualThingStore:
@@ -216,7 +220,10 @@ class VirtualThingStore:
             )
             if binding is None:
                 raise KeyError(affordance_name)
-            return _runtime_binding_from_rows(thing, binding)
+            return replace(
+                _runtime_binding_from_rows(thing, binding),
+                nesting=_nesting(session, binding.capabilities or []),
+            )
 
     def update_binding_state(
         self,
@@ -400,6 +407,44 @@ class VirtualThingStore:
             shared_state_version=row.shared_state_version or 1,
             bindings=[_binding_spec_from_row(binding) for binding in binding_rows],
         )
+
+
+def _nesting(session: Session, capabilities: list[dict[str, Any]]) -> int:
+    """How many levels of computed affordances lie below these capabilities."""
+    level = 0
+    # Definitions can form a circle, so stop looking at some point.
+    while capabilities and level < _MAX_NESTING:
+        granted = {capability["thing_id"] for capability in capabilities}
+        rows = session.execute(
+            select(
+                VirtualThingBinding.thing_id,
+                VirtualThingBinding.affordance_name,
+                VirtualThingBinding.capabilities,
+            ).where(
+                VirtualThingBinding.thing_id.in_(granted),
+                VirtualThingBinding.affordance_type.in_(("property", "action")),
+                VirtualThingBinding.kind == "computed",
+            )
+        ).all()
+        # No names mean all of them.
+        below = [
+            row
+            for row in rows
+            if any(
+                capability["thing_id"] == row.thing_id
+                and (
+                    not capability.get("affordances")
+                    or "*" in capability["affordances"]
+                    or row.affordance_name in capability["affordances"]
+                )
+                for capability in capabilities
+            )
+        ]
+        if not below:
+            break
+        level += 1
+        capabilities = [source for row in below for source in row.capabilities or []]
+    return level
 
 
 def _runtime_binding_from_rows(

@@ -154,7 +154,7 @@ class _FakeExecutor:
 
 
 class _LocalExecutor:
-    async def execute(self, *, session_id, code, timeout_seconds=None):
+    async def execute(self, *, session_id, code, timeout_seconds=None, nesting=0):
         stdout = io.StringIO()
         namespace = {
             "wot": SimpleNamespace(

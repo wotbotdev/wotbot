@@ -142,6 +142,7 @@ class VirtualThingHandlerRunner:
                     session_id=None,
                     code=code,
                     timeout_seconds=getattr(binding, "timeout_seconds", None),
+                    nesting=getattr(binding, "nesting", 0),
                 )
         except (CodeExecutionUncertainError, CodeNotRunError) as exc:
             raise VirtualThingHandlerError(str(exc)) from exc

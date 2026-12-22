@@ -120,10 +120,10 @@ def test_code_cannot_read_a_run_of_the_same_user(with_runner):
         victim = asyncio.create_task(
             runner.execute("victim", "import time; time.sleep(2)")
         )
-        while not runner._running:
+        while not runner.runs():
             await asyncio.sleep(0.05)
         await asyncio.sleep(0.5)
-        [(_, run)] = runner._running.values()
+        [run] = runner.runs()
         probe = await runner.execute(
             "attacker",
             f"for pid in ({run.pid}, {runner._loader.pid}):\n"

@@ -16,7 +16,7 @@ import {
   stopAll,
 } from "./manager.js";
 import { shutdownWot } from "./servient.js";
-import { canaryEventBindings } from "./triggers.js";
+import { canaryEventBindings, skipWhileRunning } from "./triggers.js";
 import type { VirtualThingBinding, VirtualThingDefinition } from "./types.js";
 
 test("canaryEventBindings dry-runs emitted events without requiring real emission", async () => {
@@ -288,4 +288,22 @@ test("a virtual Thing keeps its own address whatever starts first", async (t) =>
   } finally {
     await shutdownWot();
   }
+});
+
+test("an interval event is not evaluated again while it is still running", async () => {
+  let finish = () => {};
+  let calls = 0;
+  const tick = skipWhileRunning(() => {
+    calls += 1;
+    return new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+  });
+  tick();
+  tick();
+  assert.equal(calls, 1);
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  tick();
+  assert.equal(calls, 2);
 });

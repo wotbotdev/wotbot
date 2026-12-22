@@ -22,10 +22,10 @@ from uuid import uuid4
 
 from code_executor.file_artifacts import DEFAULT_OWNER, FileArtifacts
 from code_executor.models.settings import Settings
+from code_executor.run_users import RunUser
 
-# Below an execution's staging directory: what it may read, and what it leaves.
+# Below an execution's staging directory: what it may read.
 LENT_DIR = "saved"
-KEPT_DIR = "keep"
 MAX_ENTRIES = 24
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,47}\Z", re.ASCII)
@@ -34,6 +34,15 @@ _TYPE = re.compile(r"[A-Za-z]{1,20}[\[(][0-9, ]{0,40}[\])]\Z", re.ASCII)
 
 def valid_name(name: Any) -> bool:
     return isinstance(name, str) and _NAME.fullmatch(name) is not None
+
+
+def kept_dir(stage: Path) -> Path:
+    """Where an execution leaves data.
+
+    Next to its staging directory, not inside: what is inside belongs to its
+    user, who could put a link to a directory of someone else in this place.
+    """
+    return stage.with_name(f"{stage.name}.kept")
 
 
 class SavedData:
@@ -48,8 +57,17 @@ class SavedData:
         self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._root.chmod(0o700)
 
-    def lend(self, session_id: str, owner: str | None, stage: Path) -> list[str]:
+    def lend(
+        self,
+        session_id: str,
+        owner: str | None,
+        stage: Path,
+        user: RunUser | None = None,
+    ) -> list[str]:
         """Let an execution read what its chat saved. Returns the names."""
+        kept_dir(stage).mkdir(mode=0o700)
+        if user is not None:
+            os.chown(kept_dir(stage), user.uid, user.uid)
         folder = self._folder(session_id, owner)
         entries = self._entries(folder)
         lent = stage / LENT_DIR
@@ -67,10 +85,13 @@ class SavedData:
         stage: Path,
         saved: Any,
         loaded: Any,
+        replaced: Any,
         started_at: float,
     ) -> None:
         """Take over what a successful execution left, all of it or nothing.
 
+        ``replaced`` names data that has a new value which cannot be saved. The
+        old one is out of date, so it goes.
         What it reports is not trusted: executed code can write it.
         """
         folder = self._folder(session_id, owner)
@@ -82,6 +103,7 @@ class SavedData:
             if isinstance(name, str) and name in entries
         ]
         data_from = min([started_at, *origins])
+        outdated = replaced if isinstance(replaced, list) else []
         kept: dict[str, dict[str, Any]] = {}
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
@@ -93,7 +115,7 @@ class SavedData:
                 if not _TYPE.fullmatch(kind):
                     raise ValueError("Invalid saved data")
                 file = f"{uuid4().hex}.pkl"
-                FileArtifacts.adopt(stage / KEPT_DIR / f"{name}.pkl", folder / file)
+                FileArtifacts.adopt(kept_dir(stage) / f"{name}.pkl", folder / file)
                 (folder / file).chmod(0o444)
                 kept[name] = {
                     "file": file,
@@ -103,7 +125,11 @@ class SavedData:
                     "data_from": data_from,
                 }
             older = sorted(
-                ((n, e) for n, e in entries.items() if n not in kept),
+                (
+                    (name, entry)
+                    for name, entry in entries.items()
+                    if name not in kept and name not in outdated
+                ),
                 key=lambda item: item[1]["saved_at"],
                 reverse=True,
             )

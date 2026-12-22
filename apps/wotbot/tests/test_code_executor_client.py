@@ -383,3 +383,23 @@ def test_agent_download_binds_the_authenticated_tenant(route, grant, monkeypatch
     else:
         response = TestClient(app).get(url, headers={"Authorization": "Bearer key"})
     assert response.text == "alpha"
+
+
+@pytest.mark.parametrize(("limit", "waits"), [(30, 50), (None, 330)])
+def test_the_executor_is_told_the_limit_and_gets_time_to_answer(limit, waits):
+    sent = []
+
+    def execute(request):
+        sent.append((json.loads(request.content), request.extensions["timeout"]["read"]))
+        return httpx.Response(200, json={"ok": True})
+
+    real_client = httpx.AsyncClient
+    with patch(
+        "wotbot.clients.code_executor.httpx.AsyncClient",
+        side_effect=lambda **kw: real_client(transport=httpx.MockTransport(execute), **kw),
+    ):
+        asyncio.run(
+            _client().execute(session_id=None, code="pass", timeout_seconds=limit, nesting=2)
+        )
+    [(body, read_timeout)] = sent
+    assert (body["timeout_seconds"], body["nesting"], read_timeout) == (limit, 2, waits)

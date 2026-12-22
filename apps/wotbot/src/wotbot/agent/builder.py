@@ -2,9 +2,12 @@
 
 from typing import Any
 
+from langchain_core.messages import AIMessage, AnyMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import ToolNode
+from langgraph.prebuilt.tool_node import ToolCallWithContext
+from langgraph.types import Send
 
 from wotbot.agent.intents import INTENTS
 from wotbot.agent.nodes import (
@@ -31,13 +34,49 @@ def _tool_error_message(error: Exception) -> str:
     return f"Tool error: {error}"
 
 
-def _after_tool_node(next_node: str, *, handoff_node: str | None = None):
+def _to_tools(tools_node: str, *, no_tools: str):
+    """Run each tool call of a step as a task of its own.
+
+    Confirming an action or providing a credential pauses a tool. When the turn
+    goes on, LangGraph repeats the paused task only. If all calls shared one
+    task, those that had finished would run again, device actions included.
+    """
+
     def route(state: WotbotState):
-        if handoff_node is not None and state.get("next"):
-            return handoff_node
-        return next_node
+        message = state["messages"][-1]
+        calls = message.tool_calls if isinstance(message, AIMessage) else []
+        if len(calls) > 1:
+            # Tools may read the state, so it goes along with each call.
+            return [
+                Send(
+                    tools_node,
+                    ToolCallWithContext(
+                        __type="tool_call_with_context", tool_call=call, state=state
+                    ),
+                )
+                for call in calls
+            ]
+        return tools_node if calls else no_tools
 
     return route
+
+
+def _after_tool_node(next_node: str, *, handoff_node: str, join_node: str | None = None):
+    def route(state: WotbotState):
+        if join_node is not None and _tool_call_count(state["messages"]) > 1:
+            # Each call sees only its own result here, not whether another one
+            # asked for a handoff.
+            return join_node
+        return handoff_node if state.get("next") else next_node
+
+    return route
+
+
+def _tool_call_count(messages: list[AnyMessage]) -> int:
+    return next(
+        (len(m.tool_calls) for m in reversed(messages) if isinstance(m, AIMessage)),
+        0,
+    )
 
 
 def _add_action_branch(
@@ -67,20 +106,24 @@ def _add_action_branch(
     )
     graph.add_conditional_edges(
         llm_node,
-        tools_condition,
-        {
-            "tools": tools_node,
-            END: handoff_node or END,
-        },
+        _to_tools(tools_node, no_tools=handoff_node or END),
+        [tools_node, handoff_node or END],
     )
-    after_tool_targets = {llm_node: llm_node, END: END}
-    if handoff_node is not None:
-        after_tool_targets[handoff_node] = handoff_node
     graph.add_node(tools_node, ToolNode(tools, handle_tool_errors=_tool_error_message))
+    if handoff_node is None:
+        graph.add_edge(tools_node, llm_node)
+        return
+    join_node = f"{tools_node}_done"
+    graph.add_node(join_node, lambda _state: {})
     graph.add_conditional_edges(
         tools_node,
+        _after_tool_node(llm_node, handoff_node=handoff_node, join_node=join_node),
+        [llm_node, handoff_node, join_node],
+    )
+    graph.add_conditional_edges(
+        join_node,
         _after_tool_node(llm_node, handoff_node=handoff_node),
-        after_tool_targets,
+        [llm_node, handoff_node],
     )
 
 

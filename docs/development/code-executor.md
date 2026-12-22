@@ -40,13 +40,17 @@ The process of a run ends with the run, together with everything it started. Not
 | Limit | Setting | Default |
 | --- | --- | --- |
 | Runs at the same time | `MAX_CONCURRENT_RUNS` | 8 |
-| of which only for virtual Things | `RESERVED_HANDLER_RUNS` | 2 |
+| Kept free for virtual Things when a chat starts one | `RESERVED_HANDLER_RUNS`, less than the above | 2 |
 | Waiting for a free run | `RUN_WAIT_SECONDS` | 5 |
 | Memory per run, on top of the libraries | `RUN_MEMORY_MB` | 512 |
 | Processes and threads per run | `RUN_MAX_PROCESSES` | 32 |
-| Time per run | `EXECUTION_TIMEOUT_SECONDS` | 300 |
+| Time per run | `EXECUTION_TIMEOUT_SECONDS`, or less if the caller says so | 300 |
 
-If no run becomes free, the executor answers with status 429 and says that nothing was run. WoTBot passes this on as an ordinary failure, not as an uncertain outcome. Code that needs too much memory fails with a `MemoryError`; if the container itself runs out, the kernel ends a run before the server or the loader. Maths libraries use one thread per run.
+If no run becomes free, the executor answers with status 429 and says that nothing was run. WoTBot passes this on as an ordinary failure, not as an uncertain outcome. A handler that reads another computed virtual Thing waits for a second run while it holds its own. WoTBot therefore says how many levels of virtual Things lie below a handler, and a run only starts if that many places stay free. So handlers cannot use up the places they are waiting for.
+
+A run is stopped when its time is up, when its chat is deleted, or when nobody waits for its result any more. WoTBot passes on the `timeout_seconds` of a handler (30 by default). If a timer fires while its handler is still running, that turn is left out.
+
+Code that needs too much memory fails with a `MemoryError`; if the container itself runs out, the kernel ends a run before the server or the loader. Maths libraries use one thread per run.
 
 The container's own limits are `CODE_EXECUTOR_CPUS` (0.50), `CODE_EXECUTOR_MEMORY` (1024M) and `CODE_EXECUTOR_PIDS` (320). Raise them together with the number of runs. The memory of all runs may add up to more than the container has, because few runs use their full budget.
 
@@ -60,6 +64,7 @@ df = load("df")
 
 - Everything else is gone after a run: functions, imports, open connections, numbers and strings.
 - A failed run changes nothing that was saved.
+- A new value replaces the old one even if it cannot be saved itself, for example because it is empty or a single number. `load()` then no longer finds the name.
 - Results list what is saved in `saved_data`, with its shape, when it was saved (`saved_at`) and when its source data was fetched (`data_from`). Data calculated from loaded data keeps the older `data_from`. `not_saved` names what was too large or cannot be saved.
 - A conversation keeps up to `SAVED_DATA_MAX_BYTES` (256 MB) and 24 entries. The oldest make room for new ones.
 - It is deleted `SAVED_DATA_TTL_SECONDS` (7 days) after its last use, or with the conversation or tenant. It survives a restart of the service.
@@ -197,6 +202,7 @@ Settings are defined in [`code_executor/models/settings.py`](https://github.com/
 
 - [`code_executor/api`](https://github.com/wotbotdev/wotbot/tree/main/apps/code-executor/code_executor/api): FastAPI app, routes, cleanup loop, and auth dependencies.
 - [`code_executor/runner.py`](https://github.com/wotbotdev/wotbot/blob/main/apps/code-executor/code_executor/runner.py): the server's side of a run: slots, timeouts, results.
+- [`code_executor/slots.py`](https://github.com/wotbotdev/wotbot/blob/main/apps/code-executor/code_executor/slots.py): how many runs work at once, and which have to leave places free.
 - [`code_executor/loader.py`](https://github.com/wotbotdev/wotbot/blob/main/apps/code-executor/code_executor/loader.py): the process with the libraries, and what a forked run does.
 - [`code_executor/saved_data.py`](https://github.com/wotbotdev/wotbot/blob/main/apps/code-executor/code_executor/saved_data.py) and [`run_data.py`](https://github.com/wotbotdev/wotbot/blob/main/apps/code-executor/code_executor/run_data.py): saved data, on the server's side and inside a run.
 - [`code_executor/run_users.py`](https://github.com/wotbotdev/wotbot/blob/main/apps/code-executor/code_executor/run_users.py): the Unix users of runs.

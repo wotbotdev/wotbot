@@ -23,6 +23,8 @@ async def execute(req: ExecuteRequest, request: Request):
             req.code,
             wot_token=req.wot_token,
             owner=req.owner,
+            timeout_seconds=req.timeout_seconds,
+            nesting=req.nesting,
             abandoned=request.is_disconnected,
         )
     except NotStartedError as e:

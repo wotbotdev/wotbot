@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 # A run token outlives every attempt of its execution by this much, in case
 # revoking it fails; normally it is revoked as soon as the execution returns.
 _RUN_TOKEN_GRACE_SECONDS = 30
+# Waiting for a free place and starting the run come on top of its time limit.
+_EXECUTOR_GRACE_SECONDS = 20
 
 
 class CodeExecutionUncertainError(RuntimeError):
@@ -202,20 +204,31 @@ class CodeExecutorClient:
         session_id: str | None,
         code: str,
         timeout_seconds: float | None = None,
+        nesting: int = 0,
     ) -> dict[str, Any]:
-        """Run code. Without a session it keeps no data for a later run."""
+        """Run code. Without a session it keeps no data for a later run.
+
+        ``nesting`` is the number of levels of computed virtual Things that the
+        code reads through. Each needs a run of its own while this one waits.
+        """
+        # The executor ends the run in time, so wait a little longer than that.
         timeout = (
             self._settings.code_executor_timeout_seconds
             if timeout_seconds is None
-            else timeout_seconds
+            else timeout_seconds + _EXECUTOR_GRACE_SECONDS
         )
+        limits = {"timeout_seconds": timeout_seconds, "nesting": nesting}
         from wotbot.tenants.policy import refresh
 
         (await refresh()).require("code_execution")
         wot_token = await self._issue_wot_token(timeout)
         try:
             return await self._execute(
-                session_id=session_id, code=code, timeout=timeout, wot_token=wot_token
+                session_id=session_id,
+                code=code,
+                timeout=timeout,
+                wot_token=wot_token,
+                limits=limits,
             )
         finally:
             if wot_token is not None:
@@ -223,7 +236,13 @@ class CodeExecutorClient:
                     await asyncio.to_thread(self._run_tokens.revoke, wot_token)
 
     async def _execute(
-        self, *, session_id: str | None, code: str, timeout: float, wot_token: str | None
+        self,
+        *,
+        session_id: str | None,
+        code: str,
+        timeout: float,
+        wot_token: str | None,
+        limits: dict[str, Any],
     ) -> dict[str, Any]:
         attempts = max(1, self._settings.code_executor_retry_attempts)
         base_backoff = max(0.0, self._settings.code_executor_retry_backoff_seconds)
@@ -239,6 +258,7 @@ class CodeExecutorClient:
                             "code": code,
                             "wot_token": wot_token,
                             "owner": self._owner(),
+                            **limits,
                         },
                         headers=self._headers(),
                     )

@@ -1,4 +1,6 @@
-from pydantic import Field
+from typing import Self
+
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,3 +41,13 @@ class Settings(BaseSettings):
     # The WoTBot service, through which the sandbox's ``wot`` client reaches
     # devices with the per-execution token it is given (never a service token).
     wotbot_url: str = "http://localhost:8123"
+
+    @model_validator(mode="after")
+    def _leaves_room_for_chats(self) -> Self:
+        if self.reserved_handler_runs >= self.max_concurrent_runs:
+            raise ValueError(
+                f"RESERVED_HANDLER_RUNS ({self.reserved_handler_runs}) must be "
+                f"smaller than MAX_CONCURRENT_RUNS ({self.max_concurrent_runs}), "
+                "or no chat could run code"
+            )
+        return self

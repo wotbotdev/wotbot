@@ -7,7 +7,7 @@ import pickle
 from pathlib import Path
 from typing import Any
 
-from code_executor.saved_data import KEPT_DIR, LENT_DIR, valid_name
+from code_executor.saved_data import LENT_DIR, kept_dir, valid_name
 
 MAX_SAVED_PER_RUN = 12
 
@@ -47,7 +47,7 @@ class _Digest:
 class RunData:
     def __init__(self, stage: Path, names: list[str], max_bytes: int) -> None:
         self._lent = stage / LENT_DIR
-        self._kept = stage / KEPT_DIR
+        self._kept = kept_dir(stage)
         self._max_bytes = max_bytes
         self.names = names
         self.loaded: list[str] = []
@@ -69,12 +69,18 @@ class RunData:
         with (self._lent / f"{name}.pkl").open("rb") as file:
             return pickle.load(file)
 
-    def save(self, variables: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
-        """Save plain data, the latest first. Returns the saved and left-out names."""
+    def save(
+        self, variables: dict[str, Any]
+    ) -> tuple[dict[str, str], list[str], list[str]]:
+        """Save plain data, the latest first.
+
+        Returns what is saved, what was left out, and the names of earlier data
+        that has a new value now, but none that is saved.
+        """
         saved: dict[str, str] = {}
         left_out: list[str] = []
+        replaced = {name for name in self.names if name in variables}
         remaining = self._max_bytes
-        self._kept.mkdir(exist_ok=True)
         for name, value in reversed(variables.items()):
             if not valid_name(name) or (kind := describe(value)) is None:
                 continue
@@ -89,6 +95,7 @@ class RunData:
                 if name in self.loaded and self._unchanged(name, output):
                     # Keeps its age: loading data does not make it newer.
                     path.unlink()
+                    replaced.discard(name)
                     continue
             except Exception:  # noqa: BLE001 - objects define how they pickle
                 # Data too large, or holding something that cannot be saved.
@@ -97,7 +104,8 @@ class RunData:
                 continue
             remaining -= output.size
             saved[name] = kind
-        return saved, left_out[:MAX_SAVED_PER_RUN]
+            replaced.discard(name)
+        return saved, left_out[:MAX_SAVED_PER_RUN], sorted(replaced)
 
     def _unchanged(self, name: str, output: _LimitedFile) -> bool:
         original = _Digest()

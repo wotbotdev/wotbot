@@ -59,7 +59,7 @@ def test_code_cannot_reach_what_another_run_made_or_still_runs(tmp_path, with_ru
         )
         while not os.path.exists("/tmp/victim.txt"):
             await asyncio.sleep(0.05)
-        [(_, victim)] = runner._running.values()
+        [victim] = runner.runs()
         # Even an attacker that learned the names gets nowhere.
         attack = f"""
 import os

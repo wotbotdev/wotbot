@@ -44,6 +44,7 @@ from wotbot.tenants.store import create_tenant
 from wotbot.virtual_things.cache import _CACHE
 from wotbot.virtual_things.handler import HandlerRunResult, VirtualThingHandlerRunner
 from wotbot.virtual_things.routes import router as virtual_things_router
+from wotbot.virtual_things.schemas import DefineVirtualThingRequest, VirtualThingBindingSpec
 from wotbot.virtual_things.store import VirtualThingStore
 
 pytestmark = pytest.mark.skipif(
@@ -518,6 +519,42 @@ class SameThingIdTestCase(unittest.TestCase):
             # Handlers know the Thing that triggered them by its own ID.
             expected = {"trigger": "source_event", "source_thing_id": LAMP}
             self.assertEqual(ran, [("beta", VIRTUAL, expected)])
+
+    def test_a_handler_knows_through_how_many_virtual_things_it_reads(self) -> None:
+        def define(thing_id, reads, affordances):
+            binding = VirtualThingBindingSpec(
+                affordance_type="property",
+                affordance_name="level",
+                kind="computed",
+                handler_code="def handle(input, state, context):\n    return 1",
+                capabilities=[
+                    {"thing_id": reads, "affordances": affordances, "ops": ["readProperty"]}
+                ],
+            )
+            td = {"title": thing_id, "properties": {"level": {"type": "number"}}}
+            VirtualThingStore().define_thing(
+                DefineVirtualThingRequest(
+                    id=thing_id, title=thing_id, td=td, bindings=[binding], status="active"
+                )
+            )
+
+        with tenant_scope("alpha"):
+            define("urn:real", LAMP, ["level"])
+            define("urn:one", "urn:real", ["level"])
+            define("urn:two", "urn:one", [])
+            define("urn:other-name", "urn:real", ["somethingElse"])
+            define("urn:circle", "urn:circle", ["level"])
+            nesting = {
+                name: VirtualThingStore()
+                .get_runtime_binding(
+                    thing_id=f"urn:{name}",
+                    affordance_type="property",
+                    affordance_name="level",
+                )
+                .nesting
+                for name in ("real", "one", "two", "other-name", "circle")
+            }
+        self.assertEqual(nesting, {"real": 0, "one": 1, "two": 2, "other-name": 0, "circle": 4})
 
     def test_the_servient_is_told_whose_virtual_thing_changed(self) -> None:
         self._virtual_things()

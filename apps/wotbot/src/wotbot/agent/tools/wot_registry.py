@@ -362,9 +362,10 @@ async def things_delete(thing_id: str) -> dict[str, str]:
     Manually created Things must be deleted by the user through the UI."""
     decoded_thing_id = decode_thing_id(thing_id)
 
-    # Before anything else: a resumed turn runs all its tool calls again and
-    # hands out the answers in the order of the questions. If a Thing deleted
-    # by then no longer asked, its answer would go to the next one.
+    # Before anything else: in a graph that runs all tool calls of a step in one
+    # task, a resumed turn repeats them and hands out the answers in the order of
+    # the questions. If a Thing deleted by then no longer asked, its answer would
+    # go to the next one.
     answer = interrupt(
         {
             "kind": "confirmation",
