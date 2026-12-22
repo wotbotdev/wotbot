@@ -1,6 +1,6 @@
 """Headless runs of the panel acceptance fixtures that `serve.py` hosts.
 
-These are the checks `README.md` previously asked a person to read off the page.
+These are the checks the README previously asked a person to read off the page.
 The fixtures already assert against the real wrapper, the real `window.wot`
 bridge and the real `window.panelData` accessor; all that was missing was
 something to open them and report the result. Each fixture ends by writing a

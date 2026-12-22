@@ -44,7 +44,7 @@ _DIMENSIONS_PLACEHOLDER = "__VECTOR_DIMENSIONS__"
 
 
 def _app_role() -> str:
-    """The row-level security role of this database (see the README)."""
+    """The row-level security role of this database (see docs/administration/tenants.md)."""
     if op.get_context().as_sql:
         database = sa.make_url(sqlalchemy_url(get_settings().DATABASE_URL)).database or ""
     else:

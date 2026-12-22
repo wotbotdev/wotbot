@@ -1,6 +1,6 @@
-# Execution model: limits today and a proposed redesign
+# Execution model proposal
 
-Status: proposal from 2026-12-20. Nothing here is built or decided. The [README](README.md) describes how the executor works today.
+Status: proposal from 2026-12-20. Nothing here is built or decided. [Code executor](code-executor.md) describes how the executor works today.
 
 ## Summary
 

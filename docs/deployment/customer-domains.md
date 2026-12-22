@@ -4,8 +4,8 @@ Use this optional OIDC setup to keep each customer's UI, login callback and logo
 
 ## Configure the deployment
 
-1. Set up [OIDC and the platform administrator](dex/README.md). Create the tenants, assign a provider and invite their administrators. Keep the central URL, for example `https://copilot.example.org`, out of the routing file.
-2. Copy [the example](tenant-routing.example.yaml) to a private, readable file on the deployment host. Use exact DNS names with an optional port. Each host uses the scheme of `PUBLIC_UI_ORIGIN`. Use HTTPS outside local development. Do not include schemes, paths or wildcards in the YAML.
+1. Set up [OIDC and the platform administrator](oidc.md). Create the tenants, assign a provider and invite their administrators. Keep the central URL, for example `https://copilot.example.org`, out of the routing file.
+2. Copy [the example](https://github.com/wotbotdev/wotbot/blob/main/deploy/tenant-routing.example.yaml) to a private, readable file on the deployment host. Use exact DNS names with an optional port. Each host uses the scheme of `PUBLIC_UI_ORIGIN`. Use HTTPS outside local development. Do not include schemes, paths or wildcards in the YAML.
 3. Point DNS for the central and customer domains to the reverse proxy. Configure TLS certificates covering each domain. For panels, keep a separate wildcard host with its own certificate using `PANEL_HOST_TEMPLATE`, or configure wildcard DNS and TLS for `*.panels.<host>` for each UI host.
 4. Register the exact callback of each assigned provider for every applicable customer domain, including proxy domains. Use `https://acme.copilot.example.org/api/auth/callback/dex` for the named provider `dex`, or `/api/auth/callback` for `legacy`. Where the provider supports logout, register `https://acme.copilot.example.org/login?signedOut=1`. Retain the central callbacks and central `/login` logout destination for platform access, provider tests and direct links.
 5. Set the routing file path in the deployment environment. For the persistent Dex overlay, also list the customer origins served by Dex as a JSON array, without trailing slashes.
@@ -92,7 +92,7 @@ The UI signs the origin, tenant and session token for backend requests. Only use
 
 ## Local browser check
 
-Use a disposable stack with the [local Dex settings](../README.md#sign-in), `PUBLIC_UI_ORIGIN=http://localhost:3000` and the following routing file. Set `WOTBOT_TENANT_ROUTING_FILE` to its absolute path and add `-f deploy/compose.routing.yaml` after the base and development Compose files.
+Use a disposable stack with the [local Dex settings](../getting-started.md#sign-in), `PUBLIC_UI_ORIGIN=http://localhost:3000` and the following routing file. Set `WOTBOT_TENANT_ROUTING_FILE` to its absolute path and add `-f deploy/compose.routing.yaml` after the base and development Compose files.
 
 ```yaml
 domains:

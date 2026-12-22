@@ -116,7 +116,7 @@ def _refuse_unknown_schema(connection: psycopg.Connection, config: Any) -> None:
         raise UnsupportedDatabaseError(
             f"The database is at revision {', '.join(sorted(stamped - known))}, from "
             "WoTBot 0.3 or earlier. WoTBot 0.4.0 needs a new, empty database and "
-            "cannot upgrade this one. See 'Upgrading to 0.4.0' in the README."
+            "cannot upgrade this one. See docs/deployment/upgrading-to-0.4.md."
         )
 
 

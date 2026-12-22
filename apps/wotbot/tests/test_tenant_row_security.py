@@ -274,7 +274,7 @@ class DatabaseRoleTestCase(unittest.TestCase):
                 connection.execute(f"CREATE ROLE \"{name}\" LOGIN PASSWORD 'secret'")
                 connection.execute(f'CREATE DATABASE "{name}"')
                 # Not the owner of everything in its schema, and not allowed to
-                # create roles: an administrator did what the README says.
+                # create roles: an administrator did what docs/administration/tenants.md says.
                 connection.execute(f'CREATE ROLE "wotbot_app_{name}" NOLOGIN')
                 connection.execute(f'GRANT "wotbot_app_{name}" TO "{name}"')
         for name in self.NAMES:

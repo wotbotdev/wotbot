@@ -1,0 +1,108 @@
+# A2A and MCP
+
+External agents can use WoTBot to find, operate, onboard, and analyze Things.
+Enable either connection type in `.env`, then recreate the API service with
+`docker compose up -d --no-deps wotbot`:
+
+```dotenv
+A2A_ENABLED=true
+MCP_ENABLED=true
+REGISTRY_PUBLIC_URL=http://localhost:8123
+PUBLIC_UI_ORIGIN=http://localhost:3000
+```
+
+Use backend and UI URLs reachable by your client. In the tenant workspace, create a key under **Settings → API keys** with
+`agent:invoke` and send it as `Authorization: Bearer <api-key>`. The agent then
+acts with the key's scopes: add `things:read` and `search:read` to let it read
+and search the Things shared with it (or its owner), `things:operate` to operate
+those shared for use, `things:write` to see every Thing and change the catalog, and
+`sources:manage` for discovery sources (see
+[what the agent may do](../administration/users.md#what-the-agent-may-do-for-someone)
+and [sharing Things](../administration/sharing.md#sharing-things)).
+
+| Connection | URL on the backend | Use it for |
+| --- | --- | --- |
+| A2A 1.0 HTTP+JSON | `/.well-known/agent-card.json` | Discover WoTBot and connect with an A2A client |
+| MCP Streamable HTTP | `/mcp/assistant` | Ask WoTBot to handle a request with `ask_wotbot` |
+
+A2A requests use the `A2A-Version: 1.0` header. The Agent Card lists three
+skills, `things`, `analysis` and `virtual_things`; WoTBot routes each message
+itself, whatever skill a client has in mind. MCP clients discover tools and
+their arguments through `tools/list`: `ask_wotbot` hands a request to the
+assistant, which picks the capabilities it needs; the task and artifact tools
+follow the work it started. With `things:read` and panels enabled, use
+`panel_search` to find a saved panel and `panel_get` to open it. To change it,
+include the returned `panelId` in an `ask_wotbot` message or an A2A request.
+The agent saves a new version on the same panel. Existing view links still
+show the current panel when opened.
+
+Keep the same `messageId` (A2A) or `requestId` (MCP) when retrying identical work
+so actions are not repeated. Reuse the returned `contextId` to continue a
+conversation, also one started over A2A. Each API key owns its tasks and
+conversations. A disconnect
+leaves work running; use task cancellation to stop it.
+
+Files include temporary download links; retrieve the task or artifact again to
+refresh an expired link. Generated panels are saved in Panels and returned with
+a `panelUrl` that opens the normal WoTBot UI under its existing access controls.
+Panels, charts and pictures can also include a [view link](#view-links-and-mcp-apps).
+Treat it as a credential. Anyone with the link can open the result without
+signing in and may be able to operate the panel's Things.
+
+Run one API execution process per database. Additional origin and retention
+settings are listed in [`.env.example`](https://github.com/wotbotdev/wotbot/blob/main/.env.example).
+
+## Finding and editing saved panels
+
+When the tenant enables panels, MCP keys with `agent:invoke` and `things:read`
+can use two read-only tools.
+
+- `panel_search` accepts an optional case-insensitive title substring (`query`),
+    exact `thingId`, `limit` (1–50, default 20) and `cursor`. It returns `panels`
+    ordered by most recent update and a `nextCursor` for the same key and filters.
+- `panel_get` takes a `panelId`. It returns the current title, IDs, timestamps
+    and signed-in `panelUrl`. It also returns a `viewUrl` when view links are enabled
+    and the calling key owns an artifact for that panel. Neither tool returns
+    source code or attachment contents.
+
+The creator (same key or account) and administrators with `things:write` can
+find and revise the panel. Send the ID and the desired change to `ask_wotbot`
+or A2A. The agent reads the saved definition with `get_web_interface` and
+submits the complete HTML with `panel_id` and `base_version_id` to
+`create_web_interface`. Omitted title, capabilities and attachments are preserved.
+Validation failures and stale revisions leave the current panel unchanged.
+A successful change saves the version and its artifact reference together in
+PostgreSQL. The artifact records that version ID. Opening a view link continues
+to load the current panel. Use the administration UI to restore an earlier version.
+
+## View links and MCP Apps
+
+Panels, Plotly charts and pictures in a result carry a `viewUrl`
+(`<PUBLIC_UI_ORIGIN>/v/<token>`). It shows the result on a page of its own,
+without signing in, so it also works inside other sites and chat clients.
+The token is signed, names the artifact and the API key it was made for, and
+does not expire: it works while the key is active, the artifact is retained and
+the key's owner may still see it, all checked on every request. Revoking the
+key revokes its views. Changing `VIEW_SIGNING_KEY` (by default derived from
+`INTERNAL_API_KEY`) revokes every view.
+
+The backend checks each view request against the key's current Thing visibility,
+the tenant's panels setting and the panel's declared Thing, operation and
+affordance. Each open frame has its own subscriptions. A panel may write properties and invoke actions only if the panel declares
+those operations and the key has `things:operate`; Thing shares apply as
+usual. Charts and pictures reach no devices. Charts are drawn on their own
+panel host, like panels, and the panel validator's browser also draws a PNG of
+each chart for clients that cannot show interactive results.
+
+`/mcp/assistant` implements [MCP Apps](https://modelcontextprotocol.io/extensions/apps):
+`ask_wotbot`, `task_get`, `task_resume`, `artifact_get` and `panel_get` point at one fixed
+`ui://wotbot/view` page. Hosts that support MCP Apps show it with the tool
+result, and it frames the result's view links. Its only permission is framing
+`PUBLIC_UI_ORIGIN`; the views load their libraries, map tiles and device data
+under WoTBot's own policy. Other hosts get the text and pictures as before.
+View pages may be framed by any site; restrict that with
+`VIEW_FRAME_ANCESTORS` on the UI (a CSP `frame-ancestors` source list).
+
+## Scheduling and automation
+
+WoTBot runs nothing on its own schedule and does not act on events by itself. A scheduler or workflow tool (n8n, cron, a CI job) calls WoTBot over MCP or A2A with an API key, or uses the Thing routes under `/api/wot/runtime` directly. A virtual Thing can compute a value on each read or emit an event when a condition is met. Stacks that ran jobs before follow the [upgrade steps](../deployment/upgrading-to-0.4.md).

@@ -107,7 +107,7 @@ services:
 
   # Development sign-in provider with static test users (dex/config.yaml).
   # Not for production. Opt in with `docker compose --profile login up -d`
-  # and the OIDC settings from the root README.
+  # and the OIDC settings from docs/getting-started.md.
   dex:
     image: ghcr.io/dexidp/dex:v2.41.1
     profiles: ["login"]
