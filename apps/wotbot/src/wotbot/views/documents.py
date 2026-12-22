@@ -14,6 +14,8 @@ import logging
 
 import httpx
 
+from wotbot.panels.browser_protocol import CLIENT_TIMEOUT_SECONDS
+
 logger = logging.getLogger(__name__)
 
 # The same Plotly the code executor's chart documents use.
@@ -60,10 +62,11 @@ async def plotly_preview(settings, figure: dict) -> bytes | None:
     # A slow CDN can miss the validator's per-dependency timeout once.
     for _attempt in range(2):
         try:
-            # The validator gives up after its own 25 s deadline.
-            async with httpx.AsyncClient(timeout=30) as client:
+            # The validator queues the request and gives up at its own deadline.
+            async with httpx.AsyncClient(timeout=CLIENT_TIMEOUT_SECONDS) as client:
                 response = await client.post(
                     f"{settings.panel_validator_url.rstrip('/')}/validate",
+                    params={"preview": "true"},
                     json={"html": document, "capabilities": []},
                 )
             response.raise_for_status()

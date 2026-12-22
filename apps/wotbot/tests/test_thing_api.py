@@ -201,3 +201,17 @@ class ThingApiTestCase(SharedThings):
         self.assertEqual(blocks, [15000, 15000, 15000, 15000, 2000])
         fake.xrevrange.assert_awaited_once()
         self.assertIn(HEATER, response.text)
+        # Both ended, one at once and one later; the client can subscribe again.
+        self.assertEqual(response.text.count("event: subscription_ended\n"), 2)
+
+    def test_the_event_stream_names_subscriptions_that_are_gone(self) -> None:
+        mia = self._key("mia", ["things:read"])
+        with (
+            patch.object(WotRuntimeClient, "_request", AsyncMock(return_value={"exists": False})),
+            patch("wotbot.api.wot_runtime.redis.from_url", return_value=AsyncMock()),
+        ):
+            response = self.client.get("/api/wot/runtime/events?subscriptions=sub-1", headers=mia)
+        self.assertEqual(
+            response.text,
+            ': connected\n\nevent: subscription_ended\ndata: {"subscriptionId": "sub-1"}\n\n',
+        )

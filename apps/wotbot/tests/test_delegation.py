@@ -93,6 +93,37 @@ class DelegationTest(SignInCase):
         with tenant_scope("host"), self.sessions() as session:
             self.assertEqual(list_groups(session)[0].members, [])
 
+    def test_an_older_token_cannot_undo_a_newer_login(self):
+        now = int(time.time())
+        admin = self.request(iat=now - 60, realm_roles=["chat", "manager"])
+        key = authenticate(admin, agent=True).api_key_id
+        login = self._sign_in(**self.claims | {"groups": []})
+        self.assertEqual(login.json()["user"]["role"], "member")
+        session = {"Authorization": "Bearer " + login.json()["session_token"]}
+        # Still good for access, but with what the newer login left.
+        self.assertNotIn("things:write", authenticate(admin, agent=True).scopes)
+        with tenant_scope("host"), self.sessions() as db:
+            self.assertEqual(list_groups(db)[0].members, [])
+        # Nor does one from before the required role was granted end new sessions.
+        with self.assertRaises(HTTPException):
+            authenticate(self.request(iat=now - 60, realm_roles=[]), agent=True)
+        self.assertEqual(self.client.get("/api/me", headers=session).status_code, 200)
+        self.assertIsNotNone(get_agent_principal(key))
+        # And once the role is gone, an older token does not let anyone back in.
+        with self.assertRaises(HTTPException):
+            authenticate(self.request(iat=now + 5, realm_roles=[]), agent=True)
+        with self.assertRaises(HTTPException):
+            authenticate(admin, agent=True)
+        self.assertIsNone(get_agent_principal(key))
+
+    def test_small_clock_differences_do_not_extend_tokens(self):
+        now = int(time.time())
+        authenticate(self.request(iat=now + 30), agent=True)
+        for changes in ({"iat": now + 120}, {"exp": now - 5}):
+            with self.subTest(changes=changes), self.assertRaises(HTTPException) as refused:
+                authenticate(self.request(**changes), agent=True)
+            self.assertEqual(refused.exception.status_code, 401)
+
     def test_only_intended_access_tokens_and_routes(self):
         for changes in (
             {"azp": CLIENT_ID},

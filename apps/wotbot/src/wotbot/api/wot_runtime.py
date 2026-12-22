@@ -13,7 +13,8 @@ shared for use (or the right to manage Things). View tokens also require the exa
 
 Subscriptions belong to whoever started them and lapse after an idle period
 (``WOT_SUBSCRIPTION_IDLE_TTL_SECONDS`` in the runtime). Subscribing again,
-``/renew-subscription`` and an open ``/events`` stream extend them.
+``/renew-subscription`` and an open ``/events`` stream extend them. The stream
+sends a ``subscription_ended`` event for each one that is gone.
 """
 
 from __future__ import annotations
@@ -321,6 +322,11 @@ async def _renew_all(runtime: WotRuntimeClient, subscription_ids: dict[str, str]
     return min([next_check, *deadlines])
 
 
+def _ended_event(subscription_id: str) -> str:
+    """Tells the client to subscribe again. Named, so ``onmessage`` never sees it."""
+    return f"event: subscription_ended\ndata: {json.dumps({'subscriptionId': subscription_id})}\n\n"
+
+
 async def _event_stream(
     request: Request,
     *,
@@ -328,6 +334,7 @@ async def _event_stream(
     stream: str,
     subscription_ids: dict[str, str],
     runtime: WotRuntimeClient,
+    ended: list[str],
 ):
     client = redis.from_url(redis_url, decode_responses=True)
     allowed = stream_guard(request)
@@ -338,11 +345,17 @@ async def _event_stream(
         last_id = tail[0][0] if tail else "0-0"
         # Prime the SSE so the browser's EventSource opens promptly.
         yield ": connected\n\n"
+        for identifier in ended:
+            yield _ended_event(identifier)
         tenant = current_tenant_id()
         renew_at = 0.0
         while subscription_ids and not await request.is_disconnected():
             if monotonic() >= renew_at:
+                before = list(subscription_ids)
                 renew_at = await _renew_all(runtime, subscription_ids)
+                for identifier in before:
+                    if identifier not in subscription_ids:
+                        yield _ended_event(identifier)
                 if not subscription_ids:
                     break
             # BLOCK 0 would wait forever, even on a short lease.
@@ -381,6 +394,7 @@ async def _event_stream(
                         return
                     except ThingNotVisibleError:
                         del subscription_ids[identifier]
+                        yield _ended_event(identifier)
                         continue
                     message = {
                         "eventType": event["event_type"],
@@ -406,7 +420,7 @@ async def events(
     subscription_ids = {s for s in (subscriptions or "").split(",") if s}
     if not subscription_ids:
         raise HTTPException(status_code=400, detail="No subscription ids provided")
-    # Only the caller's own; others' are skipped as if they had ended.
+    # Only the caller's own; others' are reported as if they had ended.
     client = _runtime_client(request)
     readable = {}
     for subscription_id in subscription_ids:
@@ -421,6 +435,7 @@ async def events(
         stream=settings.wot_runtime_stream,
         subscription_ids=readable,
         runtime=client,
+        ended=sorted(subscription_ids - readable.keys()),
     )
     return StreamingResponse(
         generator,

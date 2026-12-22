@@ -6,6 +6,10 @@ import {
   isInteractionAllowed,
   type WotCapability,
 } from './web-interface-model';
+import {
+  createWotSubscriptions,
+  type SubscribeOutcome,
+} from './wot-subscriptions';
 
 const REQUEST_SOURCE = 'wot-bridge';
 const HOST_SOURCE = 'wot-bridge-host';
@@ -283,9 +287,29 @@ export function useWotBridge(
         ? ''
         : Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
     const sessionQuery = session ? '?view_session=' + session : '';
-    const activeSubscriptions = new Set<string>();
-    let eventSource: EventSource | null = null;
-    let closed = false;
+    const subscriptions = createWotSubscriptions({
+      open: (ids) =>
+        new EventSource(
+          `${runtimeBase}/events?subscriptions=${encodeURIComponent(ids.join(','))}${session ? '&view_session=' + session : ''}`,
+        ),
+      // keepalive: also when the page is closing.
+      remove: (id) =>
+        callRuntime(
+          'remove-subscription',
+          { subscription_id: id },
+          { keepalive: true },
+        ),
+      deliver: (subscriptionId, payload) =>
+        postToFrame({
+          kind: 'event',
+          subscriptionId,
+          value: payload.value,
+          eventType: payload.eventType,
+          name: payload.name,
+          thingId: payload.thingId,
+          timestamp: payload.timestamp,
+        }),
+    });
 
     function postToFrame(message: Record<string, unknown>) {
       const target = iframeRef.current;
@@ -299,56 +323,29 @@ export function useWotBridge(
       win.postMessage({ source: HOST_SOURCE, ...message }, origin);
     }
 
-    function syncEventSource() {
-      if (eventSource) {
-        eventSource.close();
-        eventSource = null;
-      }
-      if (closed || activeSubscriptions.size === 0) {
-        return;
-      }
-      const ids = Array.from(activeSubscriptions).join(',');
-      eventSource = new EventSource(
-        `${runtimeBase}/events?subscriptions=${encodeURIComponent(ids)}${session ? '&view_session=' + session : ''}`,
-      );
-      eventSource.onmessage = (event) => {
-        let payload: Record<string, unknown> | null = null;
-        try {
-          payload = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-        if (!payload || typeof payload.subscriptionId !== 'string') {
-          return;
-        }
-        postToFrame({
-          kind: 'event',
-          subscriptionId: payload.subscriptionId,
-          value: payload.value,
-          eventType: payload.eventType,
-          name: payload.name,
-          thingId: payload.thingId,
-          timestamp: payload.timestamp,
-        });
-      };
-    }
-
     async function callRuntime(
       path: string,
       body: Record<string, unknown>,
-    ): Promise<{ ok: boolean; result?: unknown; error?: string }> {
+      init: RequestInit = {},
+    ): Promise<{
+      ok: boolean;
+      result?: unknown;
+      error?: string;
+      status?: number;
+    }> {
       try {
         const res = await fetch(`${runtimeBase}/${path}${sessionQuery}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
+          ...init,
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           const detail =
             (data as { detail?: string }).detail ||
             `Runtime request failed (${res.status})`;
-          return { ok: false, error: detail };
+          return { ok: false, error: detail, status: res.status };
         }
         return { ok: true, result: data };
       } catch (error) {
@@ -360,21 +357,22 @@ export function useWotBridge(
     }
 
     async function handleUnsubscribe(req: BridgeRequest) {
-      const subscriptionId = req.subscriptionId;
-      if (!subscriptionId || !activeSubscriptions.has(subscriptionId)) {
-        postToFrame({ id: req.id, ok: true });
-        return;
-      }
-      activeSubscriptions.delete(subscriptionId);
-      syncEventSource();
-      const outcome = await callRuntime('remove-subscription', {
-        subscription_id: subscriptionId,
-      });
+      const outcome = await subscriptions.remove(req.subscriptionId ?? '');
+      postToFrame({ id: req.id, ok: outcome.ok, error: outcome.error });
+    }
+
+    async function subscribe(
+      op: RuntimeOp,
+      req: BridgeRequest,
+    ): Promise<SubscribeOutcome> {
+      const outcome = await callRuntime(op.path, op.body(req));
       if (!outcome.ok) {
-        postToFrame({ id: req.id, ok: false, error: outcome.error });
-        return;
+        return { ok: false, error: outcome.error, status: outcome.status };
       }
-      postToFrame({ id: req.id, ok: true });
+      const subscriptionId = extractSubscriptionId(outcome.result);
+      return subscriptionId
+        ? { ok: true, subscriptionId }
+        : { ok: false, error: 'Runtime did not return a subscription id' };
     }
 
     async function handleRequest(req: BridgeRequest) {
@@ -401,25 +399,26 @@ export function useWotBridge(
         return;
       }
 
-      const outcome = await callRuntime(op.path, op.body(req));
-      if (!outcome.ok) {
-        postToFrame({ id: req.id, ok: false, error: outcome.error });
+      if (op.subscription) {
+        const outcome = await subscribe(op, req);
+        if (!outcome.ok) {
+          postToFrame({ id: req.id, ok: false, error: outcome.error });
+          return;
+        }
+        const { subscriptionId } = outcome;
+        subscriptions.add(subscriptionId, async () =>
+          // The panel may have been edited since.
+          isInteractionAllowed(capsRef.current, req.op, thingId, name)
+            ? subscribe(op, req)
+            : { ok: false, error: 'Not permitted', status: 403 },
+        );
+        postToFrame({ id: req.id, ok: true, result: { subscriptionId } });
         return;
       }
 
-      if (op.subscription) {
-        const subscriptionId = extractSubscriptionId(outcome.result);
-        if (!subscriptionId) {
-          postToFrame({
-            id: req.id,
-            ok: false,
-            error: 'Runtime did not return a subscription id',
-          });
-          return;
-        }
-        activeSubscriptions.add(subscriptionId);
-        syncEventSource();
-        postToFrame({ id: req.id, ok: true, result: { subscriptionId } });
+      const outcome = await callRuntime(op.path, op.body(req));
+      if (!outcome.ok) {
+        postToFrame({ id: req.id, ok: false, error: outcome.error });
         return;
       }
 
@@ -457,22 +456,8 @@ export function useWotBridge(
     window.addEventListener('message', onMessage);
 
     return () => {
-      closed = true;
       window.removeEventListener('message', onMessage);
-      if (eventSource) {
-        eventSource.close();
-        eventSource = null;
-      }
-      // Best-effort teardown so the runtime doesn't keep dead subscriptions.
-      for (const subscriptionId of activeSubscriptions) {
-        void fetch(`${runtimeBase}/remove-subscription${sessionQuery}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ subscription_id: subscriptionId }),
-          keepalive: true,
-        }).catch(() => {});
-      }
-      activeSubscriptions.clear();
+      subscriptions.close();
     };
   }, [iframeRef, enabled, expectedOrigin, runtimeBase]);
 }

@@ -11,6 +11,7 @@ import httpx
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.settings import Settings
 from wotbot.panels.browser_protocol import (
+    CLIENT_TIMEOUT_SECONDS,
     MAX_MESSAGE_BYTES,
     MAX_READS,
     request_problem,
@@ -94,7 +95,7 @@ async def _validate_live(document: str, settings: Settings, capabilities: list[d
     # This control connection belongs to the backend, never to the generated page.
     # No credentials, runtime URL or callback endpoint are sent to the validator.
     async with (
-        asyncio.timeout(30),
+        asyncio.timeout(CLIENT_TIMEOUT_SECONDS),
         aiohttp.ClientSession() as client,
         client.ws_connect(
             f"{settings.panel_validator_url.rstrip('/')}/validate-live",
@@ -121,7 +122,7 @@ async def validate_in_browser(
         if capabilities:
             response_body = await _validate_live(document, settings, capabilities)
         else:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=CLIENT_TIMEOUT_SECONDS) as client:
                 response = await client.post(
                     f"{settings.panel_validator_url.rstrip('/')}/validate", json={"html": document}
                 )

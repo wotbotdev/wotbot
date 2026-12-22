@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -186,6 +186,10 @@ def apply_login(
     Invited people stay until an admin removes them. Those who joined by the
     tenant's rule have to keep meeting it; otherwise their sessions and their
     memberships from the login end, and their API keys pause.
+
+    Access tokens stay valid for a while after a newer login. Such an older one
+    changes nothing, and is good only while the newest claims admit the person too.
+    The caller holds the account's row lock.
     """
     if account.tenant_id is None:
         return True
@@ -200,6 +204,11 @@ def apply_login(
     )
     if managed:
         stays = stays and client.provider_id == "legacy" and managed.admits(claims)
+    issued_at = datetime.fromtimestamp(float(claims["iat"]), UTC)
+    if account.login_claims_issued_at and issued_at < account.login_claims_issued_at:
+        return stays and account.login_confirmed_at is not None
+    account.login_claims_issued_at = issued_at
+    if managed:
         account.role = (
             "admin" if stays and managed.admin_role in claims["realm_roles"] else "member"
         )

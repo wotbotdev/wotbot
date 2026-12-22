@@ -76,9 +76,9 @@ def test_alembic_metadata_has_no_pending_schema_drift(integration_environment) -
     command.check(_alembic_config())
 
 
-def test_the_schema_starts_from_one_revision() -> None:
+def test_the_schema_has_one_line_of_revisions() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == ["0001_initial"]
+    assert script.get_heads() == ["0002_login_claims_issued_at"]
     assert script.get_revision("0001_initial").down_revision is None
 
 

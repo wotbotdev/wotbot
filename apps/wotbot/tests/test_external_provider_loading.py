@@ -109,6 +109,30 @@ class ProviderDetectionTest(unittest.IsolatedAsyncioTestCase):
             )
             public.assert_not_called()
 
+    async def test_a_failing_private_probe_does_not_stop_the_next_one(self):
+        class First(ExampleProvider):
+            name = "first"
+            capabilities = ("detect_private",)
+
+        class Second(First):
+            name = "second"
+
+        first, second = First(), Second()
+        found = SourceDefinition(
+            id="test", title="Example", provider="second", network_access="private"
+        )
+        with (
+            patch.dict(PROVIDERS, {"first": first, "second": second}, clear=True),
+            patch.object(
+                first, "inspect_private", new=AsyncMock(side_effect=SourceProtocolError("no"))
+            ),
+            patch.object(second, "inspect_private", new=AsyncMock(return_value=found)),
+        ):
+            self.assertEqual(
+                await resolve_private_source("https://internal.example"),
+                (found, ["first probe failed: no"], True),
+            )
+
     async def test_detector_cannot_register_a_disabled_provider_or_change_network_mode(self):
         class Detector(ExampleProvider):
             capabilities = ("detect",)

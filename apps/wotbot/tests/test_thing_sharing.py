@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import unittest
 from datetime import timedelta
@@ -412,10 +413,18 @@ class ThingSharingTestCase(SharedThings):
             patch("wotbot.api.wot_runtime.redis.from_url", return_value=fake),
         ):
             path = f"/api/wot/runtime/events?subscriptions={LAMP},{HEATER}"
-            result = self.client.get(path, headers=headers)
-            self.assertNotIn(LAMP, result.text)
-            self.assertIn(HEATER, result.text)
-            self.assertNotIn("data:", self.client.get(path, headers=headers).text)
+
+            def delivered() -> list[str]:
+                # Ended ones are named again, but only by the ID the client sent.
+                lines = self.client.get(path, headers=headers).text.split("\n\n")
+                return [
+                    json.loads(line.removeprefix("data: "))["thingId"]
+                    for line in lines
+                    if line.startswith("data: ")
+                ]
+
+            self.assertEqual(delivered(), [HEATER])
+            self.assertEqual(delivered(), [])
             self.assertEqual(reads, 2)
 
     def test_admins_share_things_through_the_api(self) -> None:

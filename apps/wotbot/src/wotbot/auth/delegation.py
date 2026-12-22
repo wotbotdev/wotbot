@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from wotbot.tenants.context import tenant_scope
 from wotbot.tenants.store import create_tenant, get_tenant
 from wotbot.users.groups import create_group, link_group_admins, list_groups
 from wotbot.users.models import UserAccount
-from wotbot.users.oidc import OidcError
+from wotbot.users.oidc import _CLOCK_SKEW_SECONDS, OidcError
 from wotbot.users.providers import ProviderId
 from wotbot.users.store import UserConflictError, create_user
 
@@ -174,8 +175,13 @@ def verify(token, config, client, *, agent):
             algorithms=["RS256"],
             issuer=client.issuer,
             audience=config.audience,
+            leeway=_CLOCK_SKEW_SECONDS,
             options={"require": ["iss", "aud", "exp", "iat", "sub"]},
         )
+        # The leeway is for tokens from a clock ahead of ours, not for expired
+        # ones: panel grants end with the token.
+        if int(claims["exp"]) <= time.time():
+            raise jwt.ExpiredSignatureError("Signature has expired")
     except (jwt.PyJWTError, OidcError) as exc:
         raise HTTPException(401, "Invalid access token") from exc
     expected = config.agent_client if agent else client.client_id

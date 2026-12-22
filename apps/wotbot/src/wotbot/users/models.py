@@ -96,6 +96,8 @@ class UserAccount(TenantScoped, Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When the provider last said that they may be here; None if it last said no.
     login_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the provider issued the newest claims applied here (their ``iat``).
+    login_claims_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @property
     def pauses_at(self) -> datetime | None:

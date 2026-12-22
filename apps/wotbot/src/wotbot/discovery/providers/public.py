@@ -58,7 +58,11 @@ async def resolve_private_source(
     for provider in PROVIDERS.values():
         if "detect_private" not in provider.capabilities:
             continue
-        source = await provider.inspect_private(url, note=evidence.append)
+        try:
+            source = await provider.inspect_private(url, note=evidence.append)
+        except (aiohttp.ClientError, OSError, TimeoutError, ProviderError) as exc:
+            evidence.append(f"{provider.name} probe failed: {exc}")
+            continue
         if source is not None:
             if source.provider != provider.name or source.network_access != "private":
                 raise SourceProtocolError("Private detector returned an inconsistent source")

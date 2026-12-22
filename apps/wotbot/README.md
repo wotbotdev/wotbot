@@ -137,7 +137,8 @@ tools: [ask_wotbot, task_get, task_resume, task_cancel, panel_search, panel_get,
 This provisions one tenant using the deployment provider (`legacy`). The
 provider must supply `tenant_id`, `realm_roles` and full `groups` paths in
 both ID and access tokens. The role mapping controls tenant membership and
-administration. The issuer and subject identify a person across both clients.
+administration. They follow the most recently issued token: an older one that is
+still valid never restores a removed role or group. The issuer and subject identify a person across both clients.
 The account's unique `@oidc.invalid` label is never used to match an invitation.
 Group entries map membership paths to optional administrator paths.
 
@@ -222,7 +223,9 @@ uvicorn wotbot.panels.browser_validator:app --host 127.0.0.1 --port 8919 \
 ```
 
 The worker runs a new sandboxed Chromium process for each request, one request at
-a time, with a 25-second hard deadline. It checks runtime/console errors, resource
+a time, with a 25-second hard deadline. Up to four more requests wait as long as
+30 seconds for their turn; chart pictures may take only the first two places. Others
+are refused as busy. It checks runtime/console errors, resource
 failures, a completed nonempty `panelChecks` verdict, and a uniform blank screenshot
 at 1000×650. After one second of observation it captures that viewport, resizes
 the same panel to 390×650, observes another second and captures it again. This
