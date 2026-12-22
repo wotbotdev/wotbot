@@ -24,16 +24,16 @@ from wotbot.agent.tools.virtual_things import (
     emit_virtual_thing_event,
 )
 from wotbot.agent.tools.wot_registry import REGISTRY_TOOLS as REGISTRY_TOOLS
+from wotbot.discovery.registry import PROVIDERS
 
-LOCAL_TOOLS = [
+_DISCOVERY_TOOLS = [sources_search, discover_external, onboard_candidate, register_external_source]
+
+ALL_LOCAL_TOOLS = [
     run_code,
     create_web_interface,
     get_web_interface,
     get_current_time,
-    sources_search,
-    discover_external,
-    onboard_candidate,
-    register_external_source,
+    *_DISCOVERY_TOOLS,
     create_virtual_thing,
     add_virtual_property,
     add_virtual_action,
@@ -43,7 +43,10 @@ LOCAL_TOOLS = [
     emit_virtual_thing_event,
 ]
 
+LOCAL_TOOLS = [tool for tool in ALL_LOCAL_TOOLS if PROVIDERS or tool not in _DISCOVERY_TOOLS]
+
 __all__ = [
+    "ALL_LOCAL_TOOLS",
     "LOCAL_TOOLS",
     "REGISTRY_TOOLS",
     "activate_virtual_thing",

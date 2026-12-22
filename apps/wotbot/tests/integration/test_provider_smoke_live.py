@@ -31,6 +31,7 @@ from sqlalchemy import text
 
 from wotbot.core.database import get_session_factory
 from wotbot.core.settings import Settings
+from wotbot.discovery.registry import PROVIDERS
 from wotbot.discovery.service import DiscoveryService
 
 pytestmark = [
@@ -138,6 +139,9 @@ async def _first_candidates(
 
 @pytest.mark.parametrize("case", CASES, ids=[case.id for case in CASES])
 def test_provider_registers_searches_and_onboards(case: Case, integration_environment) -> None:
+    if case.provider not in PROVIDERS:
+        pytest.skip(f"{case.provider} is disabled")
+
     async def smoke() -> None:
         service = DiscoveryService(Settings())
         thread_id = f"{case.provider}-smoke"
@@ -219,10 +223,8 @@ def test_toolhive_and_dataspace_providers_need_local_fixtures() -> None:
     repository's `deploy/local_compose/scripts/e2e-runtime.sh`.
     """
 
-    from wotbot.discovery.providers import PROVIDERS
-
     smoked = {case.provider for case in CASES}
     unsmoked = set(PROVIDERS) - smoked
-    assert unsmoked == {"toolhive", "edc-v3", "tx-bootstrap", "wot-tdd"}, (
+    assert unsmoked <= {"toolhive", "edc-v3", "tx-bootstrap", "wot-tdd"}, (
         f"a provider is neither smoked nor documented as needing a local fixture: {unsmoked}"
     )

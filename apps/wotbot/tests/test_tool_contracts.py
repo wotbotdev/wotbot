@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from wotbot.agent.nodes import _bind_runnable
 from wotbot.agent.tool_access import TOOL_SCOPES
-from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS
+from wotbot.agent.tools import ALL_LOCAL_TOOLS, REGISTRY_TOOLS
 from wotbot.agent.tools.contracts import tool
 from wotbot.agent.tools.external_discovery import discover_external, sources_search
 from wotbot.agent.tools.route_to import make_route_to_tool
@@ -24,7 +24,7 @@ from wotbot.search import set_active_search_service
 
 @pytest.mark.parametrize(
     "registered",
-    [*LOCAL_TOOLS, *REGISTRY_TOOLS, make_route_to_tool()],
+    [*ALL_LOCAL_TOOLS, *REGISTRY_TOOLS, make_route_to_tool()],
     ids=lambda t: t.name,
 )
 def test_all_model_tools_advertise_closed_outer_arguments(registered):

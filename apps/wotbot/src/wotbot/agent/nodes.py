@@ -30,6 +30,7 @@ from wotbot.agent.prompts import (
     THINGS_PROMPT,
     VIRTUAL_THINGS_PROMPT,
 )
+from wotbot.agent.prompts.things import LOCAL_THINGS_PROMPT
 from wotbot.agent.tool_access import rights_note, tool_allowed
 from wotbot.core.time import utc_now
 from wotbot.tenants.policy import refresh as refresh_policy
@@ -573,10 +574,11 @@ def make_things_node(
     # The current time is deliberately not inlined into the system text; it
     # comes from the get_current_time tool so the prompt prefix stays
     # byte-identical and eligible for provider prefix caching.
+    prompt = THINGS_PROMPT if "discover_external" in _tool_names(tools) else LOCAL_THINGS_PROMPT
     return _make_llm_node(
         llm,
         tools=tools,
-        system_text=THINGS_PROMPT + handoff_note + response_instructions,
+        system_text=prompt + handoff_note + response_instructions,
         max_tokens=max_tokens,
         parallel_tool_calls=parallel_tool_calls,
         branch_name="things",

@@ -9,10 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from wotbot.agent.tools._config import thread_id_from_config
 from wotbot.agent.tools.contracts import ContractTool, tool
 from wotbot.core.config import get_settings
-from wotbot.discovery import DiscoveryService
 from wotbot.discovery.errors import CredentialChallengeError
-from wotbot.discovery.providers import PROVIDERS
 from wotbot.discovery.providers.base import is_http_endpoint
+from wotbot.discovery.registry import PROVIDERS
+from wotbot.discovery.service import DiscoveryService
 
 
 def _thread_id(config: RunnableConfig) -> str:

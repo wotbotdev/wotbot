@@ -203,11 +203,13 @@ class DownloadRecord:
     content_type: str = "application/octet-stream"
     filename: str = "download"
     size_bytes: int | None = None
+    provider: str = ""
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> DownloadRecord:
         return cls(
             endpoint=str(value["endpoint"]),
+            provider=str(value.get("provider", "")),
             headers={
                 str(name): str(header_value)
                 for name, header_value in dict(value.get("headers") or {}).items()

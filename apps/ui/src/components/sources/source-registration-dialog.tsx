@@ -83,7 +83,7 @@ export function SourceRegistrationDialog({
   const editing = Boolean(source);
   const [providers, setProviders] = useState<ProviderSchema[]>([]);
   const [providersPending, setProvidersPending] = useState(true);
-  const [mode, setMode] = useState<'detect' | 'manual'>('detect');
+  const [preferredMode, setMode] = useState<'detect' | 'manual'>('detect');
   const [url, setUrl] = useState('');
   const [providerName, setProviderName] = useState('');
   const [title, setTitle] = useState('');
@@ -93,6 +93,15 @@ export function SourceRegistrationDialog({
     'public',
   );
   const [privateConfirmed, setPrivateConfirmed] = useState(false);
+  const canDetect = providers.some((item) =>
+    item.capabilities.includes('detect'),
+  );
+  const canDetectPrivate = providers.some((item) =>
+    item.capabilities.includes('detect_private'),
+  );
+  const detectionAvailable =
+    networkAccess === 'private' ? canDetectPrivate : canDetect;
+  const mode = detectionAvailable ? preferredMode : 'manual';
   const [securityName, setSecurityName] = useState('source_sc');
   const [securityScheme, setSecurityScheme] = useState('nosec');
   const [config, setConfig] = useState<Record<string, string>>({});
@@ -152,8 +161,7 @@ export function SourceRegistrationDialog({
       return;
     }
     const draft = draftRef.current || {};
-    // Detection is the recommended path, so it is where an empty dialog lands.
-    // Only a draft that already names a provider skips ahead to the manual tab.
+    // A named provider always uses its configuration form.
     setMode(draft.provider ? 'manual' : 'detect');
     setUrl(draft.url || '');
     setProviderName(draft.provider || '');
@@ -295,6 +303,8 @@ export function SourceRegistrationDialog({
     networkAccess === 'private' && !privateConfirmed;
   const networkFields = (
     <NetworkFields
+      allowPrivate={mode === 'manual' || canDetectPrivate}
+      allowPublic={mode === 'manual' || canDetect}
       networkAccess={networkAccess}
       privateConfirmed={privateConfirmed}
       setNetworkAccess={setNetworkAccess}
@@ -311,8 +321,8 @@ export function SourceRegistrationDialog({
               {editing ? 'Edit discovery source' : 'Register discovery source'}
             </DialogTitle>
             <DialogDescription>
-              Sources let you discover data and services. Registering an OpenAPI
-              source with one service also adds its Thing automatically.
+              Sources let you discover data and services. Some providers add a
+              Thing automatically when the source offers just one service.
             </DialogDescription>
           </DialogHeader>
 
@@ -356,7 +366,9 @@ export function SourceRegistrationDialog({
                 }
               >
                 <TabsList>
-                  <TabsTrigger value="detect">Detect URL</TabsTrigger>
+                  <TabsTrigger value="detect" disabled={!detectionAvailable}>
+                    Detect URL
+                  </TabsTrigger>
                   <TabsTrigger value="manual">Configure provider</TabsTrigger>
                 </TabsList>
                 <TabsContent value="detect" className="space-y-4">
@@ -443,7 +455,8 @@ export function SourceRegistrationDialog({
                   saving ||
                   requiresPrivateConfirmation ||
                   unknownProvider ||
-                  (mode === 'manual' && (providersPending || !provider))
+                  providersPending ||
+                  (mode === 'manual' && !provider)
                 }
               >
                 {saving ? <Loader2 className="animate-spin" /> : null}
@@ -732,11 +745,15 @@ function ManualFields({
 }
 
 function NetworkFields({
+  allowPrivate,
+  allowPublic,
   networkAccess,
   privateConfirmed,
   setNetworkAccess,
   setPrivateConfirmed,
 }: {
+  allowPrivate: boolean;
+  allowPublic: boolean;
   networkAccess: 'public' | 'private';
   privateConfirmed: boolean;
   setNetworkAccess: (value: 'public' | 'private') => void;
@@ -752,8 +769,12 @@ function NetworkFields({
           setPrivateConfirmed(false);
         }}
       >
-        <SelectItem value="public">Public network only</SelectItem>
-        <SelectItem value="private">Private network allowed</SelectItem>
+        <SelectItem value="public" disabled={!allowPublic}>
+          Public network only
+        </SelectItem>
+        <SelectItem value="private" disabled={!allowPrivate}>
+          Private network allowed
+        </SelectItem>
       </SelectField>
       {networkAccess === 'private' ? (
         <label className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200">

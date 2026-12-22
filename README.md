@@ -177,7 +177,8 @@ on one, saying so. Install it fresh:
 3. Remove those services from local Compose overrides, including their
    `*inference` lines in `deploy/compose.inference.yaml`. In `.env`, `JOB_*`,
    `JOBS_*` and `SSE_HEARTBEAT_SECONDS` are ignored and can be deleted.
-4. Start 0.4.0 and set it up as in [Getting Started](#getting-started).
+4. For discovered Things, [install and enable the required discovery plugins](#external-discovery)
+   before building the image. Start 0.4.0 and set it up as in [Getting Started](#getting-started).
    Recreate the tenants and restore their resources in dependency order.
 
    - For each manual Thing, send its saved `document` as the body of
@@ -351,21 +352,67 @@ the Thing catalog. The agent first uses `sources_search`, then searches exactly
 one selected source with `discover_external`, and finally uses
 `onboard_candidate` to create a resource Thing.
 
-Built-in providers cover ToolHive, uData, bounded DCAT catalogs, WoT Thing
-Description Directories, SensorThings API 1.0/1.1 services, the EDC v3 Management
-API, and direct OpenAPI 3.0/3.1 or Swagger 2.0 documents. uData portals are
-detected through a generic API probe, a TDD through its `/.well-known/wot`
-introduction, and an STA service through its `/v1.x` root document. ToolHive, EDC,
-private endpoints, and sources that cannot be detected are registered explicitly
-through the dedicated Sources page or API. When the agent proposes a source, the
-task pauses with the draft. The caller registers it through the Sources page or
-API and replies with its `source_id`; nothing is probed or stored before that.
+### Install and select plugins
 
-A deployment can add its own providers without patching WoTBot: set
-`WOTBOT_DISCOVERY_PROVIDER_MODULES` to a comma-separated list of
-`module:attribute` entries naming `DiscoveryProvider` subclasses or instances on
-`PYTHONPATH`. Only this operator-controlled variable can load code; source
-configuration never can.
+The base image has no discovery plugins. The local Thing catalog works on
+its own. To enable discovery, build trusted Python wheels from the separate
+`wotbot-discovery-plugins` repository. The following example assumes sibling
+checkouts, Python 3.12+ and `uv`. Run from the WoTBot root before building the
+stack. The output directory must contain no previous wheels.
+
+```sh
+python3.12 ../wotbot-discovery-plugins/scripts/build.py \
+  --out-dir deploy/discovery-plugins openapi dcat sensorthings
+```
+
+Set the active providers in `.env` for this demonstration deployment.
+
+```dotenv
+WOTBOT_DISCOVERY_PROVIDERS=openapi,dcat,sensorthings
+```
+
+Run `docker compose up -d --build` for development or use the
+[deployment build](#deployment-build). The WoTBot Dockerfile installs all
+wheels from [deploy/discovery-plugins](deploy/discovery-plugins/) offline.
+Keep the wheel set with your deployment artifacts. Git ignores it. Rebuild
+the image to change installed packages. To change only the active selection,
+recreate the API container with the new environment.
+
+The official IDs are `openapi`, `dcat`, `udata`, `wot-tdd`, `sensorthings`,
+`toolhive`, `edc-v3` and `tx-bootstrap`. The plugin build accepts `all` to
+build the complete set. Only providers named in the environment are active,
+even when others are installed as dependencies. Missing or duplicate entries
+stop startup. Check the selection in **Sources** or call
+`GET /api/discovery/providers` with `sources:manage`.
+
+The selection applies across the deployment. The tenant feature
+`external_discovery` and existing permissions still apply. Set
+`WOTBOT_DISCOVERY_PROVIDERS=none` to turn off all plugins. Existing sources
+remain visible with `provider_available=false`. Their Things stay in the
+catalog. Provider-backed actions, pending discovery downloads and refreshes
+need the active plugin. Ordinary HTTP forms work independently. Re-enabling
+a provider restores access to its sources without re-registration.
+
+### Custom providers
+
+Install an operator-reviewed package with a `wotbot.discovery.v1` Python
+entry point. Its name must match the stable ID of the
+[`DiscoveryProvider`](apps/wotbot/src/wotbot/discovery/providers/base.py)
+subclass or instance. Plugins run in the API process. Only the operator can
+load code. Source configuration and chat input cannot install modules.
+
+Deployments using the older `WOTBOT_DISCOVERY_PROVIDER_MODULES` list of
+`module:attribute` references on `PYTHONPATH` can leave
+`WOTBOT_DISCOVERY_PROVIDERS` unset. Explicit `none` disables legacy modules
+too. To combine private and official plugins, register all of them as entry
+points and use one list of IDs.
+
+### Register and use a source
+
+When the agent proposes a source, the task pauses with the draft. The caller
+registers it through the Sources page or API and replies with its `source_id`.
+Automatic detection probes only enabled providers. Private network detection
+requires a dedicated private probe and explicit selection of private access.
 
 The source record contains provider configuration, network policy, semantic
 metadata, and the required security scheme. Secret values are entered in the
@@ -374,33 +421,12 @@ action inputs. Sources are not Thing Descriptions, are not semantically indexed
 as Things, and are never created at startup.
 
 Source search results are temporary and scoped to the conversation. Onboarding
-one selected result creates one resource Thing linked to its trusted source record:
-a dataset Thing for uData/DCAT, an MCP-backed Thing for ToolHive, an asset
-Thing for EDC, the unmodified published TD for a TDD entry, or a sensor Thing for
-an STA Thing: one property per Datastream reads its latest Observation directly,
-one `<datastream>_history` action returns Observations for a `from`/`to`
-window, and, when the service advertises an MQTT broker on its own host, one
-`<datastream>_observation` event pushes each new Observation to its
-subscribers. An OpenAPI source deterministically groups supported operations
-and compiles the selected group into ordinary HTTP-backed TD actions; the raw
-specification never enters model context. Generated OpenAPI Things can be
-regenerated explicitly from their detail page after reviewing a bounded diff.
-Each downloadable dataset distribution becomes a descriptive,
-metadata-rich TD action. EDC assets with valid tx-bootstrap OpenAPI metadata
-instead compile up to 30 supported operations into ordinary WoT actions. The
-raw specification, deployment servers, and security definitions are not copied
-into the Thing; only bounded action and schema data needed for those operations
-is retained. Invoking an API action negotiates an EDC transfer, resolves the
-endpoint data reference, and calls the acquired endpoint for that invocation.
-EDC assets without usable API metadata expose `download_asset`; malformed
-metadata also records an onboarding warning. Resource selection, negotiation,
-temporary capabilities, and upstream credentials remain inside the provider
-binding.
+creates an ordinary Thing linked to its source. The plugin repository describes
+each supported protocol, generated actions and refresh behavior.
 
-EDC Things can also be regenerated from their source. Refresh detects changes
-to the metadata fingerprint, supports transitions between generated API actions
-and downloadable assets, and preserves local titles, descriptions, and
-manually added affordances.
+Install the plugins you want to test in the Python environment running pytest
+and export their IDs in `WOTBOT_DISCOVERY_PROVIDERS`. Disabled providers are
+skipped in the live test suite.
 
 The opt-in live smoke tests exercise provider registration, discovery, and
 onboarding against public sources and the integration Postgres/Valkey services:

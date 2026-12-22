@@ -18,6 +18,7 @@ export interface ProviderSchema {
 export interface DiscoverySource {
   source_id: string;
   provider: string;
+  provider_available: boolean;
   capabilities: string[];
   external_id: string;
   title: string;

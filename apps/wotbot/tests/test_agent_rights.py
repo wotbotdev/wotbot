@@ -14,7 +14,7 @@ from langgraph.prebuilt import ToolNode
 from wotbot.agent.builder import _tool_error_message
 from wotbot.agent.nodes import _active_tools_for_config, _with_caller_context
 from wotbot.agent.tool_access import TOOL_SCOPES, rights_note, tool_allowed
-from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS, wot_registry
+from wotbot.agent.tools import ALL_LOCAL_TOOLS, REGISTRY_TOOLS, wot_registry
 from wotbot.agent.tools.get_current_time import get_current_time
 from wotbot.agent.tools.route_to import make_route_to_tool
 from wotbot.auth import actor as actor_module
@@ -28,7 +28,7 @@ from wotbot.mcp.server import MCPToolRuntime, assistant_tools
 MEMBER = Actor(scopes=frozenset(ROLE_SCOPES["member"]), user_id="u-member")
 ADMIN = Actor(scopes=frozenset(ROLE_SCOPES["admin"]), user_id="u-admin")
 ALL_TOOLS = [
-    *LOCAL_TOOLS,
+    *ALL_LOCAL_TOOLS,
     *REGISTRY_TOOLS,
     make_route_to_tool(),
 ]

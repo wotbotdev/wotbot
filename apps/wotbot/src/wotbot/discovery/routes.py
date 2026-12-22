@@ -10,8 +10,8 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from wotbot.auth import User, require_scopes, require_service
-from wotbot.catalog.addressing import ThingInPath, enter_thing
 from wotbot.auth.dependencies import ui_caller
+from wotbot.catalog.addressing import ThingInPath, enter_thing
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
 from wotbot.core.settings import Settings
@@ -24,7 +24,7 @@ from wotbot.discovery.errors import (
     SourceUnavailableError,
 )
 from wotbot.discovery.http import BoundedHttpClient
-from wotbot.discovery.providers import PROVIDERS
+from wotbot.discovery.registry import PROVIDERS
 from wotbot.discovery.service import DiscoveryService
 from wotbot.discovery.source_store import (
     delete_source_credential,
@@ -429,6 +429,8 @@ async def _download_response(handle: str, request: Request) -> Response:
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    if record.provider not in PROVIDERS:
+        raise HTTPException(status_code=404, detail="Download provider is unavailable")
     headers = dict(record.headers)
     range_header = request.headers.get("Range")
     if range_header:

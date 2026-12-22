@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import aiohttp
 
-from wotbot.discovery.detection import DetectionContext, origin
-from wotbot.discovery.errors import ProviderError
+from wotbot.discovery.detection import DetectionContext
+from wotbot.discovery.errors import ProviderError, SourceProtocolError
 from wotbot.discovery.http import BoundedHttpClient
 from wotbot.discovery.models import SourceDefinition
 from wotbot.discovery.providers.base import DiscoveryProvider
-from wotbot.discovery.providers.toolhive import detect_toolhive
+from wotbot.discovery.registry import PROVIDERS
 
 
 def detectors(registry: dict[str, DiscoveryProvider]) -> list[DiscoveryProvider]:
@@ -31,8 +31,6 @@ async def resolve_public_source(
 ) -> tuple[SourceDefinition | None, list[str], bool]:
     """Probe a public URL against every detecting provider."""
 
-    from wotbot.discovery.providers import PROVIDERS
-
     context = DetectionContext(
         url=url,
         # One budget for the whole detection, shared by every probe, so a long
@@ -46,19 +44,23 @@ async def resolve_public_source(
             context.note(f"{provider.name} probe failed: {exc}")
             continue
         if source is not None:
+            if source.provider != provider.name or source.network_access != "public":
+                raise SourceProtocolError("Public detector returned an inconsistent source")
             return source, context.evidence, True
     return None, context.evidence, False
 
 
-async def resolve_private_toolhive_source(
+async def resolve_private_source(
     url: str,
 ) -> tuple[SourceDefinition | None, list[str], bool]:
-    """Probe a private URL for ToolHive only.
-
-    A private address is exempt from the public address policy, so it is
-    reached deliberately and never by the open detection chain.
-    """
-
+    """Only dedicated private probes may contact explicitly private sources."""
     evidence: list[str] = []
-    source = await detect_toolhive(origin(url), public_http=None, notes=evidence.append)
-    return source, evidence, source is not None
+    for provider in PROVIDERS.values():
+        if "detect_private" not in provider.capabilities:
+            continue
+        source = await provider.inspect_private(url, note=evidence.append)
+        if source is not None:
+            if source.provider != provider.name or source.network_access != "private":
+                raise SourceProtocolError("Private detector returned an inconsistent source")
+            return source, evidence, True
+    return None, evidence, False

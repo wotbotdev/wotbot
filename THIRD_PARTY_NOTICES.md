@@ -78,6 +78,13 @@ The MIT texts for [byte-length](https://github.com/DylanPiercey/byte-length),
 [uritemplate](https://github.com/fxa/uritemplate-js) use the projects'
 declared licenses and author credits.
 
+## Optional discovery plugins
+
+The separately distributed WoTBot discovery plugins include their own MIT
+license, project notice and dependency notices. The Docker build keeps
+these files in each installed wheel's `.dist-info/licenses/` directory.
+See the plugin repository for credits and license texts for RDFLib and PyYAML.
+
 ## Python and browser automation
 
 Python packages keep their metadata and included notices under
