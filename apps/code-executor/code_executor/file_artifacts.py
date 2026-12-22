@@ -213,15 +213,6 @@ class FileArtifacts:
                 self._delete(name)
             raise
 
-    def store(self, name: str, content: bytes, *, owner: str | None = None) -> None:
-        """Store bytes the server itself was given, such as generated HTML."""
-        if not valid_id(name):
-            raise ValueError("Invalid artifact id")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        with os.fdopen(os.open(self.root / name, flags, 0o600), "wb") as output:
-            output.write(content)
-        self._set_owner(name, owner)
-
     def _require_unused(self, artifact_id: str) -> None:
         # A worker names what it publishes; it must not replace anything.
         for path in (self.root / ".files" / artifact_id, self.root / artifact_id):

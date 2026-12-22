@@ -1,11 +1,7 @@
 """Code executor route handlers."""
 
-import asyncio
-import json
-from pathlib import Path
-
 from fastapi import Depends, Header, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse
 
 from code_executor.api.app import app
 from code_executor.api.dependencies import verify_api_key
@@ -14,7 +10,6 @@ from code_executor.models import (
     ExecuteRequest,
     ExecuteResponse,
 )
-from code_executor.utils import plotly_json_to_html
 
 
 @app.post(
@@ -49,58 +44,6 @@ def require_artifact_owner(
 
 
 _READ_ARTIFACT = [Depends(verify_api_key), Depends(require_artifact_owner)]
-
-
-@app.get("/artifacts/{filename}", dependencies=_READ_ARTIFACT)
-async def get_artifact(filename: str, request: Request):
-    """Serve an artifact file (PNG image, Plotly HTML from JSON, or HTML interface)."""
-    settings = request.app.state.settings
-
-    # Prevent path traversal
-    if "/" in filename or "\\" in filename or ".." in filename:
-        raise HTTPException(status_code=400, detail="Invalid filename")
-
-    try:
-        store = FileArtifacts(settings)
-        filepath = str(store.path(filename))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Invalid artifact id") from exc
-    except FileNotFoundError as exc:
-        raise HTTPException(
-            status_code=404, detail="Artifact not found or expired"
-        ) from exc
-    if (store.root / ".manifests" / filename).is_file():
-        return await get_artifact_content(filename, request)
-
-    if filename.endswith(".png"):
-        return FileResponse(filepath, media_type="image/png")
-
-    if filename.endswith(".html"):
-        content = await asyncio.to_thread(Path(filepath).read_text, encoding="utf-8")
-        return HTMLResponse(content=content)
-
-    if filename.endswith(".json"):
-        content = await asyncio.to_thread(Path(filepath).read_text, encoding="utf-8")
-        fig_json = json.loads(content)
-        html = plotly_json_to_html(fig_json)
-        return HTMLResponse(content=html)
-
-    return FileResponse(filepath)
-
-
-@app.get("/artifacts/{filename}/owner", dependencies=[Depends(verify_api_key)])
-async def get_artifact_owner(filename: str, request: Request):
-    """Whose artifact this is, for callers that hold only its ID."""
-    store = FileArtifacts(request.app.state.settings)
-    try:
-        store.path(filename)
-        return {"owner": store.owner(filename)}
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Invalid artifact id") from exc
-    except FileNotFoundError as exc:
-        raise HTTPException(
-            status_code=404, detail="Artifact not found or expired"
-        ) from exc
 
 
 @app.get("/artifacts/{filename}/metadata", dependencies=_READ_ARTIFACT)

@@ -148,35 +148,6 @@ class CodeExecutorClient:
         ):
             yield response
 
-    @asynccontextmanager
-    async def stream_artifact_view(self, identifier: str):
-        """Stream the artifact preview, rendering Plotly figures as HTML."""
-        async with (
-            httpx.AsyncClient(timeout=self._settings.code_executor_timeout_seconds) as client,
-            client.stream(
-                "GET",
-                f"{self._base_url}/artifacts/{quote(identifier, safe='')}",
-                headers=self._read_headers(),
-            ) as response,
-        ):
-            yield response
-
-    async def artifact_owner(self, identifier: str) -> str | None:
-        """The tenant an artifact belongs to; None if there is no such artifact.
-
-        Only for callers that hold nothing but a random ID, as panel hosts do.
-        """
-        async with httpx.AsyncClient(
-            timeout=self._settings.code_executor_timeout_seconds
-        ) as client:
-            response = await client.get(
-                self._artifact_url(identifier, "owner"), headers=self._headers()
-            )
-        if response.status_code in (400, 404):
-            return None
-        response.raise_for_status()
-        return response.json()["owner"]
-
     async def delete_session(self, session_id: str) -> None:
         """Stop the conversation worker and discard its variables."""
         async with httpx.AsyncClient(

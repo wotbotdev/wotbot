@@ -206,6 +206,10 @@ What changed for clients:
 - Use the agent to create or revise a saved panel. The separate panel editors
   and the dedicated AI edit route have been removed. The administration UI
   keeps search, open, rename, delete, history and restore.
+- The old chat UI's `/api/artifacts/{id}` and `/api/internal/artifacts/{id}`
+  proxies are gone. Use the `viewUrl` returned by WoTBot for embedded panels,
+  charts and images. Use `downloadUrl` for files and refresh expired links
+  through the task or artifact tools.
 - `/mcp/intents`, `/mcp/raw` and the backend's `/threads` routes are gone.
 - WoTBot no longer schedules work, reacts to events by itself or stores
   structured records. A scheduler or workflow tool such as n8n does this

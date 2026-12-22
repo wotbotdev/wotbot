@@ -119,16 +119,15 @@ def test_file_routes_preserve_bytes_authentication_and_expiry(
         patch("code_executor.api.app.Settings", return_value=settings),
         TestClient(app) as client,
     ):
-        for suffix in ("", "/content", "/metadata"):
+        for suffix in ("/content", "/metadata"):
             assert client.get(f"/artifacts/{artifact_id}{suffix}").status_code == 401
-        for suffix in ("", "/content"):
-            response = client.get(f"/artifacts/{artifact_id}{suffix}", headers=headers)
-            assert response.status_code == 200
-            assert response.content == content
-            assert response.headers["content-disposition"].startswith("attachment;")
-            assert response.headers["x-artifact-sha256"] == descriptor["sha256"]
-            assert response.headers["x-artifact-expires-at"] == descriptor["expires_at"]
-            assert "no-store" in response.headers["cache-control"]
+        response = client.get(f"/artifacts/{artifact_id}/content", headers=headers)
+        assert response.status_code == 200
+        assert response.content == content
+        assert response.headers["content-disposition"].startswith("attachment;")
+        assert response.headers["x-artifact-sha256"] == descriptor["sha256"]
+        assert response.headers["x-artifact-expires-at"] == descriptor["expires_at"]
+        assert "no-store" in response.headers["cache-control"]
         metadata = client.get(
             f"/artifacts/{artifact_id}/metadata", headers=headers
         ).json()
@@ -136,7 +135,7 @@ def test_file_routes_preserve_bytes_authentication_and_expiry(
         assert metadata["size_bytes"] == len(content)
         assert path.stat().st_mtime == original_mtime
         os.utime(path, (time.time() - 61,) * 2)
-        for suffix in ("", "/content", "/metadata"):
+        for suffix in ("/content", "/metadata"):
             assert (
                 client.get(
                     f"/artifacts/{artifact_id}{suffix}", headers=headers
