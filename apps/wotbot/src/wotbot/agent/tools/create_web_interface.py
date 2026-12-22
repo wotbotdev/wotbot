@@ -32,7 +32,11 @@ from wotbot.panels.data import resolve_data
 from wotbot.panels.evidence import BrowserValidation
 from wotbot.panels.render import wrap_panel_document
 from wotbot.panels.reports import save_report
-from wotbot.panels.validate import validate_external_dependencies, validate_panel
+from wotbot.panels.validate import (
+    read_only_properties,
+    validate_external_dependencies,
+    validate_panel,
+)
 from wotbot.panels.visual_review import review_visuals
 
 _settings = Settings()
@@ -114,6 +118,7 @@ async def _thing_affordances(
                     kind: sorted((document.get(kind) or {}).keys())
                     for kind in ("properties", "actions", "events")
                 }
+                found[thing_id]["readOnlyProperties"] = read_only_properties(document)
         return found, missing
 
     try:

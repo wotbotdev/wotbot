@@ -16,6 +16,7 @@ from tests.test_thing_sharing import (
     SharedThings,
     _HashEmbeddings,
     _nothing,
+    _td,
     pytestmark,  # noqa: F401  (skips without a test database)
 )
 from wotbot.auth import actor as actor_module
@@ -26,6 +27,7 @@ from wotbot.catalog.sharing import (
     replace_shares,
     require_usable_thing,
 )
+from wotbot.catalog.store import create_thing
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_connection_pool
@@ -110,6 +112,37 @@ class GroupSharingTestCase(GroupTestCase):
             ]
         self.assertEqual(statuses, [200, 200, 404, 403])
         self.assertEqual(runtime.await_count, 2)
+
+    def test_read_only_properties_are_refused_before_the_runtime(self) -> None:
+        meter = "urn:alpha:meter"
+        form = {"href": "http://meter.example/level", "op": ["readproperty"]}
+        document = {
+            **_td(meter),
+            "properties": {
+                "level": {"type": "number", "readOnly": True, "forms": [form]},
+                "setpoint": {"type": "number", "forms": [{"href": "http://meter.example/sp"}]},
+            },
+            "actions": {"calibrate": {"forms": [{"href": "http://meter.example/cal"}]}},
+        }
+        with tenant_scope("alpha"), actor_scope(self.ada), self.sessions() as session:
+            create_thing(session, document)
+            replace_shares(session, meter, [Share(None, "use", self.workshop)], created_by=None)
+            session.commit()
+
+        def write(name: str):
+            return self.client.post(
+                "/api/wot/runtime/write-property",
+                headers=self._token(self.max),
+                json={"thing_id": meter, "property_name": name, "value": 1},
+            )
+
+        with patch.object(WotRuntimeClient, "_request", AsyncMock(return_value=_OK)) as runtime:
+            read_only, writable = write("level"), write("setpoint")
+        self.assertEqual((read_only.status_code, writable.status_code), (403, 200))
+        detail = read_only.json()["detail"]
+        self.assertIn("read-only", detail)
+        self.assertIn("calibrate", detail)
+        self.assertEqual(runtime.await_count, 1)
 
     def test_search_follows_group_shares(self) -> None:
         dimensions = get_settings().SEARCH_VECTOR_DIMENSIONS

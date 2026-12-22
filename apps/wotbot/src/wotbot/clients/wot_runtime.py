@@ -6,7 +6,7 @@ from typing import Any
 import aiohttp
 
 from wotbot.auth.actor import OPERATOR, current_actor
-from wotbot.catalog.sharing import require_usable_thing
+from wotbot.catalog.sharing import require_usable_thing, require_writable_property
 from wotbot.clients._base import setting_value as _setting_value
 from wotbot.core.config import Settings
 from wotbot.tenants.context import current_tenant_id
@@ -185,6 +185,7 @@ class WotRuntimeClient:
         form_index: int | None = None,
     ) -> dict[str, Any]:
         await self._require_usable(thing_id)
+        await asyncio.to_thread(require_writable_property, thing_id, property_name)
         return await self._request(
             "POST",
             "/runtime/write-property",
