@@ -213,6 +213,8 @@ def authenticate(request, *, agent):
                     owner = _agent_owner(session, account)
                 else:
                     principal = principal_for_account(session, account)
+                    if hasattr(request, "state"):
+                        request.state.delegated_expiry = int(claims["exp"])
                 session.commit()
         except (LoginError, UserConflictError, IntegrityError) as exc:
             raise HTTPException(403, "Account unavailable") from exc

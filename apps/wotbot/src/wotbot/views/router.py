@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
+from wotbot.agent_api.models import AgentArtifactRecord
 from wotbot.auth.dependencies import require_user
 from wotbot.auth.models import User
 from wotbot.clients.code_executor import CodeExecutorClient
@@ -43,7 +44,9 @@ def describe(view: View = Depends(current_view)) -> dict:
     described = {
         "kind": view.kind,
         "title": _title(view),
-        "mimeType": record.media_type,
+        "mimeType": record.media_type
+        if isinstance(record, AgentArtifactRecord)
+        else "application/vnd.wotbot.panel+json",
         "createdAt": record.created_at.isoformat(),
     }
     if view.kind == "panel":
@@ -52,12 +55,15 @@ def describe(view: View = Depends(current_view)) -> dict:
             "capabilities": list(view.capabilities),
             "canOperate": "things:operate" in (view.principal.scopes or []),
         }
-        described["openUrl"] = record.artifact_metadata["descriptor"].get("panelUrl")
+        if isinstance(record, AgentArtifactRecord):
+            described["openUrl"] = record.artifact_metadata["descriptor"].get("panelUrl")
     return described
 
 
 def _title(view: View) -> str:
     """The panel's title, else a chart's own title (exports are named by random file names), else the name."""
+    if not isinstance(view.record, AgentArtifactRecord):
+        return view.title
     return (
         view.title or _figure_title(view.record.artifact_metadata.get("figure")) or view.record.name
     )
@@ -79,7 +85,7 @@ def document(view: View = Depends(current_view)) -> HTMLResponse:
             wrap_panel_document(html, view.title, data=data),
             headers={**_PRIVATE, "X-WoTBot-Document": "panel"},
         )
-    if view.kind != "plotly":
+    if view.kind != "plotly" or not isinstance(view.record, AgentArtifactRecord):
         raise HTTPException(404, "This view has no document")
     figure = view.record.artifact_metadata["figure"]
     return HTMLResponse(plotly_document(figure, title=_title(view)), headers=_PRIVATE)
@@ -88,7 +94,7 @@ def document(view: View = Depends(current_view)) -> HTMLResponse:
 @router.get("/content")
 async def content(request: Request, view: View = Depends(current_view)) -> Response:
     """An image view's picture, streamed from the code executor."""
-    if view.kind != "image":
+    if view.kind != "image" or not isinstance(view.record, AgentArtifactRecord):
         raise HTTPException(404, "This view has no picture")
     settings = getattr(request.app.state, "agent_settings", None) or Settings()
     stream = AsyncExitStack()

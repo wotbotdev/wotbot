@@ -70,9 +70,37 @@ def validation_screenshot(
 @router.get("/panels")
 def list_panels(
     session: SessionDep,
+    request: Request,
+    response: Response,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
+    if hasattr(request.state, "delegated_expiry"):
+        response.headers["Cache-Control"] = "private, no-store"
+        return PanelService(session).list_panels(summary=True)
     return PanelService(session).list_panels()
+
+
+class EmbedBody(BaseModel):
+    panel_id: str = Field(min_length=1, max_length=128)
+    token: str | None = Field(default=None, max_length=256)
+
+
+@router.post("/panels/embed")
+def embed_panel(
+    body: EmbedBody,
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    user: User = Depends(require_scopes(["things:read"])),
+):
+    """Open or renew one read-only frame from the authenticated host application."""
+    from wotbot.views.embeds import open_embed
+
+    expiry = getattr(request.state, "delegated_expiry", None)
+    if not expiry or not user.account_id:
+        raise HTTPException(403, "Delegated sign-in required")
+    response.headers["Cache-Control"] = "private, no-store"
+    return open_embed(session, user, body.panel_id, body.token, expiry)
 
 
 @router.post("/panels")

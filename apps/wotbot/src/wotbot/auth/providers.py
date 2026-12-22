@@ -300,6 +300,8 @@ def get_current_user(request: Request) -> User | None:
             ("GET", "/api/things"),
             ("GET", "/api/things/{thing_id:path}"),
             ("POST", "/api/wot/runtime/read-property"),
+            ("GET", "/api/panels"),
+            ("POST", "/api/panels/embed"),
         }:
             raise HTTPException(403, "Unsupported delegated operation")
         return authenticate(request, agent=False)

@@ -65,11 +65,19 @@ class PanelService:
     def __init__(self, session: Session):
         self._session = session
 
-    def list_panels(self) -> dict[str, Any]:
-        statement = select(Panel).order_by(Panel.created_at.desc())
+    def list_panels(self, *, summary: bool = False) -> dict[str, Any]:
+        statement = (
+            select(Panel.id, Panel.title, Panel.updated_at).order_by(
+                Panel.updated_at.desc(), Panel.id
+            )
+            if summary
+            else select(Panel).order_by(Panel.created_at.desc())
+        )
         actor = current_actor()
         if not sees_every_panel(actor):
             statement = statement.where(owned_by(actor))
+        if summary:
+            return {"items": [dict(row) for row in self._session.execute(statement).mappings()]}
         panels = self._session.scalars(statement).all()
         return {"items": [_serialize(panel) for panel in panels]}
 

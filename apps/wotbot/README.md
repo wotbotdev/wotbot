@@ -149,8 +149,21 @@ ownership, discards the raw key and checks revocation on every invocation.
 Revoking this key disables delegated MCP for that account.
 
 A gateway forwarding the browser access token can set `X-Delegated-Read: 1`
-on the Thing list, Thing detail and property read endpoints. These require
-`azp` equal to `OIDC_CLIENT_ID`. Other operations reject this marker.
+on the Thing list, Thing detail, property read, panel list and panel embed
+endpoints. These require `azp` equal to `OIDC_CLIENT_ID`. Other operations
+reject this marker.
+
+For embedded panels, `GET /api/panels` returns the caller's visible panel IDs,
+titles and update times. Send `{"panel_id": "..."}` to `POST /api/panels/embed`
+and load `/v/<token>` on the configured WoTBot UI origin in a frame. Keep the
+Keycloak access token in the host application. Treat the frame URL as a bearer
+credential. The response includes `expiresIn` in seconds. Renew before expiry
+by including the same `token` in the POST body with a valid host access token.
+The read-only grant in Redis expires after at most two minutes or at the
+access token's expiry, whichever comes first. Renewal retains the version.
+Omit the token to open the latest version. Access still depends on the active
+account, panel ownership or administration rights, and the tenant's panel policy.
+
 The host must restrict its gateway routes and handle approval for any tool
 that can perform actions. The normal `/mcp/assistant` endpoint still requires
 a WoTBot API key.

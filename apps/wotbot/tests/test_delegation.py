@@ -176,3 +176,79 @@ class DelegationTest(SignInCase):
             result = rpc("tools/call", params, token)
             self.assertFalse(result.get("isError"), result)
             self.assertTrue(rpc("tools/call", {"name": "ask_wotbot"}, token)["isError"])
+
+    @patch("wotbot.views.embeds._client")
+    def test_delegated_panels(self, client):
+        from wotbot.auth.actor import actor_for, actor_scope
+        from wotbot.panels.router import router as panels_router
+        from wotbot.panels.service import PanelService
+        from wotbot.views.router import router as views_router
+        from wotbot.views.service import resolve_view
+
+        self.client.app.include_router(panels_router)
+        self.client.app.include_router(views_router)
+        get_settings().view_signing_key = "test-key"
+        saved = {}
+        cache = client.return_value
+        cache.set.side_effect = lambda key, value, exat: saved.update({key: value})
+        cache.get.side_effect = saved.get
+        owner = authenticate(self.request(), agent=True)
+        with tenant_scope("host"), actor_scope(actor_for(owner)), self.sessions() as session:
+            service = PanelService(session)
+            panel_id = service.create_panel(
+                title="Weather",
+                html="<p>original</p>",
+                capabilities=[
+                    {
+                        "thingId": "weather",
+                        "ops": ["readProperty", "invokeAction"],
+                        "affordances": ["current"],
+                    }
+                ],
+                source_thread_id=None,
+            )["id"]
+        expiry = int(time.time()) + 90
+
+        def headers(sub):
+            return {
+                **self.request(sub=sub, azp=CLIENT_ID, exp=expiry).headers,
+                "X-Delegated-Read": "1",
+            }
+
+        def embed(sub="a", **kwargs):
+            return self.client.post(
+                "/api/panels/embed", headers=headers(sub), json={"panel_id": panel_id, **kwargs}
+            )
+
+        listing = self.client.get("/api/panels", headers=headers("a"))
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertEqual(set(listing.json()["items"][0]), {"id", "title", "updated_at"})
+        self.assertEqual(self.client.get("/api/panels", headers=headers("b")).json()["items"], [])
+        self.assertEqual(embed("b").status_code, 404)
+        opened = embed()
+        self.assertEqual(opened.status_code, 200, opened.text)
+        self.assertEqual(cache.set.call_args.kwargs["exat"], expiry)
+        self.assertIn("no-store", opened.headers["cache-control"])
+        token = opened.json()["token"]
+        frame = {"Authorization": f"Bearer {token}"}
+        metadata = self.client.get("/api/views/current", headers=frame)
+        self.assertEqual(metadata.status_code, 200, metadata.text)
+        panel = metadata.json()["panel"]
+        self.assertFalse(panel["canOperate"])
+        self.assertEqual(panel["capabilities"][0]["ops"], ["readProperty"])
+        self.assertEqual(resolve_view(token).principal.scopes, ["things:read"])
+        self.assertEqual(embed("b", token=token).status_code, 404)
+        self.assertEqual(embed(token="arbitrary").status_code, 410)
+        with tenant_scope("host"), actor_scope(actor_for(owner)), self.sessions() as session:
+            PanelService(session).update_panel(panel_id, html="<p>updated</p>")
+        self.assertEqual(embed(token=token).json()["token"], token)
+        cache.expireat.assert_called_once()
+        self.assertIn("<p>original</p>", self.client.get("/api/views/document", headers=frame).text)
+        new = embed().json()["token"]
+        self.assertEqual(resolve_view(new, document=True).render_payload[0], "<p>updated</p>")
+        with patch.object(get_settings(), "view_signing_key", "rotated"):
+            self.assertIsNone(resolve_view(new))
+        with tenant_scope("host"), actor_scope(actor_for(owner)), self.sessions() as session:
+            PanelService(session).delete_panel(panel_id)
+        self.assertIsNone(resolve_view(new))
+        self.assertEqual(embed(token=token).status_code, 404)
