@@ -110,6 +110,8 @@ def test_runtime_is_hidden_from_the_model_tool_schema():
         "capabilities",
         "title",
         "data",
+        "panel_id",
+        "base_version_id",
     }
 
 

@@ -654,12 +654,19 @@ async def test_expired_task_identity_is_reused_without_a_stale_message_row(envir
         assert runtime.store.get(owner, again.task.id).context_id == again.task.context_id
 
 
-async def test_generated_panel_is_saved_and_exported_as_a_panel_pointer(environment):
+async def test_generated_panel_is_saved_and_exported_as_a_panel_pointer(environment, monkeypatch):
+    from importlib import import_module
+
+    from langgraph.prebuilt import ToolNode
+
     from wotbot.agent_api.artifacts import ArtifactStore
     from wotbot.agent_api.outputs import PANEL_MEDIA_TYPE, ArtifactCollector
+    from wotbot.auth.actor import Actor, actor_scope
     from wotbot.core.agent_runs import RunEvent
+    from wotbot.panels.evidence import BrowserValidation
     from wotbot.panels.models import Panel, PanelData, PanelVersion
     from wotbot.panels.render import wrap_panel_document
+    from wotbot.panels.service import PanelService
 
     owner, _token, _other, _token2, _limited = environment
     markup = "<button onclick=\"wot.writeProperty('lamp','power',true)\">On</button>"
@@ -680,45 +687,32 @@ async def test_generated_panel_is_saved_and_exported_as_a_panel_pointer(environm
         )
         session.commit()
     data = {"values": snapshot_id}
-    collector = ArtifactCollector(
-        settings=Settings(), owner=owner, task_id="panel-task", thread_id="hidden"
-    )
-    event = RunEvent(
-        "values",
-        {
-            "messages": [
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "id": "first",
-                            "name": "create_web_interface",
-                            "args": {"html": markup, "title": "Lamp"},
-                        }
-                    ],
-                ),
-                ToolMessage(
-                    id="first",
-                    tool_call_id="first",
-                    content=json.dumps(
-                        {
-                            "artifacts": [
-                                {
-                                    "kind": "web",
-                                    "filename": "preview.html",
-                                    "capabilities": caps,
-                                    "data": data,
-                                }
-                            ]
-                        }
-                    ),
-                ),
-            ]
-        },
-    )
-    result = await collector.consume(event, seen=set())
-    assert len(result) == 1
-    artifact = result[0]
+    module = import_module("wotbot.agent.tools.create_web_interface")
+    monkeypatch.setattr(module, "_check_panel", AsyncMock(return_value=[]))
+    browser = AsyncMock(return_value=BrowserValidation(status="passed"))
+    monkeypatch.setattr(module, "validate_in_browser", browser)
+    graph = graph_for(ToolNode([module.create_web_interface, module.get_web_interface]))
+    actor = Actor(scopes=frozenset({"things:read", "agent:invoke"}), api_key_id=owner)
+
+    async def invoke(call_id, args, name="create_web_interface", caller=actor):
+        context = {"owner": caller.api_key_id, "task_id": "panel-task", "thread_id": uuid4().hex}
+        message = AIMessage(content="", tool_calls=[{"id": call_id, "name": name, "args": args}])
+        with actor_scope(caller):
+            result = await graph.ainvoke({"messages": [message]}, {"configurable": context})
+            collector = ArtifactCollector(settings=Settings(), **context)
+            artifacts = await collector.consume(RunEvent("values", result), seen=set())
+            assert not collector.failures
+            return json.loads(result["messages"][-1].content), artifacts
+
+    arguments = {
+        "html": markup,
+        "title": "Lamp",
+        "data": data,
+        "capabilities": [{"thing_id": "lamp", "affordances": ["power"], "ops": ["writeProperty"]}],
+    }
+    receipt, exported = await invoke("first", arguments)
+    assert "error" not in receipt, receipt
+    artifact = exported[0]
     descriptor = artifact.parts[0].data
 
     with get_session_factory()() as session:
@@ -737,6 +731,42 @@ async def test_generated_panel_is_saved_and_exported_as_a_panel_pointer(environm
     record = await ArtifactStore().get(artifact.artifact_id, owner=owner)
     assert record.media_type == PANEL_MEDIA_TYPE
     assert record.artifact_metadata["descriptor"] == descriptor
+    panel_id = descriptor["panelId"]
+    assert receipt["artifacts"][0]["panel_id"] == panel_id
+    source, exported = await invoke("read", {"panel_id": panel_id}, "get_web_interface")
+    assert not exported
+    assert source == {**arguments, "panel_id": panel_id, "base_version_id": version.id}
+    edit = {"panel_id": panel_id, "base_version_id": version.id, "html": "<button>Off</button>"}
+    other = Actor(scopes=actor.scopes, api_key_id=_other)
+    for name, args in [
+        ("get_web_interface", {"panel_id": panel_id}),
+        ("create_web_interface", edit),
+    ]:
+        denied, exported = await invoke("foreign", args, name, other)
+        assert denied["error"] == "Panel not found" and not exported
+    browser.return_value = BrowserValidation(status="failed")
+    failed, exported = await invoke("invalid", edit)
+    assert "error" in failed and not exported
+    browser.return_value = BrowserValidation(status="passed")
+    saved, exported = await invoke("second", edit)
+    updated = exported[0].parts[0].data
+    assert updated["panelId"] == panel_id
+    assert updated["panelVersionId"] == saved["artifacts"][0]["panel_version_id"] != version.id
+    _, replay = await invoke("second", edit)
+    assert replay[0].parts[0].data == updated
+    stale, exported = await invoke("stale", {**edit, "html": "<p>Stale</p>"})
+    assert "Panel changed" in stale["error"] and not exported
+    with get_session_factory()() as session, actor_scope(actor):
+        service = PanelService(session)
+        assert service.for_edit(panel_id) == {
+            **source,
+            "html": edit["html"],
+            "base_version_id": updated["panelVersionId"],
+        }
+        assert [v["source"] for v in service.list_versions(panel_id)["items"]] == ["ai", "initial"]
+        service.restore_version(panel_id, version.id)
+        assert service.for_edit(panel_id)["html"] == markup
+        assert session.get(AgentArtifactRecord, artifact.artifact_id).panel_version_id == version.id
 
 
 async def test_streaming_http_history_limits_terminal_subscription_and_cursor_pages(environment):

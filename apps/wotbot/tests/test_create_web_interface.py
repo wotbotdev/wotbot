@@ -263,24 +263,48 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_edit_preserves_attachments_when_model_omits_data(self):
         refs = {"areas": "panel-data-existing"}
         resolver = AsyncMock(return_value=(refs, {"areas": '{"value":42}'}, {}))
-        with patch.object(web_interface_module, "resolve_data", resolver):
+        with (
+            patch.object(web_interface_module, "resolve_data", resolver),
+            patch.object(
+                web_interface_module,
+                "_read_panel",
+                return_value={"data": refs, "title": "Map", "capabilities": []},
+            ),
+        ):
             result = await create_web_interface.ainvoke(
-                {"html": '<script>panelData.read("areas")</script>'},
-                config={"configurable": {"panel_data": refs}},
+                {
+                    "html": '<script>panelData.read("areas")</script>',
+                    "panel_id": "map",
+                    "base_version_id": "v1",
+                },
             )
         self.assertEqual(result["artifacts"][0]["data"], refs)
         self.assertEqual(resolver.call_args.args[0], refs)
 
+    async def test_incomplete_edit_ids_never_create_a_new_panel(self):
+        for ids in ({"panel_id": "map"}, {"base_version_id": "v1"}, {"panel_id": ""}):
+            result = await create_web_interface.ainvoke({"html": "<p>Change</p>", **ids})
+            self.assertIn("requires both", result["error"])
+        self._browser.assert_not_awaited()
+
     async def test_explicit_empty_data_clears_edit_attachments(self):
         resolver = AsyncMock(return_value=({}, {}, {}))
-        with patch.object(web_interface_module, "resolve_data", resolver):
+        with (
+            patch.object(web_interface_module, "resolve_data", resolver),
+            patch.object(
+                web_interface_module,
+                "_read_panel",
+                return_value={"data": {"areas": "panel-data-existing"}, "title": "Map"},
+            ),
+        ):
             result = await create_web_interface.ainvoke(
                 {
+                    "panel_id": "map",
+                    "base_version_id": "v1",
                     "html": "<div>Live panel</div>",
                     "capabilities": [{"thing_id": "urn:lamp", "ops": ["readProperty"]}],
                     "data": {},
                 },
-                config={"configurable": {"panel_data": {"areas": "panel-data-existing"}}},
             )
         self.assertEqual(result["artifacts"][0]["data"], {})
         self.assertEqual(resolver.call_args.args[0], {})

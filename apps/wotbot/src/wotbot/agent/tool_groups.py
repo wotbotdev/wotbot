@@ -60,7 +60,7 @@ _VIRTUAL_AUTHORING_RUNTIME_NAMES = {
 # Local tools that are referenced individually by the graph.
 _GET_CURRENT_TIME = "get_current_time"
 _RUN_CODE = "run_code"
-_CREATE_WEB_INTERFACE = "create_web_interface"
+_PANEL_TOOLS = {"create_web_interface", "get_web_interface"}
 _EXTERNAL_DISCOVERY_NAMES = {
     "sources_search",
     "discover_external",
@@ -95,7 +95,7 @@ class RegistryToolGroups:
 class LocalToolGroups:
     get_current_time: Any
     run_code: Any
-    create_web_interface: Any | None
+    panel_tools: list[Any]
     external_discovery_tools: list[Any]
     virtual_thing_tools: list[Any]
 
@@ -146,7 +146,7 @@ def group_local_tools(local_tools: list[Any]) -> LocalToolGroups:
     return LocalToolGroups(
         get_current_time=tools_by_name[_GET_CURRENT_TIME],
         run_code=tools_by_name[_RUN_CODE],
-        create_web_interface=tools_by_name.get(_CREATE_WEB_INTERFACE),
+        panel_tools=[tool for tool in local_tools if tool.name in _PANEL_TOOLS],
         external_discovery_tools=[
             tool for tool in local_tools if tool.name in _EXTERNAL_DISCOVERY_NAMES
         ],

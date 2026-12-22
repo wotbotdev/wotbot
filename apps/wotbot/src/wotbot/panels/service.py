@@ -81,6 +81,7 @@ class PanelService:
         capabilities: list[dict[str, Any]],
         source_thread_id: str | None,
         data: dict[str, str] | None = None,
+        commit: bool = True,
     ) -> dict[str, Any]:
         if not isinstance(html, str) or not html.strip():
             raise HTTPException(status_code=422, detail="html must not be empty")
@@ -96,9 +97,41 @@ class PanelService:
         self._session.add(panel)
         self._session.flush()
         self._append_version(panel, source="initial")
-        self._session.commit()
-        self._session.refresh(panel)
-        return _serialize(panel)
+        return self._finish(panel, commit)
+
+    def _finish(self, panel: Panel, commit: bool) -> dict[str, Any]:
+        self._session.flush()
+        result = _serialize(panel)
+        if commit:
+            self._session.commit()
+        return result
+
+    def latest_version_id(self, panel_id: str) -> str | None:
+        return self._session.scalar(
+            select(PanelVersion.id)
+            .where(PanelVersion.panel_id == panel_id)
+            .order_by(PanelVersion.version_number.desc())
+            .limit(1)
+        )
+
+    def for_edit(self, panel_id: str) -> dict[str, Any]:
+        # Read the definition and its base under one short lock, released before validation.
+        panel = self._get_or_404(panel_id, lock=True)
+        return {
+            "panel_id": panel.id,
+            "base_version_id": self.latest_version_id(panel.id),
+            "title": panel.title,
+            "html": panel.html,
+            "data": panel.data or {},
+            "capabilities": [
+                {
+                    "thing_id": cap["thingId"],
+                    "ops": cap["ops"],
+                    "affordances": cap.get("affordances", []),
+                }
+                for cap in panel.capabilities
+            ],
+        }
 
     def get_panel(self, panel_id: str, *, include_html: bool = False) -> dict[str, Any]:
         return _serialize(self._get_or_404(panel_id), include_html=include_html)
@@ -131,8 +164,12 @@ class PanelService:
         capabilities: list[dict[str, Any]] | None = None,
         data: dict[str, str] | None = None,
         version_source: VersionSource = "manual",
+        base_version_id: str | None = None,
+        commit: bool = True,
     ) -> dict[str, Any]:
-        panel = self._get_or_404(panel_id)
+        panel = self._get_or_404(panel_id, lock=True)
+        if base_version_id is not None and base_version_id != self.latest_version_id(panel_id):
+            raise HTTPException(409, "Panel changed. Read it again before editing.")
         next_title = panel.title
         next_html = panel.html
         next_capabilities = panel.capabilities or []
@@ -164,9 +201,7 @@ class PanelService:
         panel.data = next_data
         panel.updated_at = utc_now()
         self._append_version(panel, source=version_source)
-        self._session.commit()
-        self._session.refresh(panel)
-        return _serialize(panel)
+        return self._finish(panel, commit)
 
     def list_versions(self, panel_id: str) -> dict[str, Any]:
         self._get_or_404(panel_id)
@@ -178,7 +213,7 @@ class PanelService:
         return {"items": [_serialize_version(version) for version in versions]}
 
     def restore_version(self, panel_id: str, version_id: str) -> dict[str, Any]:
-        panel = self._get_or_404(panel_id)
+        panel = self._get_or_404(panel_id, lock=True)
         version = self._session.get(PanelVersion, version_id)
         if version is None or version.panel_id != panel.id:
             raise HTTPException(status_code=404, detail="Panel version not found")
@@ -202,7 +237,7 @@ class PanelService:
         return _serialize(panel)
 
     def delete_panel(self, panel_id: str) -> None:
-        panel = self._get_or_404(panel_id)
+        panel = self._get_or_404(panel_id, lock=True)
         candidates = set((panel.data or {}).values())
         for data in self._session.scalars(
             select(PanelVersion.data).where(PanelVersion.panel_id == panel_id)
@@ -214,8 +249,8 @@ class PanelService:
             prune_data(self._session, candidates)
         self._session.commit()
 
-    def _get_or_404(self, panel_id: str) -> Panel:
-        panel = self._session.get(Panel, panel_id)
+    def _get_or_404(self, panel_id: str, *, lock: bool = False) -> Panel:
+        panel = self._session.get(Panel, panel_id, with_for_update=lock, populate_existing=lock)
         if panel is None or not may_see_panel(panel, current_actor()):
             raise HTTPException(status_code=404, detail="Panel not found")
         return panel
