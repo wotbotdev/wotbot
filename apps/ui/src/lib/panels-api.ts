@@ -43,26 +43,6 @@ export async function fetchPanels(): Promise<PanelRecord[]> {
   return json.items;
 }
 
-export async function pinPanel(input: {
-  title: string;
-  html: string;
-  capabilities: WotCapability[];
-  data?: Record<string, string>;
-  sourceThreadId?: string | null;
-}): Promise<PanelRecord> {
-  return httpJson<PanelRecord>('/panels', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      title: input.title,
-      html: input.html,
-      capabilities: input.capabilities,
-      data: input.data ?? {},
-      source_thread_id: input.sourceThreadId ?? null,
-    }),
-  });
-}
-
 export async function fetchPanelSource(id: string): Promise<PanelDetail> {
   return httpJson<PanelDetail>(
     `/panels/${encodeURIComponent(id)}?include_html=true`,

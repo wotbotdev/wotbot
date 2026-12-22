@@ -1,119 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  enrichArtifactForPinning,
-  isInteractionAllowed,
-  normalizeWebInterfaceResult,
-} from './web-interface-model';
-
-test('normalizeWebInterfaceResult parses a stringified web artifact', () => {
-  const parsed = normalizeWebInterfaceResult(
-    JSON.stringify({
-      artifacts: [
-        {
-          ref: 'ui_1',
-          kind: 'web',
-          filename: 'abc123.html',
-          capabilities: [
-            {
-              thingId: 'urn:wotbot:thing:packaging-conveyor',
-              affordances: ['speed', 'running'],
-              ops: ['writeProperty', 'observeProperty', 'bogusOp'],
-            },
-          ],
-        },
-      ],
-    }),
-  );
-
-  assert.deepEqual(parsed.artifact, {
-    ref: 'ui_1',
-    filename: 'abc123.html',
-    capabilities: [
-      {
-        thingId: 'urn:wotbot:thing:packaging-conveyor',
-        affordances: ['speed', 'running'],
-        ops: ['writeProperty', 'observeProperty'],
-      },
-    ],
-  });
-});
-
-test('normalizeWebInterfaceResult ignores non-web artifacts and surfaces errors', () => {
-  assert.deepEqual(
-    normalizeWebInterfaceResult({
-      artifacts: [{ ref: 'chart_1', kind: 'plotly', filename: 'x.json' }],
-    }).artifact,
-    undefined,
-  );
-
-  assert.equal(
-    normalizeWebInterfaceResult({ error: 'no capabilities' }).error,
-    'no capabilities',
-  );
-});
-
-test('normalizeWebInterfaceResult drops capabilities without a thing or ops', () => {
-  const parsed = normalizeWebInterfaceResult({
-    artifacts: [
-      {
-        ref: 'ui_1',
-        kind: 'web',
-        filename: 'a.html',
-        capabilities: [
-          { thingId: '', ops: ['readProperty'] },
-          { thingId: 't1', ops: [] },
-          { thingId: 't2', affordances: ['x'], ops: ['readProperty'] },
-        ],
-      },
-    ],
-  });
-
-  assert.deepEqual(parsed.artifact?.capabilities, [
-    { thingId: 't2', affordances: ['x'], ops: ['readProperty'] },
-  ]);
-});
-
-test('enrichArtifactForPinning merges html and title from tool args', () => {
-  const artifact = {
-    ref: 'ui_1',
-    filename: 'a.html',
-    capabilities: [],
-  };
-  const enriched = enrichArtifactForPinning(artifact, {
-    html: '<div>hi</div>',
-    title: 'My panel',
-  });
-  assert.equal(enriched.html, '<div>hi</div>');
-  assert.equal(enriched.title, 'My panel');
-
-  // Missing/invalid args leave html undefined.
-  assert.equal(enrichArtifactForPinning(artifact, undefined).html, undefined);
-});
-
-test('data-only panels retain resolved attachment references for pinning', () => {
-  const parsed = normalizeWebInterfaceResult({
-    artifacts: [
-      {
-        ref: 'ui_1',
-        kind: 'web',
-        filename: 'map.html',
-        capabilities: [],
-        data: { areas: 'panel-data-snapshot', invalid: 42 },
-      },
-    ],
-  });
-  assert.ok(parsed.artifact);
-  const pinned = enrichArtifactForPinning(parsed.artifact, {
-    html: '<div id="map"></div>',
-    title: 'Map',
-    data: { areas: 'file-original.geojson' },
-  });
-  assert.deepEqual(pinned.data, { areas: 'panel-data-snapshot' });
-  assert.deepEqual(pinned.capabilities, []);
-  assert.equal(pinned.html, '<div id="map"></div>');
-});
+import { parsePanelValidation } from './panel-validation-model';
+import { isInteractionAllowed } from './web-interface-model';
 
 const caps = [
   {
@@ -124,7 +13,7 @@ const caps = [
   { thingId: 'scanner', affordances: [], ops: ['readProperty' as const] },
 ];
 
-test('validation evidence is retained on failures and on delivered artifacts', () => {
+test('validation evidence is parsed for both successful and failed panel edits', () => {
   const validation = {
     status: 'passed',
     report_id: 'a'.repeat(32),
@@ -157,46 +46,32 @@ test('validation evidence is retained on failures and on delivered artifacts', (
     diagnostics: [],
     untested_operations: ['user_interactions'],
   };
-  const parsed = normalizeWebInterfaceResult({
-    browser_validation: validation,
-    artifacts: [{ kind: 'web', ref: 'ui_1', filename: 'map.html' }],
-  });
-  assert.equal(parsed.artifact?.validation?.reportId, 'a'.repeat(32));
-  assert.equal(parsed.artifact?.validation?.attempt, 2);
-  assert.deepEqual(parsed.artifact?.validation?.previousReports, [
-    'b'.repeat(32),
-  ]);
-  assert.equal(parsed.artifact?.validation?.hasScreenshot, true);
-  assert.equal(parsed.artifact?.validation?.hasNarrowScreenshot, true);
-  assert.equal(parsed.artifact?.validation?.status, 'passed');
-  assert.equal(parsed.artifact?.validation?.visualReview?.status, 'warnings');
-  assert.equal(parsed.artifact?.validation?.visualReview?.findings.length, 1);
-  assert.equal(
-    parsed.artifact?.validation?.visualReview?.findings[0].viewport,
-    'narrow',
-  );
-  const failed = normalizeWebInterfaceResult({
-    error: 'Failed',
-    browser_validation: { ...validation, status: 'failed' },
-  });
-  assert.equal(failed.validation?.status, 'failed');
-  assert.equal(failed.artifact, undefined);
+  const parsed = parsePanelValidation(validation);
+  assert.equal(parsed?.reportId, 'a'.repeat(32));
+  assert.equal(parsed?.attempt, 2);
+  assert.deepEqual(parsed?.previousReports, ['b'.repeat(32)]);
+  assert.equal(parsed?.hasScreenshot, true);
+  assert.equal(parsed?.hasNarrowScreenshot, true);
+  assert.equal(parsed?.status, 'passed');
+  assert.equal(parsed?.visualReview?.status, 'warnings');
+  assert.equal(parsed?.visualReview?.findings.length, 1);
+  assert.equal(parsed?.visualReview?.findings[0].viewport, 'narrow');
+  const failed = parsePanelValidation({ ...validation, status: 'failed' });
+  assert.equal(failed?.status, 'failed');
 });
 
 test('validation rejects untrusted report paths and malformed check payloads', () => {
-  const parsed = normalizeWebInterfaceResult({
-    browser_validation: {
-      status: 'failed',
-      report_id: '../secrets',
-      previous_reports: ['https://example.com', 'c'.repeat(32)],
-      checks: { checks: [null, { label: 'not boolean', passed: 'true' }, {}] },
-      diagnostics: [
-        null,
-        { message: 99 },
-        { kind: 'self_check', message: 'Failed' },
-      ],
-    },
-  }).validation;
+  const parsed = parsePanelValidation({
+    status: 'failed',
+    report_id: '../secrets',
+    previous_reports: ['https://example.com', 'c'.repeat(32)],
+    checks: { checks: [null, { label: 'not boolean', passed: 'true' }, {}] },
+    diagnostics: [
+      null,
+      { message: 99 },
+      { kind: 'self_check', message: 'Failed' },
+    ],
+  });
   assert.equal(parsed?.reportId, undefined);
   assert.deepEqual(parsed?.previousReports, ['c'.repeat(32)]);
   assert.equal(parsed?.checks.length, 1);

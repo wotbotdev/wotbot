@@ -5,7 +5,7 @@ import json
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
 from code_executor.api.app import app
@@ -14,7 +14,6 @@ from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import (
     ExecuteRequest,
     ExecuteResponse,
-    UploadResponse,
     WebArtifactRequest,
     WebArtifactResponse,
 )
@@ -49,34 +48,6 @@ async def store_web_artifact(req: WebArtifactRequest, request: Request):
     )
 
     return WebArtifactResponse(filename=filename)
-
-
-@app.post(
-    "/upload",
-    response_model=UploadResponse,
-    dependencies=[Depends(verify_api_key)],
-)
-async def upload_file(request: Request, file: UploadFile):
-    """Store a data file (CSV, JSON, image, etc.) under a UUID filename.
-
-    Use ``/artifacts/{filename}`` to retrieve it. Python code can open it in the
-    artifacts directory only without ``ISOLATE_SESSIONS``: sessions that have
-    their own users cannot read what the server stores.
-    """
-    # Preserve original extension
-    ext = ""
-    if file.filename and "." in file.filename:
-        ext = "." + file.filename.rsplit(".", 1)[1]
-    filename = f"{uuid.uuid4().hex}{ext}"
-
-    content = await file.read()
-    store = FileArtifacts(request.app.state.settings)
-    try:
-        await asyncio.to_thread(store.store, filename, content)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Invalid file name") from exc
-
-    return UploadResponse(filename=filename, size_bytes=len(content))
 
 
 def require_artifact_owner(

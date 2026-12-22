@@ -7,7 +7,7 @@ import { isPanelHostname } from '@/lib/panel-origin';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-// Serves the wrapped HTML document for a pinned panel into the sandboxed iframe.
+// Serves the wrapped HTML document for a saved panel into the sandboxed iframe.
 // Same CSP as ephemeral panels: CDN loads allowed, all data egress blocked.
 export async function GET(req: NextRequest, context: RouteContext) {
   const { id } = await context.params;

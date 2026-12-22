@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     max_sessions: int = 50
     log_level: str = "INFO"
     artifacts_dir: str = "/tmp/code-executor-artifacts"
-    # Charts and images are referenced by links that outlive the chat turn
+    # Charts and images are referenced by links that outlive the agent turn
     # or A2A task that produced them, so they keep the same retention as
     # exported files rather than an hour.
     artifacts_ttl_seconds: int = 604800

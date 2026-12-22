@@ -8,7 +8,6 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.34",
     "pydantic-settings>=2.7",
-    "python-multipart>=0.0.18",
     # Analytics & data
     "pandas>=2.2",
     "numpy>=1.26",

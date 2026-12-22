@@ -274,9 +274,8 @@ export function PanelsList() {
         <div className="space-y-1">
           <h1 className="text-3xl font-semibold tracking-tight">Panels</h1>
           <p className="max-w-3xl text-sm text-muted-foreground">
-            Pinned interactive panels. Pin a panel from a chat to keep it here —
-            it stays even if you delete the conversation. Open one to interact,
-            edit it with the assistant, or tweak its code.
+            WoTBot saves generated panels here automatically. Open a panel to
+            use it, edit it with the assistant, or change its code.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -308,7 +307,7 @@ export function PanelsList() {
             {visiblePanels.length} visible
           </Badge>
           <Badge variant="outline" className="h-6 px-2 text-[11px]">
-            {panels.length} pinned
+            {panels.length} saved
           </Badge>
         </div>
       </div>
@@ -353,12 +352,12 @@ export function PanelsList() {
       ) : (
         <div className="rounded-md border border-dashed px-6 py-12 text-center">
           <h2 className="text-xl font-semibold tracking-tight">
-            {hasSearch ? 'No panels found' : 'No pinned panels'}
+            {hasSearch ? 'No panels found' : 'No saved panels'}
           </h2>
           <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
             {hasSearch
               ? `No panels match "${deferredSearch.trim()}".`
-              : 'Ask the assistant to build a control panel or dashboard, then click the pin icon to keep it here.'}
+              : 'Ask WoTBot to build a control panel or dashboard in your connected client.'}
           </p>
           {hasSearch ? (
             <div className="mt-5 flex justify-center">

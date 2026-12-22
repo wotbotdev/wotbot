@@ -299,7 +299,7 @@ class FileArtifacts:
             descriptor = json.loads(manifest.read_text(encoding="utf-8"))
             descriptor.pop("version", None)
         else:
-            # Legacy charts, images and uploads remain readable without migration.
+            # Legacy charts and images remain readable without migration.
             with path.open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
             descriptor = {
