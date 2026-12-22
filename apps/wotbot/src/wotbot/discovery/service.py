@@ -40,12 +40,9 @@ from wotbot.discovery.models import (
     RefreshRecord,
     SourceDefinition,
 )
-from wotbot.discovery.providers import (
-    PROVIDERS,
-    resolve_private_toolhive_source,
-    resolve_public_source,
-)
 from wotbot.discovery.providers.base import is_http_endpoint, provider_action_href
+from wotbot.discovery.providers.public import resolve_private_source, resolve_public_source
+from wotbot.discovery.registry import PROVIDERS
 from wotbot.discovery.search import prepare_search_intent, relevance_score
 from wotbot.discovery.source_models import SourceRecord
 from wotbot.discovery.source_store import (
@@ -172,11 +169,11 @@ class DiscoveryService:
         if record is None:
             records = await asyncio.to_thread(self._list_source_records)
             return _source_not_found(source_id, records)
+        provider = PROVIDERS.get(record.provider)
+        if provider is None:
+            return _source_unavailable(source_id, "The discovery provider is unavailable.")
         try:
             source, public_http = await asyncio.to_thread(self._source_runtime, record)
-            provider = PROVIDERS.get(source.provider)
-            if provider is None:
-                return _source_unavailable(source_id, "The discovery provider is unavailable.")
             intent = prepare_search_intent(_validate_query(query), source)
             drafts = await provider.search(
                 source,
@@ -235,7 +232,9 @@ class DiscoveryService:
         if source_record is None:
             raise LookupError("Discovery source was not found")
         provider = PROVIDERS.get(source_record.provider)
-        if provider is None or not provider.resolves_by_id:
+        if provider is None:
+            raise SourceUnavailableError("The discovery provider is unavailable")
+        if not provider.resolves_by_id:
             raise NotImplementedError(
                 f"Provider '{source_record.provider}' cannot onboard resources by ID"
             )
@@ -270,9 +269,7 @@ class DiscoveryService:
             raise LookupError("Discovery source was not found")
         provider = PROVIDERS.get(source_record.provider)
         if provider is None:
-            raise SourceConfigurationError(
-                f"Discovery source '{source_record.id}' has an unknown provider"
-            )
+            raise SourceUnavailableError("The discovery provider is unavailable")
         source, public_http = await asyncio.to_thread(self._source_runtime, source_record)
         try:
             candidates = await provider.search(
@@ -321,6 +318,10 @@ class DiscoveryService:
             )
         if candidate.provider != source_record.provider:
             raise ValueError("Candidate belongs to a different provider")
+        if candidate.provider not in PROVIDERS:
+            return _source_unavailable(
+                candidate.source_id, "The discovery provider is unavailable."
+            )
         try:
             source, _public_http = await asyncio.to_thread(self._source_runtime, source_record)
             return await self._onboard_resource(
@@ -406,7 +407,7 @@ class DiscoveryService:
             if network_access == "public":
                 resolved, evidence, supported = await resolve_public_source(source_ref)
             else:
-                resolved, evidence, supported = await resolve_private_toolhive_source(source_ref)
+                resolved, evidence, supported = await resolve_private_source(source_ref)
         except (aiohttp.ClientError, OSError, TimeoutError, ProviderError):
             logger.info("Source detection failed for %s", source_ref, exc_info=True)
             return {
@@ -575,7 +576,9 @@ class DiscoveryService:
         if source_record.provider != thing.origin_provider:
             raise RefreshConflictError("Thing and source providers no longer match")
         provider = PROVIDERS.get(thing.origin_provider)
-        if provider is None or "refresh" not in provider.capabilities:
+        if provider is None:
+            raise SourceUnavailableError("The discovery provider is unavailable")
+        if "refresh" not in provider.capabilities:
             raise ValueError("This discovery provider does not support refresh")
         try:
             source, _public_http = await asyncio.to_thread(self._source_runtime, source_record)
@@ -656,6 +659,9 @@ class DiscoveryService:
             raise RefreshConflictError(str(exc)) from exc
         if refresh.thing_id != thing_id:
             raise RefreshConflictError("Refresh preview belongs to a different Thing")
+        provider = PROVIDERS.get(refresh.provider)
+        if provider is None or "refresh" not in provider.capabilities:
+            raise RefreshConflictError("The discovery provider is unavailable for refresh")
         thing = await asyncio.to_thread(self._find_thing, thing_id)
         source = await asyncio.to_thread(self._find_source, refresh.source_id)
         if thing is None or source is None:
@@ -717,6 +723,9 @@ class DiscoveryService:
 
         # Only the runtime calls this, and nothing has checked the tenant for it.
         (await asyncio.to_thread(load_policy, thing.tenant_id)).require("thing_operations")
+        provider = PROVIDERS.get(thing.origin_provider)
+        if provider is None:
+            raise SourceUnavailableError("The resource's discovery provider is unavailable")
         target = _provider_action_target(
             thing.document,
             thing_id=thing.id,
@@ -740,9 +749,6 @@ class DiscoveryService:
         if source_record.provider != thing.origin_provider:
             raise ValueError("Resource provider does not match its discovery source")
         source, public_http = await asyncio.to_thread(self._source_runtime, source_record)
-        provider = PROVIDERS.get(source.provider)
-        if provider is None:
-            raise SourceUnavailableError("The resource's discovery provider is unavailable")
         try:
             if target["operation"] == "download":
                 download, provider_ttl = await provider.acquire(
@@ -791,7 +797,9 @@ class DiscoveryService:
                 "body_base64": base64.b64encode(response.body).decode("ascii"),
             }
 
-        handle = await self._download_store.put(download, ttl_seconds=provider_ttl)
+        handle = await self._download_store.put(
+            replace(download, provider=source.provider), ttl_seconds=provider_ttl
+        )
         result: dict[str, Any] = {
             "kind": "download",
             "title": target["title"],
@@ -1074,9 +1082,8 @@ def _public_source(record: SourceRecord, *, stored_scheme: str | None) -> dict[s
         "provider": record.provider,
         "network_access": record.network_access,
         "credential_status": _credential_status(record, stored_scheme),
-        "capabilities": list(
-            getattr(PROVIDERS.get(record.provider), "capabilities", ("search", "onboard"))
-        ),
+        "provider_available": record.provider in PROVIDERS,
+        "capabilities": list(getattr(PROVIDERS.get(record.provider), "capabilities", ())),
     }
 
 
@@ -1346,7 +1353,8 @@ def _provider_action_target(
             "query_variables": (),
         }
 
-    if provider not in {"edc-v3", "tx-bootstrap", "sensorthings"}:
+    implementation = PROVIDERS.get(provider)
+    if implementation is None or not implementation.supports_invocation:
         raise ValueError(f"Provider '{provider}' does not expose proxied API actions")
     if affordance.get("wotbot:generatedBy") != provider:
         raise ValueError(f"Action '{action}' is not generated by its discovery provider")

@@ -182,8 +182,7 @@ async def things_search(
     Returns compact metadata. Set include_summary=true for full search-index prose.
     Inspect matches with things_get or an affordance getter before using names,
     schemas or units. Matches are not exhaustive; use things_sparql for counts,
-    joins or structured filters. Search external catalogs with sources_search
-    and discover_external; an empty local search says nothing about their contents.
+    joins or structured filters. An empty local search says nothing about external catalogs.
     """
     normalized_query = query.strip()
     if not normalized_query:

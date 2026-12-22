@@ -15,6 +15,11 @@ RUN playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home validator
 
+# Install local wheels after the browser layer. No runtime installation.
+RUN --mount=type=bind,source=deploy/discovery-plugins,target=/plugins \
+    set -- /plugins/*.whl; \
+    if [ -f "$1" ]; then pip install --no-cache-dir --no-index "$@"; fi
+
 COPY LICENSE NOTICE.md THIRD_PARTY_NOTICES.md /usr/share/doc/wotbot/
 COPY licenses/ /usr/share/doc/wotbot/licenses/
 

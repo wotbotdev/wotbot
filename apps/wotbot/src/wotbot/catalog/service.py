@@ -323,16 +323,14 @@ def _validate_protected_resource_update(
         )
     current_forms = _interaction_forms(current)
     replacement_forms = _interaction_forms(replacement)
-    if provider in {"openapi", "edc-v3", "tx-bootstrap"}:
+    # The persisted generation stamp survives disabling or removing the compiler.
+    generation = current.get("wotbot:generation")
+    if provider and isinstance(generation, dict) and generation.get("provider") == provider:
         current_generated = _provider_generated_actions(current, provider)
         if _provider_generated_actions(replacement, provider) != current_generated:
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    "OpenAPI-generated actions are protected"
-                    if provider == "openapi"
-                    else "Provider-generated actions are protected"
-                ),
+                detail="Provider-generated actions are protected",
             )
         generated_names = set(current_generated)
         current_forms = {

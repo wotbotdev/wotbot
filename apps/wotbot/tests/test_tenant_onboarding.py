@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tests.test_tx_bootstrap_discovery import federated_entry
+from tests.discovery_helpers import ExampleProvider, LookupProvider
 from tests.tenant_helpers import reset_tenants
 from wotbot.api_keys.store import create_api_key
 from wotbot.catalog.router import router as things_router
@@ -21,9 +21,8 @@ from wotbot.core.database import (
     get_sqlalchemy_engine,
     init_db,
 )
-from wotbot.discovery.models import OnboardingResult
 from wotbot.discovery.providers.base import provider_thing_id
-from wotbot.discovery.providers.tx_bootstrap import TxBootstrapProvider
+from wotbot.discovery.registry import PROVIDERS
 from wotbot.discovery.routes import router as discovery_router
 from wotbot.tenants.store import create_tenant
 
@@ -46,21 +45,13 @@ def _close_cached_handles() -> None:
     get_sqlalchemy_engine.cache_clear()
 
 
-async def _fake_onboarding_document(self, source, candidate, *, runtime):
-    thing_id = provider_thing_id(candidate.provider, candidate.source_id, candidate.external_id)
-    return OnboardingResult(
-        document={
-            "@context": "https://www.w3.org/2022/wot/td/v1.1",
-            "id": thing_id,
-            "title": candidate.title,
-            "securityDefinitions": {"nosec_sc": {"scheme": "nosec"}},
-            "security": "nosec_sc",
-        }
-    )
-
-
 class TenantOnboardingTestCase(unittest.TestCase):
     def setUp(self) -> None:
+        providers = patch.dict(
+            PROVIDERS, lookup=LookupProvider(), example=ExampleProvider(), clear=True
+        )
+        providers.start()
+        self.addCleanup(providers.stop)
         names = ("REGISTRY_DATABASE_URL",)
         self._saved_env = {name: os.environ.get(name) for name in names}
         os.environ["REGISTRY_DATABASE_URL"] = os.environ["WOTBOT_TEST_DATABASE_URL"]
@@ -102,9 +93,9 @@ class TenantOnboardingTestCase(unittest.TestCase):
             "/api/discovery/sources",
             headers=headers,
             json={
-                "provider": "tx-bootstrap",
+                "provider": "lookup",
                 "title": "Dataspace",
-                "config": {"participant_api_url": _PARTICIPANT},
+                "config": {"url": _PARTICIPANT},
                 "security": {"scheme": "bearer"},
             },
         )
@@ -121,18 +112,28 @@ class TenantOnboardingTestCase(unittest.TestCase):
         return challenge["source_id"]
 
     def _onboard(self, headers: dict[str, str], source_id: str, external_id: str = "entry-1"):
-        with (
-            patch(
-                "wotbot.discovery.providers.tx_bootstrap.source_json",
-                new=AsyncMock(return_value=federated_entry()),
-            ),
-            patch.object(TxBootstrapProvider, "onboarding_document", _fake_onboarding_document),
-        ):
-            return self.client.post(
-                f"/api/discovery/sources/{source_id}/onboard",
-                headers=headers,
-                json={"external_id": external_id},
-            )
+        return self.client.post(
+            f"/api/discovery/sources/{source_id}/onboard",
+            headers=headers,
+            json={"external_id": external_id},
+        )
+
+    def test_disabling_a_provider_preserves_sources_and_things(self):
+        source_id = self._register(self.alpha)
+        self.assertEqual(self._onboard(self.alpha, source_id).status_code, 200)
+        with patch.dict(PROVIDERS, clear=True):
+            providers = self.client.get("/api/discovery/providers", headers=self.alpha)
+            self.assertEqual(providers.json()["items"], [])
+            source = self.client.get(
+                f"/api/discovery/sources/{source_id}", headers=self.alpha
+            ).json()
+            self.assertFalse(source["provider_available"])
+            self.assertEqual(source["capabilities"], [])
+            self.assertEqual(source["dependent_thing_count"], 1)
+            self.assertEqual(self._onboard(self.alpha, source_id).status_code, 502)
+            things = self.client.get("/api/things", headers=self.alpha).json()["items"]
+            self.assertEqual(len(things), 1)
+        self.assertFalse(self._onboard(self.alpha, source_id).json()["created"])
 
     def test_a_catalog_entry_is_onboarded_once_into_the_caller_tenant(self) -> None:
         source_id = self._register(self.alpha)
@@ -143,7 +144,7 @@ class TenantOnboardingTestCase(unittest.TestCase):
         self.assertEqual(first.status_code, 200, first.text)
         self.assertTrue(first.json()["created"])
         self.assertFalse(second.json()["created"])
-        thing_id = provider_thing_id("tx-bootstrap", source_id, "entry-1")
+        thing_id = provider_thing_id("lookup", source_id, "entry-1")
         self.assertEqual(first.json()["thing"]["id"], thing_id)
         self.assertEqual(second.json()["thing"]["id"], thing_id)
 
@@ -169,7 +170,7 @@ class TenantOnboardingTestCase(unittest.TestCase):
         registered = self.client.post(
             "/api/discovery/sources",
             headers=self.alpha,
-            json={"provider": "udata", "config": {"url": "https://data.example"}},
+            json={"provider": "example", "config": {"url": "https://data.example"}},
         )
         self.assertEqual(registered.status_code, 201, registered.text)
         source_id = registered.json()["source"]["source_id"]
@@ -180,8 +181,9 @@ class TenantOnboardingTestCase(unittest.TestCase):
 
     def test_an_unreachable_participant_is_reported_as_a_gateway_error(self) -> None:
         source_id = self._register(self.alpha)
-        with patch(
-            "wotbot.discovery.providers.tx_bootstrap.source_json",
+        with patch.object(
+            LookupProvider,
+            "candidate",
             new=AsyncMock(side_effect=OSError("getaddrinfo failed")),
         ):
             response = self.client.post(
