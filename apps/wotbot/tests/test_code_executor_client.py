@@ -313,8 +313,6 @@ def test_artifacts_are_made_for_and_read_by_the_current_tenant():
         await client.execute(session_id="chat-1", code="1")
         await client.artifact_metadata("a.csv")
         await client.read_artifact("a.csv", max_bytes=1000)
-        async with client.stream_artifact_view("a.csv"):
-            pass
 
     real_client = httpx.AsyncClient
     with (
@@ -328,7 +326,11 @@ def test_artifacts_are_made_for_and_read_by_the_current_tenant():
 
     made, read = requests[:1], requests[1:]
     assert [json.loads(request.content)["owner"] for request in made] == ["alpha"]
-    assert [request.headers["x-artifact-owner"] for request in read] == ["alpha"] * 3
+    assert [request.url.path for request in read] == [
+        "/artifacts/a.csv/metadata",
+        "/artifacts/a.csv/content",
+    ]
+    assert [request.headers["x-artifact-owner"] for request in read] == ["alpha"] * 2
 
 
 def test_reading_an_artifact_outside_a_tenant_names_an_owner_that_has_none():

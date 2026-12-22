@@ -29,7 +29,6 @@ import { viewPageHeaders } from '@/lib/views';
  */
 const PANEL_DOCUMENT_ROUTES = [
   /^\/api\/panels\/([^/]+)\/render$/,
-  /^\/api\/artifacts\/(.+)$/,
   // A chart view, on the host named after its token.
   /^\/api\/views\/([^/]+)\/document$/,
 ];
@@ -148,7 +147,7 @@ export async function proxy(request: NextRequest) {
   }
 
   // The host must match the document it is asking for. Without this every panel
-  // host serves every artifact, so one panel could load another's output as a
+  // host serves every document, so one panel could load another's output as a
   // same-origin image and read the pixels back off a canvas.
   const label = hostname.split('.')[0];
   const isOwnDocument = PANEL_DOCUMENT_ROUTES.some((route) => {

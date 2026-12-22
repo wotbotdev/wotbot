@@ -270,46 +270,59 @@ def test_artifacts_are_served_to_their_owner_only(tmp_path):
     run = uuid4().hex
     staged = store.save(run, "a,b", filename="a.csv")
     file_id = store.publish(run, [staged], owner="alpha")[0]["id"]
-    store.store("old.png", b"from before tenants")
+    (store.root / "old.png").write_bytes(b"from before tenants")
+    image, chart = f"{uuid4()}.png", f"{uuid4()}.json"
+    (store.stage_dir(run) / image).write_bytes(b"preview")
+    (store.stage_dir(run) / chart).write_bytes(b'{"data":[]}')
+    store.publish_previews(run, [image, chart], owner="alpha")
     with (
         patch("code_executor.api.app.Settings", return_value=settings),
         TestClient(app) as client,
     ):
-        page = "preview.png"
-        store.store(page, b"preview", owner="alpha")
 
         def status(path, owner=None):
             headers = KEY | ({"X-Artifact-Owner": owner} if owner is not None else {})
             return client.get(f"/artifacts/{path}", headers=headers).status_code
 
-        for path in (file_id, f"{file_id}/content", f"{file_id}/metadata", page):
-            assert status(path, "alpha") == 200
-            assert status(path, "beta") == 404
-            assert status(path, "default") == 404
-            # Nobody is not the same as anybody.
-            assert status(path, "") == 404
-            assert status(path) == 200
-        for path, owner in (
-            (file_id, "alpha"),
-            (page, "alpha"),
-            ("old.png", "default"),
+        for name in (file_id, image, chart):
+            assert status(name, "alpha") == 404
+            assert status(f"{name}/owner", "alpha") == 404
+            for suffix in ("metadata", "content"):
+                path = f"{name}/{suffix}"
+                assert status(path, "alpha") == 200
+                assert status(path, "beta") == 404
+                assert status(path, "default") == 404
+                assert status(path, "") == 404
+                assert status(path) == 200
+        assert status("old.png/content", "default") == 200
+        assert status("old.png/content", "alpha") == 404
+        for name, kind, expected in (
+            (image, "image", b"preview"),
+            (chart, "plotly", b'{"data":[]}'),
         ):
-            answer = client.get(f"/artifacts/{path}/owner", headers=KEY)
-            assert answer.json() == {"owner": owner}
-        assert status("missing.png/owner") == 404
-        assert client.get(f"/artifacts/{page}/owner").status_code == 401
-        assert status("old.png", "default") == 200
-        assert status("old.png", "alpha") == 404
+            headers = KEY | {"X-Artifact-Owner": "alpha"}
+            assert (
+                client.get(f"/artifacts/{name}/metadata", headers=headers).json()[
+                    "kind"
+                ]
+                == kind
+            )
+            assert (
+                client.get(f"/artifacts/{name}/content", headers=headers).content
+                == expected
+            )
 
 
 def test_owner_records_go_with_their_artifacts(store):
     run = uuid4().hex
     staged = store.save(run, "x", filename="x.txt")
     store.publish(run, [staged], owner="alpha")
-    store.store("page.html", b"x", owner="alpha")
+    image = f"{uuid4()}.png"
+    (store.stage_dir(run) / image).write_bytes(b"x")
+    store.publish_previews(run, [image], owner="alpha")
     store.cleanup()
     assert len(list((store.root / ".owners").iterdir())) == 2
-    (store.root / "page.html").unlink()
+    (store.root / image).unlink()
     os.utime(store.path(staged["id"]), (1, 1))
     store.cleanup()
     assert list((store.root / ".owners").iterdir()) == []

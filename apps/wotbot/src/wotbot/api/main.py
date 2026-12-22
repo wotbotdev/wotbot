@@ -13,7 +13,6 @@ except ImportError:  # pragma: no cover - exercised when optional dep is absent 
 
 from wotbot.agent import build_graph
 from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS
-from wotbot.api.artifacts import router as artifacts_router
 from wotbot.api.wot_runtime import router as wot_runtime_router
 from wotbot.api_keys.router import router as api_keys_router
 from wotbot.auth.router import router as me_router
@@ -200,7 +199,6 @@ app.include_router(virtual_things_router)
 app.include_router(tenants_router)
 app.include_router(users_router)
 app.include_router(groups_router)
-app.include_router(artifacts_router)
 app.include_router(auth_router)
 app.include_router(views_router)
 

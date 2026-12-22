@@ -21,7 +21,7 @@ wotbot run_code / virtual Thing dispatcher
      -> session worker process
      -> stdout / image / Plotly artifacts
   -> wotbot tool result / handler result
-  -> UI artifact renderer when artifacts are present
+  -> MCP and A2A downloads and view links for agent results
 ```
 
 MCP and A2A turns use the thread ID as the code-executor session id so analysis state follows the conversation. Virtual Thing bindings use their own stable session ids.
@@ -89,18 +89,17 @@ Artifacts are written under `ARTIFACTS_DIR`, defaulting to `/tmp/code-executor-a
 Artifact cleanup is TTL-based rather than tied directly to thread deletion.
 
 Exports use `FILE_ARTIFACTS_TTL_SECONDS` (default seven days from publication), independently of
-charts, images and HTML previews (`ARTIFACTS_TTL_SECONDS`, also seven days by default). Reads do not extend retention;
+charts and images (`ARTIFACTS_TTL_SECONDS`, also seven days by default). Reads do not extend retention;
 expired exports are unavailable even before cleanup removes their bytes. Limits
 default to 64 MiB per file, 16 files per run, and 256 MiB total per run.
 
-The authenticated `/artifacts/{id}/metadata` route describes an artifact;
-`/artifacts/{id}/content` returns its original bytes as an attachment. The existing
-`/artifacts/{id}` route also serves new exports as attachments, including JSON
-and HTML, while legacy charts retain their preview behavior. WoTBot returns filenames, sizes, expiry times and
-temporary download links to MCP and A2A clients.
+WoTBot reads metadata from `/artifacts/{id}/metadata` and original bytes from
+`/artifacts/{id}/content`. Both routes require authentication. The content route
+returns an attachment, including for JSON and HTML exports. WoTBot renders Plotly
+charts in its view service and issues temporary download links to MCP and A2A clients.
 
 Each artifact belongs to the tenant it was made for. WoTBot names the tenant as
-`owner` when it runs code or stores an interface, and as `X-Artifact-Owner` when it
+`owner` when it runs code and as `X-Artifact-Owner` when it
 reads one; another tenant's artifact is answered like a missing one (404). Artifacts
 without an owner, from before tenants existed, belong to the `default` tenant.
 
