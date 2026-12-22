@@ -307,13 +307,10 @@ def test_artifacts_are_made_for_and_read_by_the_current_tenant():
 
     def respond(request):
         requests.append(request)
-        if request.url.path == "/web-artifacts":
-            return httpx.Response(200, json={"filename": "page.html"})
         return httpx.Response(200, json={"ok": True, "expires_at": "2026-01-01T00:00:00Z"})
 
     async def use(client):
         await client.execute(session_id="chat-1", code="1")
-        await client.store_web_artifact(html="<p>")
         await client.artifact_metadata("a.csv")
         await client.read_artifact("a.csv", max_bytes=1000)
         async with client.stream_artifact_view("a.csv"):
@@ -329,8 +326,8 @@ def test_artifacts_are_made_for_and_read_by_the_current_tenant():
     ):
         asyncio.run(use(_client()))
 
-    made, read = requests[:2], requests[2:]
-    assert [json.loads(request.content)["owner"] for request in made] == ["alpha", "alpha"]
+    made, read = requests[:1], requests[1:]
+    assert [json.loads(request.content)["owner"] for request in made] == ["alpha"]
     assert [request.headers["x-artifact-owner"] for request in read] == ["alpha"] * 3
 
 

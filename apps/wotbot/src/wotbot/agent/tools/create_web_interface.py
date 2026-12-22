@@ -2,7 +2,7 @@
 
 The agent authors plain HTML plus JavaScript that drives Things through the
 injected ``window.wot`` bridge (see ``wotbot/panels/wot_bridge.js``). The tool
-wraps that markup into a standalone document, persists it as a code artifact,
+validates that markup in a standalone document,
 and returns a ``kind: "web"`` artifact plus the capability allowlist the UI must
 enforce. The generated code runs in an isolated-origin sandboxed iframe and can
 ONLY reach the declared Thing affordances via the bridge.
@@ -387,7 +387,6 @@ async def create_web_interface(
         validation.visual_review = await review_visuals(validation, _settings)
         if validation.status != "passed":
             return await finish(validation)
-        filename = await _code_executor_client.store_web_artifact(html=document)
     except ValueError as exc:
         return await finish(
             BrowserValidation(status="failed", diagnostics=[{"kind": "data", "message": str(exc)}])
@@ -399,7 +398,7 @@ async def create_web_interface(
                 diagnostics=[
                     {
                         "kind": "executor",
-                        "message": "Code executor request failed while loading panel data or storing the interface.",
+                        "message": "Code executor request failed while loading panel data.",
                     }
                 ],
             )
@@ -411,7 +410,7 @@ async def create_web_interface(
                 diagnostics=[
                     {
                         "kind": "executor",
-                        "message": f"Failed to load panel data or store interface (status {e.response.status_code}).",
+                        "message": f"Failed to load panel data (status {e.response.status_code}).",
                     }
                 ],
             )
@@ -423,7 +422,6 @@ async def create_web_interface(
             {
                 "ref": "ui_1",
                 "kind": "web",
-                "filename": filename,
                 "capabilities": allowed,
                 "data": data_refs,
                 "data_metadata": metadata,

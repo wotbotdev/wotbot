@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import uuid
 from pathlib import Path
 
 from fastapi import Depends, Header, HTTPException, Request
@@ -14,8 +13,6 @@ from code_executor.file_artifacts import FileArtifacts
 from code_executor.models import (
     ExecuteRequest,
     ExecuteResponse,
-    WebArtifactRequest,
-    WebArtifactResponse,
 )
 from code_executor.utils import plotly_json_to_html
 
@@ -32,22 +29,6 @@ async def execute(req: ExecuteRequest, request: Request):
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
     return ExecuteResponse(**result)
-
-
-@app.post(
-    "/web-artifacts",
-    response_model=WebArtifactResponse,
-    dependencies=[Depends(verify_api_key)],
-)
-async def store_web_artifact(req: WebArtifactRequest, request: Request):
-    """Persist a generated HTML interface and return its artifact filename."""
-    filename = f"{uuid.uuid4().hex}.html"
-    store = FileArtifacts(request.app.state.settings)
-    await asyncio.to_thread(
-        store.store, filename, req.html.encode("utf-8"), owner=req.owner
-    )
-
-    return WebArtifactResponse(filename=filename)
 
 
 def require_artifact_owner(

@@ -33,12 +33,3 @@ class ExecuteResponse(BaseModel):
     wot_calls: list[WotCall] = Field(default_factory=list)
     available_data: dict[str, str] = Field(default_factory=dict, max_length=12)
     available_data_until: float | None = None
-
-
-class WebArtifactRequest(BaseModel):
-    html: str
-    owner: str | None = None
-
-
-class WebArtifactResponse(BaseModel):
-    filename: str

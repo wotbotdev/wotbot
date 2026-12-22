@@ -15,14 +15,6 @@ web_interface_module = importlib.import_module("wotbot.agent.tools.create_web_in
 
 class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        self._captured: dict[str, str] = {}
-
-        async def fake_store(*, html: str) -> str:
-            self._captured["html"] = html
-            return "generated.html"
-
-        self._original = web_interface_module._code_executor_client.store_web_artifact
-        web_interface_module._code_executor_client.store_web_artifact = fake_store
         self._original_dependency_validator = web_interface_module.validate_external_dependencies
 
         async def dependencies_ok(_html: str) -> list[str]:
@@ -51,7 +43,6 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(report_patch.stop)
 
     def tearDown(self) -> None:
-        web_interface_module._code_executor_client.store_web_artifact = self._original
         web_interface_module.validate_external_dependencies = self._original_dependency_validator
 
     async def test_advisory_warning_or_outage_does_not_withhold_a_browser_pass(self):
@@ -100,7 +91,7 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
             self._browser.call_args.kwargs["capabilities"], artifacts[0]["capabilities"]
         )
         self.assertEqual(artifacts[0]["kind"], "web")
-        self.assertEqual(artifacts[0]["filename"], "generated.html")
+        self.assertNotIn("filename", artifacts[0])
         self.assertEqual(
             artifacts[0]["capabilities"],
             [
@@ -112,7 +103,7 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-        wrapped = self._captured["html"]
+        wrapped = self._browser.call_args.args[0]
         self.assertIn("window.wot", wrapped)  # bridge inlined
         self.assertNotIn('src="/wot-bridge.js"', wrapped)
         self.assertIn("<div>hi</div>", wrapped)
@@ -131,7 +122,7 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("error", result)
         self.assertIn("does not parse", result["error"])
-        self.assertNotIn("html", self._captured)
+        self.assertNotIn("artifacts", result)
 
     async def test_rejects_a_call_no_declared_capability_permits(self) -> None:
         result = await create_web_interface.ainvoke(
@@ -149,7 +140,7 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("error", result)
         self.assertIn("urn:other", result["error"])
-        self.assertNotIn("html", self._captured)
+        self.assertNotIn("artifacts", result)
 
     async def test_rejects_an_unverifiable_integrity_attribute(self) -> None:
         result = await create_web_interface.ainvoke(
@@ -164,7 +155,7 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("error", result)
         self.assertIn("Remove every integrity attribute", result["error"])
-        self.assertNotIn("html", self._captured)
+        self.assertNotIn("artifacts", result)
 
     async def test_rejects_unavailable_external_dependency(self) -> None:
         async def dependency_fails(_html: str) -> list[str]:
@@ -180,7 +171,7 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("error", result)
         self.assertIn("HTTP 404", result["error"])
-        self.assertNotIn("html", self._captured)
+        self.assertNotIn("artifacts", result)
 
     async def test_rejects_interface_without_valid_capabilities(self) -> None:
         result = await create_web_interface.ainvoke(
@@ -191,7 +182,7 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIn("error", result)
-        self.assertNotIn("html", self._captured)
+        self.assertNotIn("artifacts", result)
 
     async def test_data_only_panel_delivers_large_exact_data_without_tool_result_payload(self):
         payload = json.dumps({"coordinates": [[7.12345678912345, 49.98765432198765]] * 500})
@@ -217,9 +208,8 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(artifact["capabilities"], [])
         self.assertEqual(artifact["data"], refs)
         self.assertNotIn("7.123456789", json.dumps(result))
-        self.assertIn("7.12345678912345", self._captured["html"])
+        self.assertIn("7.12345678912345", self._browser.call_args.args[0])
         self.assertEqual(result["browser_validation"]["status"], "passed")
-        self.assertEqual(self._browser.call_args.args[0], self._captured["html"])
 
     async def test_browser_failure_or_inconclusive_result_never_stores_a_panel(self):
         for status in ("failed", "inconclusive", "unavailable"):
@@ -238,7 +228,6 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("error", result)
                 self.assertEqual(result["browser_validation"]["status"], status)
                 self.assertNotIn("artifacts", result)
-                self.assertNotIn("html", self._captured)
 
     async def test_data_does_not_grant_thing_access(self):
         result = await create_web_interface.ainvoke(
@@ -248,7 +237,7 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
             }
         )
         self.assertIn("error", result)
-        self.assertNotIn("html", self._captured)
+        self.assertNotIn("artifacts", result)
 
     async def test_live_and_mixed_panels_must_pass_browser_validation(self):
         for data in ({}, {"areas": "file-id"}):
@@ -270,7 +259,6 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("error", result)
                     self.assertEqual(result["browser_validation"]["status"], status)
                     self.assertNotIn("artifacts", result)
-                    self.assertNotIn("html", self._captured)
 
     async def test_edit_preserves_attachments_when_model_omits_data(self):
         refs = {"areas": "panel-data-existing"}
@@ -307,7 +295,7 @@ class CreateWebInterfaceToolTestCase(unittest.IsolatedAsyncioTestCase):
                 {"html": "<div>Map</div>", "data": {"areas": "panel-data-expired"}}
             )
         self.assertIn("expired", result["error"])
-        self.assertNotIn("html", self._captured)
+        self.assertNotIn("artifacts", result)
 
     async def test_report_storage_failure_withholds_delivery_and_stops_retries(self):
         self._reports.side_effect = OSError("storage unavailable")
