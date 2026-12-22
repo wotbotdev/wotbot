@@ -170,14 +170,19 @@ def test_principals_act_with_their_own_scopes() -> None:
     assert actor_for_caller(None) is OPERATOR
 
 
-def test_mcp_offers_its_tools_to_every_key_and_leaves_rights_to_the_agent() -> None:
+def test_mcp_panel_tools_require_read_access_and_keep_agent_tools_private() -> None:
     server = SimpleNamespace(tools=assistant_tools())
     reader = User(user_id="k", api_key_id="k", scopes=list(ROLE_SCOPES["member"]))
     listed = {tool.name for tool in MCPToolRuntime._visible_tools(server, reader)}
 
     # Agent tools are not published: the graph checks each call's rights.
     assert listed == set(server.tools)
-    assert listed & TOOL_SCOPES.keys() == set()
+    assert listed & TOOL_SCOPES.keys() == {"panel_search", "panel_get"}
+    limited = User(user_id="k", api_key_id="k", scopes=["agent:invoke"])
+    assert {tool.name for tool in MCPToolRuntime._visible_tools(server, limited)} == listed - {
+        "panel_search",
+        "panel_get",
+    }
     assert len(
         MCPToolRuntime._visible_tools(server, User(user_id="k", scopes=list(API_KEY_SCOPES)))
     ) == len(server.tools)

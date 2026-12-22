@@ -28,6 +28,8 @@ TOOL_SCOPES: dict[str, tuple[str, ...]] = {
     "run_code": (),
     "create_web_interface": (),
     "get_web_interface": ("things:read",),
+    "panel_search": ("agent:invoke", "things:read"),
+    "panel_get": ("agent:invoke", "things:read"),
     # Reading the catalog and live data.
     "things_list": ("things:read",),
     "things_get": ("things:read",),

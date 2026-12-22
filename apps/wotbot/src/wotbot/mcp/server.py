@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -31,6 +32,7 @@ from wotbot.auth.actor import actor_for
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.cursors import decode_cursor, encode_cursor
 from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS, WHEN_TO_ASK
+from wotbot.mcp.panels import get_panel, search_panels
 from wotbot.mcp.runtime import MCPServerRuntime, request_user, tool_error
 from wotbot.mcp.view_shell import (
     APP_MIME_TYPE,
@@ -180,6 +182,29 @@ def assistant_tools():
             schema({"taskId": TASK_ID}, ["taskId"]),
         ),
         (
+            "panel_search",
+            (
+                "Find saved panels by title substring (case-insensitive) or exact Thing ID. "
+                "Returns panel metadata, most recently updated first, and nextCursor."
+            ),
+            schema(
+                {
+                    "query": {"type": "string", "maxLength": 200},
+                    "thingId": {**ID, "maxLength": 2048},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                    "cursor": CURSOR,
+                }
+            ),
+        ),
+        (
+            "panel_get",
+            (
+                "Open a saved panel by ID. Returns current metadata, panelUrl and, when available, "
+                "this key's viewUrl. To change it, send the panelId and request to ask_wotbot."
+            ),
+            schema({"panelId": ID}, ["panelId"]),
+        ),
+        (
             "artifact_get",
             (
                 "Retrieve this API key's artifact descriptor. Files include fresh temporary download "
@@ -310,6 +335,40 @@ class MCPToolRuntime(MCPServerRuntime):
             if len(json.dumps(arguments)) > 1_000_000:
                 raise ValueError("Request is too large")
             owner = user.api_key_id
+            if name == "panel_get":
+                panel = await asyncio.to_thread(
+                    get_panel, actor_for(user), arguments["panelId"], self.settings
+                )
+                return await self._result(panel)
+            if name == "panel_search":
+                query = arguments.get("query", "").strip()
+                thing_id = arguments.get("thingId")
+                # Keep the cursor bounded even for long Thing identifiers.
+                purpose = (
+                    "panels:" + hashlib.sha256(json.dumps([query, thing_id]).encode()).hexdigest()
+                )
+                panels, more = await asyncio.to_thread(
+                    search_panels,
+                    actor_for(user),
+                    query=query,
+                    thing_id=thing_id,
+                    before=self._cursor(arguments.get("cursor"), owner, purpose),
+                    limit=int(arguments.get("limit", 20)),
+                )
+                cursor = (
+                    encode_cursor(
+                        [
+                            owner,
+                            self.profile,
+                            purpose,
+                            panels[-1]["updatedAt"],
+                            panels[-1]["panelId"],
+                        ]
+                    )
+                    if more
+                    else None
+                )
+                return await self._result({"panels": panels, "nextCursor": cursor})
             if name == "artifact_get":
                 record = await self.artifact_store.get(arguments["artifactId"], owner=owner)
                 descriptor = await self._artifact(owner, record)

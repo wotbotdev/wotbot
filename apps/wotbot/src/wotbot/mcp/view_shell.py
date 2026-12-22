@@ -19,7 +19,7 @@ EXTENSION_ID = "io.modelcontextprotocol/ui"
 APP_MIME_TYPE = "text/html;profile=mcp-app"
 VIEW_URI = "ui://wotbot/view"
 # The tools whose results can carry views.
-VIEW_TOOLS = frozenset({"ask_wotbot", "task_get", "task_resume", "artifact_get"})
+VIEW_TOOLS = frozenset({"ask_wotbot", "task_get", "task_resume", "artifact_get", "panel_get"})
 
 _SCRIPT = r"""
 const ORIGIN = __ORIGIN__;
@@ -52,7 +52,7 @@ function viewsOf(result) {
     try { url = new URL(item.viewUrl); } catch { return; }
     if (url.origin !== ORIGIN || !url.pathname.startsWith("/v/")) return;
     if (!found.some((view) => view.url === url.href)) {
-      found.push({ url: url.href, name: item.name || "View", kind: item.mimeType || "" });
+      found.push({ url: url.href, name: item.name || item.title || "View", kind: item.mimeType || "" });
     }
   };
   add(data);

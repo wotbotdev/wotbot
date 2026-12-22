@@ -77,7 +77,86 @@ async def test_tenant_switches_leave_delegation_listed(environment, monkeypatch)
     monkeypatch.setattr("wotbot.mcp.server.request_user", lambda: get_agent_principal(owner))
     mcp = MCPToolRuntime(get_runtime=lambda: None, settings=Settings())
     result = await mcp._list_tools(None, None)
-    assert {tool.name for tool in result.tools} == set(mcp.tools)
+    assert {tool.name for tool in result.tools} == set(mcp.tools) - {"panel_search", "panel_get"}
+    assert (await call(mcp, "panel_search")).is_error
+    assert (await call(mcp, "panel_get", panelId="unknown")).is_error
+
+
+async def test_panel_tools_find_visible_panels_and_only_reuse_the_calling_keys_views(
+    environment, monkeypatch
+):
+    from dataclasses import replace
+
+    from wotbot.agent_api.outputs import publish_panel
+    from wotbot.auth.actor import actor_for, actor_scope
+    from wotbot.panels.service import PanelService
+    from wotbot.views.tokens import read_view_token
+
+    owner, _, other, *_ = environment
+    caller = replace(principal(owner), account_id="creator")
+    monkeypatch.setattr("wotbot.mcp.server.request_user", lambda: caller)
+    settings = Settings(view_signing_key="test-signing-key")
+    mcp = MCPToolRuntime(get_runtime=lambda: None, settings=settings)
+
+    def save(title, thing_id):
+        with actor_scope(actor_for(caller)):
+            return publish_panel(
+                settings=settings,
+                owner=owner,
+                task_id="test",
+                thread_id="private",
+                call_id=uuid4().hex,
+                panel_id=None,
+                base_version_id=None,
+                title=title,
+                html="<script>privateSource()</script>",
+                capabilities=[{"thingId": thing_id, "ops": ["readProperty"]}],
+                data={},
+            )
+
+    first = save("Lamp 100%", "urn:lamp")
+    second = save("Kitchen lamp", "urn:lamp")
+    save("Lamp 2", "urn:lamp-2")
+    filters = {"query": "LAMP", "thingId": "urn:lamp", "limit": 1}
+    page = (await call(mcp, "panel_search", **filters)).structured_content
+    [summary] = page["panels"]
+    assert set(summary) == {"panelId", "panelVersionId", "title", "createdAt", "updatedAt"}
+    assert summary["panelId"] == second["panelId"]
+    cursor = page["nextCursor"]
+    page = (await call(mcp, "panel_search", **filters, cursor=cursor)).structured_content
+    assert page["nextCursor"] is None
+    assert [p["panelId"] for p in page["panels"]] == [first["panelId"]]
+    assert (await call(mcp, "panel_search", query="changed", cursor=cursor)).is_error
+    assert (await call(mcp, "panel_search", limit=51)).is_error
+    literal = (await call(mcp, "panel_search", query="%")).structured_content
+    assert literal["panels"] == page["panels"]
+
+    panel_id = first["panelId"]
+    with get_session_factory()() as session, actor_scope(actor_for(caller)):
+        service = PanelService(session)
+        service.update_panel(panel_id, title="Renamed")
+        latest = service.latest_version_id(panel_id)
+    opened = (await call(mcp, "panel_get", panelId=panel_id)).structured_content
+    assert opened["title"] == "Renamed"
+    assert opened["panelVersionId"] == latest != first["panelVersionId"]
+    assert opened["panelUrl"] == first["panelUrl"]
+    assert set(opened) == set(summary) | {"viewUrl", "panelUrl"}
+    assert read_view_token(settings, opened["viewUrl"].split("/v/")[1])[0] == owner
+
+    caller = principal(other)
+    assert (await call(mcp, "panel_search")).structured_content["panels"] == []
+    assert (await call(mcp, "panel_get", panelId=panel_id)).is_error
+    assert (await call(mcp, "panel_search", **filters, cursor=cursor)).is_error
+    for permitted in (
+        replace(caller, account_id="creator"),
+        replace(caller, scopes=[*caller.scopes, "things:write"]),
+    ):
+        caller = permitted
+        fallback = (await call(mcp, "panel_get", panelId=panel_id)).structured_content
+        assert fallback == {k: v for k, v in opened.items() if k != "viewUrl"}
+    caller = replace(principal(owner), scopes=["agent:invoke"])
+    assert (await call(mcp, "panel_search")).is_error
+    assert (await call(mcp, "panel_get", panelId=panel_id)).is_error
 
 
 async def test_mcp_continues_a2a_conversations_of_the_same_key(environment, monkeypatch):
@@ -302,9 +381,13 @@ async def test_official_mcp_client_and_auth(environment):
                 linked = {
                     t.name for t in listing.tools if (t.meta or {}).get("ui", {}).get("resourceUri")
                 }
-                assert linked == {"ask_wotbot", "task_get", "task_resume", "artifact_get"} & {
-                    t.name for t in listing.tools
-                }
+                assert linked == {
+                    "ask_wotbot",
+                    "task_get",
+                    "task_resume",
+                    "artifact_get",
+                    "panel_get",
+                } & {t.name for t in listing.tools}
                 names = {t.name for t in listing.tools}
                 from wotbot.agent.tool_access import TOOL_SCOPES
 
@@ -322,10 +405,9 @@ async def test_official_mcp_client_and_auth(environment):
                     settings=runtime.settings,
                     owner=owner,
                     task_id=task["taskId"],
-                    thread_id=task["contextId"],
                 )
                 artifacts = await collector.record_tool_result(
-                    "get_current_time", {}, {"time": "now"}, "sdk-artifact"
+                    "get_current_time", {"time": "now"}, "sdk-artifact"
                 )
                 artifact = await client.call_tool(
                     "artifact_get", {"artifactId": artifacts[0].artifact_id}
@@ -438,11 +520,9 @@ async def test_mcp_image_file_links_and_expiry(environment, monkeypatch):
                 settings=settings,
                 owner=owner,
                 task_id=admitted.task.id,
-                thread_id=admitted.task.context_id,
             )
             outputs = await collector.record_tool_result(
                 "run_code",
-                {"code": "pass"},
                 {
                     "artifacts": [
                         {"id": "chart", "kind": "image"},

@@ -40,7 +40,7 @@ TOOL_FEATURES = {
         "emit_virtual_thing_event",
         "intent.virtual_things",
     },
-    "panels": {"create_web_interface", "get_web_interface"},
+    "panels": {"create_web_interface", "get_web_interface", "panel_search", "panel_get"},
 }
 
 

@@ -125,17 +125,11 @@ class ArtifactCollector:
         settings,
         owner,
         task_id,
-        thread_id,
         store=None,
         fetch=fetch_artifact_metadata,
         session_factory=None,
     ):
-        self.settings, self.owner, self.task_id, self.thread_id = (
-            settings,
-            owner,
-            task_id,
-            thread_id,
-        )
+        self.settings, self.owner, self.task_id = settings, owner, task_id
         self.store = store or ArtifactStore(session_factory)
         self.fetch = fetch
         self.calls = {}
@@ -157,13 +151,13 @@ class ArtifactCollector:
         for message in batch:
             if isinstance(message, AIMessage):
                 for call in message.tool_calls:
-                    self.calls[call["id"]] = call
+                    self.calls[call["id"]] = call["name"]
         artifacts = []
         for message in batch:
             if not isinstance(message, ToolMessage) or message.id in seen:
                 continue
-            call = self.calls.get(message.tool_call_id)
-            if not call or message.tool_call_id in self.processed:
+            tool_name = self.calls.get(message.tool_call_id)
+            if not tool_name or message.tool_call_id in self.processed:
                 continue
             self.processed.add(message.tool_call_id)
             if message.status == "error":
@@ -176,20 +170,10 @@ class ArtifactCollector:
                 )
             except (ValueError, TypeError):
                 continue
-            if isinstance(result, dict) and (
-                result.get("error")
-                or result.get("ok") is False
-                or result.get("status") in {"error", "stopped", "failed"}
-            ):
-                continue
-            artifacts.extend(
-                await self.record_tool_result(
-                    call["name"], call["args"], result, message.tool_call_id
-                )
-            )
+            artifacts.extend(await self.record_tool_result(tool_name, result, message.tool_call_id))
         return artifacts
 
-    async def record_tool_result(self, tool_name, arguments, result, call_id):
+    async def record_tool_result(self, tool_name, result, call_id):
         # The source is private input for the editing agent, never a public result.
         if tool_name == "get_web_interface":
             return []

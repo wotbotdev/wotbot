@@ -123,11 +123,12 @@ def restore_panel_version(
 def render_panel_host(panel_id: str, request: Request, session: SessionDep):
     """Only the isolated panel host may render by ID without a browser session."""
     from sqlalchemy import select
-    from wotbot.auth.actor import actor_scope, OPERATOR
+
+    from wotbot.auth.actor import OPERATOR, actor_scope
     from wotbot.core.api_dependencies import require_internal_credential
     from wotbot.panels.models import Panel
-    from wotbot.tenants.models import Tenant
     from wotbot.tenants.context import tenant_scope
+    from wotbot.tenants.models import Tenant
 
     require_internal_credential(request)
     with all_tenants_scope():

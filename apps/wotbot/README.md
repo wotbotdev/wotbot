@@ -63,6 +63,29 @@ to the LangGraph assistant, whose router picks the branch and tools; external
 agents never call WoTBot's tools directly. Generated panels use the existing
 panel service and are returned as links to the UI.
 
+### Finding and editing saved panels
+
+When the tenant enables panels, MCP keys with `agent:invoke` and `things:read`
+can use two read-only tools.
+
+- `panel_search` accepts an optional case-insensitive title substring (`query`),
+  exact `thingId`, `limit` (1–50, default 20) and `cursor`. It returns `panels`
+  ordered by most recent update and a `nextCursor` for the same key and filters.
+- `panel_get` takes a `panelId`. It returns the current title, IDs, timestamps
+  and signed-in `panelUrl`. It also returns a `viewUrl` when view links are enabled
+  and the calling key owns an artifact for that panel. Neither tool returns
+  source code or attachment contents.
+
+The creator (same key or account) and administrators with `things:write` can
+find and revise the panel. Send the ID and the desired change to `ask_wotbot`
+or A2A. The agent reads the saved definition with `get_web_interface` and
+submits the complete HTML with `panel_id` and `base_version_id` to
+`create_web_interface`. Omitted title, capabilities and attachments are preserved.
+Validation failures and stale revisions leave the current panel unchanged.
+A successful change saves the version and its artifact reference together in
+PostgreSQL. The artifact records that version ID. Opening a view link continues
+to load the current panel. Use the administration UI to restore an earlier version.
+
 ### View links and MCP Apps
 
 Panels, Plotly charts and pictures in a result carry a `viewUrl`
@@ -82,7 +105,7 @@ panel host, like panels, and the panel validator's browser also draws a PNG of
 each chart for clients that cannot show interactive results.
 
 `/mcp/assistant` implements [MCP Apps](https://modelcontextprotocol.io/extensions/apps):
-`ask_wotbot`, `task_get`, `task_resume` and `artifact_get` point at one fixed
+`ask_wotbot`, `task_get`, `task_resume`, `artifact_get` and `panel_get` point at one fixed
 `ui://wotbot/view` page. Hosts that support MCP Apps show it with the tool
 result, and it frames the result's view links. Its only permission is framing
 `PUBLIC_UI_ORIGIN`; the views load their libraries, map tiles and device data
@@ -149,17 +172,13 @@ failures, a completed nonempty `panelChecks` verdict, and a uniform blank screen
 at 1000×650. After one second of observation it captures that viewport, resizes
 the same panel to 390×650, observes another second and captures it again. This
 does not reload the panel or repeat initial property reads. Each attempt saves its
-diagnostics, self-checks, document hash and captured PNGs in Postgres. The panel
-editor shows validation reports and screenshots for AI edits. Screenshot bytes stay out of the generating
+diagnostics, self-checks, document hash and captured PNGs in Postgres. Screenshot bytes stay out of the generating
 conversation and tool results. No user interaction testing is performed.
 The readiness result is read-only from the moment the wrapper loads. A browser
 pass requires individual passing assertions and both screenshots; a status label
 without that evidence is rejected.
 Direct manual panel API edits do not go through this creation-time gate.
-Saved-panel AI edits return validation evidence on both success and failure.
-The drawer shows the latest edit's warnings, diagnostics, attempt history and
-screenshots. Failed edits preserve the saved panel; applying a manual edit or
-restoring a version clears the previous AI edit's feedback from the drawer.
+The agent receives validation diagnostics for both creation and edits.
 
 An independent model call reviews both viewport screenshots for empty content,
 missing map tiles, rendered errors, clipped labels and overlap. Its findings are
@@ -198,8 +217,7 @@ each PNG to 4 MiB. Saving evidence must succeed before delivery. Read endpoints
 `/api/panel-validation/{id}` and `/api/panel-validation/{id}/screenshot` use the
 existing panel read scope and private, uncached responses. The screenshot endpoint
 accepts `?viewport=normal` (default) or `?viewport=narrow`. External A2A/MCP
-conversation evidence is excluded from these UI routes. Temporary panel-edit
-reports use the same expiry.
+conversation evidence is excluded from these routes.
 
 Live panels read real property values through a restricted bridge. A private
 WebSocket connects the validator to the calling backend/agent process, which
@@ -406,7 +424,7 @@ Keys with `users:manage` add, change and remove the users of their tenant throug
 
 ### What the agent may do for someone
 
-For A2A and MCP, the agent acts with the API key's scopes, capped by its owner's role. For panel edits, it acts as the user editing the panel. In development mode the UI acts for the operator with tenant administrator scopes after explicit workspace entry. The agent's tools run inside this service, so the scope checks of the HTTP routes don't cover them; instead each tool needs the same scopes as the matching route ([`agent/tool_access.py`](./src/wotbot/agent/tool_access.py)):
+For A2A and MCP, the agent acts with the API key's scopes, capped by its owner's role. In development mode the UI acts for the operator with tenant administrator scopes after explicit workspace entry. The agent's tools run inside this service, so the scope checks of the HTTP routes don't cover them; instead each tool needs the same scopes as the matching route ([`agent/tool_access.py`](./src/wotbot/agent/tool_access.py)):
 
 | Tools | Scopes |
 | --- | --- |
@@ -418,7 +436,7 @@ For A2A and MCP, the agent acts with the API key's scopes, capped by its owner's
 | Add, change or delete Things of one's groups | `group-things:manage` |
 | Search external sources and onboard from them | `sources:manage` (onboarding also `things:write`) |
 
-The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whether it comes from a panel edit, A2A or MCP. A run that has nobody to act for may use no tools at all.
+The model is only offered the tools the person may use and is told what they may not do. A call to any other tool is refused before it runs, whether it comes from A2A or MCP. A run that has nobody to act for may use no tools at all.
 
 `things:operate` is what writing properties and invoking actions takes, over HTTP (`/api/wot/runtime`) as well as through the agent; members and admins have it. A key with only `things:read` can read and observe but not act. Keys that had `things:write` received `things:operate` when it was introduced.
 
@@ -540,7 +558,7 @@ Shared internal credentials protect service-to-service calls when configured. Re
 - [`src/wotbot/cli.py`](./src/wotbot/cli.py): process role entrypoint.
 - [`src/wotbot/agent`](./src/wotbot/agent): graph builder, nodes, prompts, and tools.
 - [`src/wotbot/catalog`](./src/wotbot/catalog): Thing registry, credentials, validation, and event outbox.
-- [`src/wotbot/panels`](./src/wotbot/panels): generated panel rendering, persistence, versions, and edit helpers.
+- [`src/wotbot/panels`](./src/wotbot/panels): generated panel rendering, persistence, versions, and validation.
 - [`src/wotbot/rdf`](./src/wotbot/rdf): RDF graph indexing and SPARQL query service.
 - [`src/wotbot/threads`](./src/wotbot/threads): metadata and titles of A2A and MCP conversations.
 - [`src/wotbot/search`](./src/wotbot/search): embedding and vector search for Things.

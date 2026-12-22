@@ -274,8 +274,8 @@ export function PanelsList() {
         <div className="space-y-1">
           <h1 className="text-3xl font-semibold tracking-tight">Panels</h1>
           <p className="max-w-3xl text-sm text-muted-foreground">
-            WoTBot saves generated panels here automatically. Ask WoTBot in
-            your connected client to change a panel.
+            WoTBot saves generated panels here automatically. Ask WoTBot in your
+            connected client to change a panel.
           </p>
         </div>
         <div className="flex items-center gap-2">

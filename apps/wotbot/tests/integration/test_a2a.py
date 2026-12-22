@@ -699,7 +699,9 @@ async def test_generated_panel_is_saved_and_exported_as_a_panel_pointer(environm
         message = AIMessage(content="", tool_calls=[{"id": call_id, "name": name, "args": args}])
         with actor_scope(caller):
             result = await graph.ainvoke({"messages": [message]}, {"configurable": context})
-            collector = ArtifactCollector(settings=Settings(), **context)
+            collector = ArtifactCollector(
+                settings=Settings(), owner=caller.api_key_id, task_id=context["task_id"]
+            )
             artifacts = await collector.consume(RunEvent("values", result), seen=set())
             assert not collector.failures
             return json.loads(result["messages"][-1].content), artifacts
