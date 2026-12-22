@@ -11,14 +11,6 @@ export interface PanelRecord {
   updated_at: string | null;
 }
 
-export interface PanelDetail extends PanelRecord {
-  html?: string;
-}
-
-export interface PanelEditResponse extends PanelRecord {
-  browser_validation?: unknown;
-}
-
 export interface PanelVersion {
   id: string;
   panel_id: string;
@@ -43,19 +35,10 @@ export async function fetchPanels(): Promise<PanelRecord[]> {
   return json.items;
 }
 
-export async function fetchPanelSource(id: string): Promise<PanelDetail> {
-  return httpJson<PanelDetail>(
-    `/panels/${encodeURIComponent(id)}?include_html=true`,
-  );
-}
-
 export async function updatePanel(
   id: string,
   patch: {
-    title?: string;
-    html?: string;
-    capabilities?: WotCapability[];
-    data?: Record<string, string>;
+    title: string;
   },
 ): Promise<PanelRecord> {
   return httpJson<PanelRecord>(`/panels/${encodeURIComponent(id)}`, {
@@ -80,17 +63,6 @@ export async function restorePanelVersion(
     `/panels/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/restore`,
     { method: 'POST' },
   );
-}
-
-export async function editPanel(
-  id: string,
-  instruction: string,
-): Promise<PanelEditResponse> {
-  return httpJson<PanelEditResponse>(`/panels/${encodeURIComponent(id)}/edit`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ instruction }),
-  });
 }
 
 export async function deletePanel(id: string): Promise<void> {

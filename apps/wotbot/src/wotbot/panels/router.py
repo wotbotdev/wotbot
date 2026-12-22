@@ -5,9 +5,7 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from wotbot.auth import User, require_scopes
-from wotbot.auth.actor import actor_for, bind_actor
 from wotbot.core.api_dependencies import SessionDep
-from wotbot.panels.edit import run_panel_edit
 from wotbot.panels.render import wrap_panel_document
 from wotbot.panels.reports import get_report
 from wotbot.panels.service import PanelService
@@ -29,10 +27,6 @@ class UpdatePanelBody(BaseModel):
     html: str | None = None
     capabilities: list[dict[str, Any]] | None = None
     data: dict[str, str] | None = None
-
-
-class EditPanelBody(BaseModel):
-    instruction: str
 
 
 @router.get("/panel-validation/{report_id}")
@@ -177,59 +171,6 @@ def update_panel(
         capabilities=body.capabilities,
         data=body.data,
     )
-
-
-@router.post("/panels/{panel_id}/edit")
-async def edit_panel(
-    panel_id: str,
-    request: Request,
-    session: SessionDep,
-    body: EditPanelBody = Body(...),
-    user: User = Depends(require_scopes(["things:write"])),
-) -> dict[str, Any]:
-    if not body.instruction.strip():
-        raise HTTPException(status_code=422, detail="instruction must not be empty")
-    # The edit runs the agent, which acts with the caller's rights.
-    bind_actor(actor_for(user))
-
-    service = PanelService(session)
-    panel = service.get_panel(panel_id, include_html=True)
-
-    factory = getattr(request.app.state, "graph_for_profile", None)
-    graph = factory() if factory else getattr(request.app.state, "graph", None)
-    if graph is None:
-        raise HTTPException(status_code=503, detail="Agent is not ready")
-    checkpointer = getattr(request.app.state, "checkpointer", None)
-
-    updated = await run_panel_edit(
-        graph=graph,
-        checkpointer=checkpointer,
-        html=panel["html"],
-        capabilities=panel["capabilities"],
-        instruction=body.instruction,
-        data=panel["data"],
-    )
-    if updated.html is None:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": (
-                    "Panel edit failed validation. The saved panel was not changed."
-                    if updated.browser_validation
-                    else "The assistant could not produce an updated panel for that request."
-                ),
-                "browser_validation": updated.browser_validation,
-            },
-        )
-
-    saved = service.update_panel(
-        panel_id,
-        html=updated.html,
-        capabilities=updated.capabilities,
-        data=updated.data,
-        version_source="ai",
-    )
-    return {**saved, "browser_validation": updated.browser_validation}
 
 
 @router.delete("/panels/{panel_id}")
