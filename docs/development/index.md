@@ -14,6 +14,8 @@ Each service has a page with its setup, test commands and implementation notes:
 
 These pages live in `docs/` and are built with [MkDocs](https://www.mkdocs.org/).
 Keep the READMEs short and put details here.
+A push to `main` that changes them publishes them at
+<https://wotbotdev.github.io/wotbot/>.
 
 ```bash
 python -m pip install -r docs/requirements.txt

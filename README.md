@@ -25,7 +25,8 @@ Version 0.4.0 cannot upgrade a database of 0.3 or earlier. See
 
 ## Documentation
 
-The documentation is in [`docs/`](docs/index.md):
+The documentation is at <https://wotbotdev.github.io/wotbot/>, built from
+[`docs/`](docs/index.md):
 
 - [Getting started](docs/getting-started.md) and [concepts](docs/concepts.md)
 - [Connect chat clients over A2A and MCP](docs/integrations/a2a-mcp.md), or use the
