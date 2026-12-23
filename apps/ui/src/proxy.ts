@@ -15,6 +15,7 @@ import {
   panelFrameSource,
   toPanelLabel,
 } from '@/lib/panel-origin';
+import { isFromOtherOrigin } from '@/lib/cross-origin';
 import { frameAncestors } from '@/lib/embed';
 import { viewPageHeaders } from '@/lib/views';
 
@@ -46,18 +47,14 @@ const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
  * With sign-in on, the session cookie rides along on every request the
  * browser sends here -- including ones a page elsewhere starts. `SameSite`
  * stops other sites, but not panel hosts: they are subdomains of the app and
- * so the *same site*. `Sec-Fetch-Site` tells origins apart. Requests without
- * it do not come from a browser, so they carry no one's cookie.
+ * so the *same site*. `isFromOtherOrigin` tells origins apart.
  */
 function isCrossOriginWrite(request: NextRequest): boolean {
-  if (
-    !STATE_CHANGING_METHODS.has(request.method) ||
-    !request.nextUrl.pathname.startsWith('/api/')
-  ) {
-    return false;
-  }
-  const site = request.headers.get('sec-fetch-site');
-  return site !== null && site !== 'same-origin';
+  return (
+    STATE_CHANGING_METHODS.has(request.method) &&
+    request.nextUrl.pathname.startsWith('/api/') &&
+    isFromOtherOrigin(request.headers)
+  );
 }
 
 // The API validates the deployment file at startup. Keep its non-secret

@@ -174,7 +174,8 @@ services:
       - sandbox
     environment:
       # From the shell or Compose's own .env, not from an env_file as elsewhere.
-      INTERNAL_API_KEY: "${INTERNAL_API_KEY:?Set it in .env and start Compose with --env-file .env}"
+      # A key of its own keeps the one of the UI server out of the container that runs code.
+      INTERNAL_API_KEY: "${CODE_EXECUTOR_API_KEY:-${INTERNAL_API_KEY:?Set it in .env and start Compose with --env-file .env}}"
       ISOLATE_SESSIONS: "true"
       MAX_CONCURRENT_RUNS: "${MAX_CONCURRENT_RUNS:-8}"
       RESERVED_HANDLER_RUNS: "${RESERVED_HANDLER_RUNS:-2}"

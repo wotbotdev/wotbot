@@ -22,9 +22,11 @@ shipped for local development.
 | `INIT_ADMIN_TOKEN` | Bootstrap key for platform administration. Use a different value from `INTERNAL_API_KEY`. |
 
 `OPENAI_MODEL` defaults to `gpt-4o`; set it if you use a different model or an
-OpenAI-compatible endpoint. The four shared secrets can be any value you
-choose — they authenticate services in this stack to each other, and are not
-credentials for anything external.
+OpenAI-compatible endpoint. The four shared secrets authenticate the services of
+this stack to each other. Whoever knows them can read every stored device
+credential, so give each a random value of its own, for example from
+`openssl rand -hex 32`. With sign-in on, WoTBot does not start with the values
+from `.env.example`.
 
 ## Sign-in
 

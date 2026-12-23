@@ -11,6 +11,11 @@
  * `window.wot` bridge keeps working regardless because postMessage is not a
  * network connection and is not governed by CSP.
  *
+ * The exception is WebRTC: no CSP directive that browsers support covers it. The
+ * bridge removes `RTCPeerConnection` from panels, and validation refuses it and
+ * the blank frames it could be taken from. Code that hides both still gets
+ * through, so this does not contain every deliberately hostile panel.
+ *
  * `img-src` stays a closed allowlist because an image URL is itself an
  * exfiltration channel -- a panel can encode device readings into a path and
  * "load" it. Widening it to `*` or `https:` would hand a panel an attacker-

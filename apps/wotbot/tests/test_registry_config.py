@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from wotbot.core.config import get_settings
@@ -109,6 +111,33 @@ def test_sign_in_requires_the_internal_api_key(monkeypatch):
     ).validate_runtime_security_settings()
     with pytest.raises(RuntimeError, match="INTERNAL_API_KEY"):
         Settings(_env_file=None, **tokens, **signed_in).validate_runtime_security_settings()
+
+
+def test_sign_in_refuses_the_published_example_secrets():
+    secrets = {
+        "internal_api_key": "k",
+        "wot_runtime_registry_token": "rt",
+        "wot_runtime_api_token": "api",
+    }
+    signed_in = {
+        "wotbot_auth_mode": "oidc",
+        "oidc_issuer": "https://id.example.org",
+        "oidc_client_id": "wotbot-ui",
+    }
+    example = dict(
+        line.split("=", 1)
+        for line in (Path(__file__).parents[3] / ".env.example").read_text().splitlines()
+        if "=change-me" in line and not line.startswith("#")
+    )
+    assert len(example) == 4
+    for name, value in example.items():
+        settings = {**secrets, name.lower(): value}
+        with pytest.raises(RuntimeError, match=f"Replace: {name} "):
+            Settings(_env_file=None, **settings, **signed_in).validate_runtime_security_settings()
+        # A disposable local stack without sign-in still starts as shipped.
+        Settings(
+            _env_file=None, wotbot_auth_mode="development", **settings
+        ).validate_runtime_security_settings()
 
 
 def test_with_sign_in_a_missing_internal_key_refuses_requests_without_a_session():

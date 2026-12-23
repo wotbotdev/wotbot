@@ -25,6 +25,12 @@
 (function () {
   'use strict';
 
+  // No CSP covers WebRTC, so a panel could send what it reads to any server.
+  // This stops ordinary use, not code that fetches the constructor from a blank
+  // frame. The validator, whose browser is offline, is not affected by that.
+  ['RTCPeerConnection', 'webkitRTCPeerConnection'].forEach(function (name) {
+    delete window[name];
+  });
 
   /**
    * The window hosting this panel, or null when there is none.

@@ -165,6 +165,7 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
         title="Shared secrets",
         fields=(
             FieldSpec("internal_api_key", Render.SECRET),
+            FieldSpec("code_executor_api_key", Render.SECRET),
             FieldSpec("init_admin_token", Render.SECRET),
             FieldSpec("wot_runtime_registry_token", Render.SECRET),
             FieldSpec("wot_runtime_api_token", Render.SECRET),

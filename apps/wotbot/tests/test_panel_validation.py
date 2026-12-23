@@ -529,6 +529,9 @@ def test_things_absent_from_the_lookup_are_not_complained_about():
         "fetch('/api/things');",
         "const r = new XMLHttpRequest();",
         "const s = new WebSocket('wss://example.com');",
+        "const s = new window.WebSocket('wss://example.com');",
+        "const c = new RTCPeerConnection({});",
+        "const c = new window.webkitRTCPeerConnection({});",
         "navigator.sendBeacon('/x', d);",
     ],
 )
@@ -536,6 +539,37 @@ def test_csp_blocked_egress_is_reported(source):
     problems = validate_panel(panel(source), [])
     assert len(problems) == 1
     assert "window.wot" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<iframe></iframe>",
+        "<div><IFRAME srcdoc='x'></IFRAME></div>",
+        "<embed src='x'>",
+        "<object data='x'></object>",
+        panel("document.createElement('iframe');"),
+        panel("document.createElement(`iframe`);"),
+        panel("document.createElementNS('http://www.w3.org/1999/xhtml', 'iframe');"),
+        panel("root.innerHTML = '<p>x</p><iframe></iframe>';"),
+        panel("root.innerHTML = `<iframe title='${name}'></iframe>`;"),
+        panel("const W = root.firstChild.contentWindow;"),
+        panel("const W = root.firstChild['contentWindow'];"),
+        panel("const {contentWindow} = root.firstChild;"),
+    ],
+)
+def test_embedded_frames_are_reported(html):
+    problems = validate_panel(html, [])
+    assert len(problems) == 1
+    assert "embedded frame" in problems[0]
+
+
+def test_what_only_sounds_like_a_frame_is_not_flagged():
+    html = "<svg><foreignObject></foreignObject></svg><video></video>" + panel(
+        "document.createElement('canvas'); const frame = nextFrame(); const object = {embed: 1};"
+        "requestAnimationFrame(draw); label.textContent = 'one iframe or object';"
+    )
+    assert validate_panel(html, []) == []
 
 
 def test_lookalike_identifiers_are_not_flagged():

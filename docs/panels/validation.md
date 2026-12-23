@@ -77,6 +77,8 @@ chart pictures may take only the first two places. Others are refused as busy.
   the calling process, which holds the credentials; both ends check the panel's capabilities.
 - Chromium keeps its sandbox. The host must support unprivileged user namespaces; otherwise validation
   fails.
+- Chromium itself has no network or DNS. The validator fetches approved dependencies for it, so nothing a
+  panel does, including WebRTC, reaches another server.
 - The panel runs under the UI's CSP. Only approved HTTPS dependencies load, and redirects are checked before
   they are followed. The iframe's origin and sandbox flags match production; deployment-specific
   permissions and sign-in are not reproduced.

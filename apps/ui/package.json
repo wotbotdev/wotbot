@@ -10,7 +10,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test src/components/panels/web-interface-model.test.ts src/components/panels/use-wot-bridge.test.ts src/components/panels/wot-subscriptions.test.ts src/lib/backend-auth.test.ts src/lib/config-report.test.ts src/lib/embed.test.ts src/lib/panel-csp.test.ts src/lib/panel-origin.test.ts src/lib/return-to.test.ts src/lib/session.test.ts src/lib/sign-in.test.ts src/lib/pausing.test.ts src/lib/tenant-selection.test.ts src/lib/things-api.test.ts src/lib/views.test.ts",
+    "test": "tsx --test src/components/panels/web-interface-model.test.ts src/components/panels/use-wot-bridge.test.ts src/components/panels/wot-subscriptions.test.ts src/lib/backend-auth.test.ts src/lib/config-report.test.ts src/lib/cross-origin.test.ts src/lib/embed.test.ts src/lib/panel-csp.test.ts src/lib/panel-origin.test.ts src/lib/return-to.test.ts src/lib/session.test.ts src/lib/sign-in.test.ts src/lib/pausing.test.ts src/lib/tenant-selection.test.ts src/lib/things-api.test.ts src/lib/views.test.ts",
     "typecheck": "next typegen && tsc --noEmit",
     "format": "prettier . --write",
     "format:check": "prettier . --check"
