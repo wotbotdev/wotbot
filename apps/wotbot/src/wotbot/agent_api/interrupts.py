@@ -11,7 +11,7 @@ def describe_interrupt(interrupt: Any) -> dict[str, Any]:
     value = interrupt.value
     detail = dict(value) if isinstance(value, dict) else {"question": str(value)}
     # Internal graph identity is never a public continuation handle.
-    for key in ("thread_id", "run_id", "job_id"):
+    for key in ("thread_id", "run_id"):
         detail.pop(key, None)
     kind = str(detail.get("kind") or "input")
     if kind == "credential":

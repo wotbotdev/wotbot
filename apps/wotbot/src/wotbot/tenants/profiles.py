@@ -94,24 +94,24 @@ def resolve(settings: Settings, name: str | None) -> Settings:
     if profile is None:
         raise ValueError(f"Unknown inference profile '{name}'")
     llm, emb = profile.llm, profile.embeddings
-    if emb.dimensions and emb.dimensions != settings.SEARCH_VECTOR_DIMENSIONS:
+    if emb.dimensions and emb.dimensions != settings.search_vector_dimensions:
         raise ValueError(f"Embedding dimension mismatch for profile '{name}'")
     return settings.model_copy(
-        update=dict(
-            openai_base_url=str(llm.base_url).rstrip("/"),
-            openai_api_key=llm.secret(),
-            openai_model=llm.model,
-            max_context_tokens=llm.max_context_tokens,
-            openai_model_supports_vision=llm.supports_vision,
-            reasoning_effort_enabled=bool(llm.reasoning_levels),
-            reasoning_effort_default=llm.reasoning_effort,
-            reasoning_effort_levels=",".join(llm.reasoning_levels),
-            reasoning_effort_style=llm.reasoning_style,
-            openai_embedding_api_base_url=str(emb.base_url).rstrip("/"),
-            openai_embedding_api_key=emb.secret(),
-            openai_embedding_model=emb.model,
-            panel_visual_review_model="",
-        )
+        update={
+            "openai_base_url": str(llm.base_url).rstrip("/"),
+            "openai_api_key": llm.secret(),
+            "openai_model": llm.model,
+            "max_context_tokens": llm.max_context_tokens,
+            "openai_model_supports_vision": llm.supports_vision,
+            "reasoning_effort_enabled": bool(llm.reasoning_levels),
+            "reasoning_effort_default": llm.reasoning_effort,
+            "reasoning_effort_levels": ",".join(llm.reasoning_levels),
+            "reasoning_effort_style": llm.reasoning_style,
+            "openai_embedding_api_base_url": str(emb.base_url).rstrip("/"),
+            "openai_embedding_api_key": emb.secret(),
+            "openai_embedding_model": emb.model,
+            "panel_visual_review_model": "",
+        }
     )
 
 
@@ -121,8 +121,9 @@ def tenant_settings(settings: Settings) -> Settings:
 
 def signature(settings: Settings) -> str:
     fields = (
-        settings.OPENAI_EMBEDDING_API_BASE_URL,
-        settings.OPENAI_EMBEDDING_MODEL,
-        settings.SEARCH_VECTOR_DIMENSIONS,
+        # None, as always: the index is rebuilt when this signature changes.
+        settings.openai_embedding_api_base_url or None,
+        settings.openai_embedding_model,
+        settings.search_vector_dimensions,
     )
     return hashlib.sha256(repr(fields).encode()).hexdigest()

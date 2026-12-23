@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from typing import Annotated, Any
 
 import aiohttp
@@ -10,8 +11,8 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from wotbot.auth import User, require_scopes, require_service
-from wotbot.catalog.addressing import ThingInPath, enter_thing
 from wotbot.auth.dependencies import ui_caller
+from wotbot.catalog.addressing import ThingInPath, enter_thing
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory
 from wotbot.core.settings import Settings
@@ -21,10 +22,9 @@ from wotbot.discovery.errors import (
     RefreshConflictError,
     SourceConfigurationError,
     SourceConflictError,
-    SourceUnavailableError,
 )
 from wotbot.discovery.http import BoundedHttpClient
-from wotbot.discovery.providers import PROVIDERS
+from wotbot.discovery.registry import PROVIDERS
 from wotbot.discovery.service import DiscoveryService
 from wotbot.discovery.source_store import (
     delete_source_credential,
@@ -267,17 +267,12 @@ async def list_source_resources(
     For automation that onboards them with ``POST .../onboard`` afterwards.
     """
     try:
-        return await DiscoveryService(_settings(request)).list_source_resources(
-            source_id=source_id, limit=limit
-        )
+        with _source_errors():
+            return await DiscoveryService(_settings(request)).list_source_resources(
+                source_id=source_id, limit=limit
+            )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except CredentialChallengeError as exc:
-        raise HTTPException(status_code=428, detail=exc.public()) from exc
-    except SourceConfigurationError as exc:
-        raise HTTPException(status_code=409, detail=_MISCONFIGURED_DETAIL) from exc
-    except ProviderError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/sources/{source_id}/onboard")
@@ -293,19 +288,14 @@ async def onboard_source_resource(
     automation. Idempotent: an existing Thing is returned with created=false.
     """
     try:
-        return await DiscoveryService(_settings(request)).onboard_external(
-            source_id=source_id, external_id=body.external_id
-        )
+        with _source_errors():
+            return await DiscoveryService(_settings(request)).onboard_external(
+                source_id=source_id, external_id=body.external_id
+            )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except NotImplementedError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except CredentialChallengeError as exc:
-        raise HTTPException(status_code=428, detail=exc.public()) from exc
-    except SourceConfigurationError as exc:
-        raise HTTPException(status_code=409, detail=_MISCONFIGURED_DETAIL) from exc
-    except ProviderError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -317,18 +307,11 @@ async def preview_thing_refresh(
     user: User = Depends(require_scopes(["sources:manage", "things:write"])),
 ) -> dict[str, Any]:
     try:
-        return await DiscoveryService(_settings(request)).preview_thing_refresh(
-            thing_id=thing_id,
-            user_id=user.user_id,
-        )
-    except CredentialChallengeError as exc:
-        raise HTTPException(status_code=428, detail=exc.public()) from exc
-    except SourceConfigurationError as exc:
-        raise HTTPException(status_code=409, detail=_MISCONFIGURED_DETAIL) from exc
-    except RefreshConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except SourceUnavailableError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        with _source_errors():
+            return await DiscoveryService(_settings(request)).preview_thing_refresh(
+                thing_id=thing_id,
+                user_id=user.user_id,
+            )
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -360,20 +343,30 @@ async def invoke_provider_action(
 ) -> dict[str, object]:
     thing_id = enter_thing(body.thing_id)
     try:
-        return await DiscoveryService(_settings(request)).invoke_thing_action(
-            thing_id=thing_id,
-            action=body.action,
-            input_data=body.input,
-            uri_variables=body.uri_variables,
-        )
+        with _source_errors():
+            return await DiscoveryService(_settings(request)).invoke_thing_action(
+                thing_id=thing_id,
+                action=body.action,
+                input_data=body.input,
+                uri_variables=body.uri_variables,
+            )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@contextmanager
+def _source_errors() -> Iterator[None]:
+    """Answer what can go wrong with an external source with its HTTP status."""
+    try:
+        yield
     except CredentialChallengeError as exc:
         raise HTTPException(status_code=428, detail=exc.public()) from exc
     except SourceConfigurationError as exc:
         raise HTTPException(status_code=409, detail=_MISCONFIGURED_DETAIL) from exc
-    except SourceUnavailableError as exc:
+    except RefreshConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ProviderError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _settings(request: Request) -> Settings:
@@ -419,9 +412,7 @@ async def runtime_download(
 
 
 async def _download_response(handle: str, request: Request) -> Response:
-    settings = getattr(request.app.state, "settings", None)
-    if not isinstance(settings, Settings):
-        settings = get_settings()
+    settings = _settings(request)
     try:
         record = await DownloadStore(
             settings.redis_url, ttl_seconds=settings.discovery_download_ttl_seconds
@@ -429,6 +420,8 @@ async def _download_response(handle: str, request: Request) -> Response:
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    if record.provider not in PROVIDERS:
+        raise HTTPException(status_code=404, detail="Download provider is unavailable")
     headers = dict(record.headers)
     range_header = request.headers.get("Range")
     if range_header:

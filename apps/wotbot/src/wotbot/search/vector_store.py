@@ -11,10 +11,10 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.core.database import get_session_factory
 from wotbot.search.models import SearchIndexChunk
 from wotbot.tenants import current_tenant_id, tenant_key
+from wotbot.tenants.policy import refresh as refresh_policy
 
 
 @dataclass(frozen=True)
@@ -68,15 +68,16 @@ class SearchVectorStore:
         query: str,
         *,
         limit: int,
+        embedding_timeout: float | None = None,
     ) -> list[SearchIndexMatch]:
         if limit < 1:
             return []
 
         await self.validate_schema()
         embeddings = self._require_embeddings()
-        query_embedding = self._validate_embedding(
-            await embeddings.aembed_query(query),
-        )
+        async with asyncio.timeout(embedding_timeout):
+            vector = await embeddings.aembed_query(query)
+        query_embedding = self._validate_embedding(vector)
         return await asyncio.to_thread(
             self._query_similar_sync,
             query_embedding,

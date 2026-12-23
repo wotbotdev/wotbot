@@ -8,8 +8,8 @@ from wotbot.auth.actor import current_actor
 from wotbot.clients.code_executor import CodeExecutionUncertainError
 from wotbot.tenants.context import all_tenants_active, all_tenants_scope, current_tenant_id
 from wotbot.virtual_things.handler import (
-    VIRTUAL_THING_ACTOR,
     RESULT_PREFIX,
+    VIRTUAL_THING_ACTOR,
     HandlerContext,
     VirtualThingHandlerError,
     VirtualThingHandlerRunner,

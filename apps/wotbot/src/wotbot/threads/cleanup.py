@@ -8,6 +8,9 @@ from wotbot.core.settings import Settings
 
 
 async def close_code_sessions(settings: Settings, thread_ids: list[str]) -> None:
+    if not settings.code_execution_enabled:
+        # This deployment has no executor, so there are no sessions.
+        return
     executor = CodeExecutorClient(settings)
     try:
         for thread_id in thread_ids:

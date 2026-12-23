@@ -5,12 +5,12 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from wotbot.auth import User, require_scopes
-from wotbot.auth.actor import actor_for, bind_actor
 from wotbot.core.api_dependencies import SessionDep
-from wotbot.panels.edit import run_panel_edit
 from wotbot.panels.render import wrap_panel_document
 from wotbot.panels.reports import get_report
 from wotbot.panels.service import PanelService
+from wotbot.panels.sharing import WantedShare, describe_sharing, replace_panel_shares
+from wotbot.tenants.audit import audit
 from wotbot.tenants.context import all_tenants_scope
 
 router = APIRouter(prefix="/api", tags=["panels"])
@@ -31,8 +31,22 @@ class UpdatePanelBody(BaseModel):
     data: dict[str, str] | None = None
 
 
-class EditPanelBody(BaseModel):
-    instruction: str
+class PanelShareBody(BaseModel):
+    """For a user, a group, or with neither for everyone in the tenant."""
+
+    user_id: str | None = None
+    group_id: str | None = None
+    level: Literal["view", "use"]
+    # The panel works for them without access to its Things of their own.
+    include_things: bool = False
+
+
+class PanelSharesBody(BaseModel):
+    shares: list[PanelShareBody] = Field(default_factory=list, max_length=500)
+    # The version whose Things and operations the shares are to include.
+    version_id: str | None = None
+    # Extend shares that include Things to what the panel does by now.
+    approve_changes: bool = False
 
 
 @router.get("/panel-validation/{report_id}")
@@ -76,9 +90,37 @@ def validation_screenshot(
 @router.get("/panels")
 def list_panels(
     session: SessionDep,
+    request: Request,
+    response: Response,
     _user: User = Depends(require_scopes(["things:read"])),
 ) -> dict[str, Any]:
+    if hasattr(request.state, "delegated_expiry"):
+        response.headers["Cache-Control"] = "private, no-store"
+        return PanelService(session).list_panels(summary=True)
     return PanelService(session).list_panels()
+
+
+class EmbedBody(BaseModel):
+    panel_id: str = Field(min_length=1, max_length=128)
+    token: str | None = Field(default=None, max_length=256)
+
+
+@router.post("/panels/embed")
+def embed_panel(
+    body: EmbedBody,
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    user: User = Depends(require_scopes(["things:read"])),
+):
+    """Open or renew one read-only frame from the authenticated host application."""
+    from wotbot.views.embeds import open_embed
+
+    expiry = getattr(request.state, "delegated_expiry", None)
+    if not expiry or not user.account_id:
+        raise HTTPException(403, "Delegated sign-in required")
+    response.headers["Cache-Control"] = "private, no-store"
+    return open_embed(session, user, body.panel_id, body.token, expiry)
 
 
 @router.post("/panels")
@@ -106,6 +148,52 @@ def get_panel(
     return PanelService(session).get_panel(panel_id, include_html=include_html)
 
 
+def _shares_panels(user: User = Depends(require_scopes(["things:read"]))) -> User:
+    """People share their panels; keys only if they may change every Thing."""
+    if user.auth_type not in {"session", "development"} and "things:write" not in (
+        user.scopes or []
+    ):
+        raise HTTPException(403, "Sign in to share panels")
+    return user
+
+
+@router.get("/panels/{panel_id}/shares")
+def get_panel_shares(
+    panel_id: str, session: SessionDep, _user: User = Depends(_shares_panels)
+) -> dict[str, Any]:
+    """Who may open the panel, who could, and which Things it would open up."""
+    panels = PanelService(session)
+    panel = panels.for_change(panel_id, lock=False)
+    return describe_sharing(session, panel, panels.latest_version_id(panel_id))
+
+
+@router.put("/panels/{panel_id}/shares")
+def put_panel_shares(
+    panel_id: str,
+    body: PanelSharesBody,
+    request: Request,
+    session: SessionDep,
+    user: User = Depends(_shares_panels),
+) -> dict[str, Any]:
+    """Replace the panel's shares; an empty list shares it with nobody."""
+    panels = PanelService(session)
+    panel = panels.for_change(panel_id)
+    version_id = panels.latest_version_id(panel_id)
+    # Nobody approves Things that the panel got after they looked.
+    if any(share.include_things for share in body.shares) and body.version_id != version_id:
+        raise HTTPException(409, "The panel has changed. Look at what it does again.")
+    replace_panel_shares(
+        session,
+        panel,
+        [WantedShare(**share.model_dump()) for share in body.shares],
+        approve_changes=body.approve_changes,
+        created_by=user.account_id or user.user_id,
+    )
+    audit(session, request, user, "panel.share", user.tenant_id, panel_id)
+    session.commit()
+    return describe_sharing(session, panel, version_id)
+
+
 @router.get("/panels/{panel_id}/versions")
 def list_panel_versions(
     panel_id: str,
@@ -129,11 +217,12 @@ def restore_panel_version(
 def render_panel_host(panel_id: str, request: Request, session: SessionDep):
     """Only the isolated panel host may render by ID without a browser session."""
     from sqlalchemy import select
-    from wotbot.auth.actor import actor_scope, OPERATOR
+
+    from wotbot.auth.actor import OPERATOR, actor_scope
     from wotbot.core.api_dependencies import require_internal_credential
     from wotbot.panels.models import Panel
-    from wotbot.tenants.models import Tenant
     from wotbot.tenants.context import tenant_scope
+    from wotbot.tenants.models import Tenant
 
     require_internal_credential(request)
     with all_tenants_scope():
@@ -177,59 +266,6 @@ def update_panel(
         capabilities=body.capabilities,
         data=body.data,
     )
-
-
-@router.post("/panels/{panel_id}/edit")
-async def edit_panel(
-    panel_id: str,
-    request: Request,
-    session: SessionDep,
-    body: EditPanelBody = Body(...),
-    user: User = Depends(require_scopes(["things:write"])),
-) -> dict[str, Any]:
-    if not body.instruction.strip():
-        raise HTTPException(status_code=422, detail="instruction must not be empty")
-    # The edit runs the agent, which acts with the caller's rights.
-    bind_actor(actor_for(user))
-
-    service = PanelService(session)
-    panel = service.get_panel(panel_id, include_html=True)
-
-    factory = getattr(request.app.state, "graph_for_profile", None)
-    graph = factory() if factory else getattr(request.app.state, "graph", None)
-    if graph is None:
-        raise HTTPException(status_code=503, detail="Agent is not ready")
-    checkpointer = getattr(request.app.state, "checkpointer", None)
-
-    updated = await run_panel_edit(
-        graph=graph,
-        checkpointer=checkpointer,
-        html=panel["html"],
-        capabilities=panel["capabilities"],
-        instruction=body.instruction,
-        data=panel["data"],
-    )
-    if updated.html is None:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": (
-                    "Panel edit failed validation. The saved panel was not changed."
-                    if updated.browser_validation
-                    else "The assistant could not produce an updated panel for that request."
-                ),
-                "browser_validation": updated.browser_validation,
-            },
-        )
-
-    saved = service.update_panel(
-        panel_id,
-        html=updated.html,
-        capabilities=updated.capabilities,
-        data=updated.data,
-        version_source="ai",
-    )
-    return {**saved, "browser_validation": updated.browser_validation}
 
 
 @router.delete("/panels/{panel_id}")

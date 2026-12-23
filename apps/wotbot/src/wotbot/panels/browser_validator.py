@@ -17,7 +17,7 @@ import signal
 import sys
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -25,9 +25,11 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from wotbot.panels.browser_protocol import (
+    DEADLINE_SECONDS,
     MAX_DOCUMENT_MESSAGE_BYTES,
     MAX_MESSAGE_BYTES,
     MAX_READS,
+    QUEUE_SECONDS,
     UNTESTED_OPERATIONS,
     request_problem,
 )
@@ -37,7 +39,6 @@ POLICY = json.loads(Path(__file__).with_name("browser_policy.json").read_text())
 CSP = "; ".join(f"{name} {' '.join(values)}" for name, values in POLICY.items())
 HOST_URL = "https://panel-host.invalid/"
 PANEL_URL = "https://panel-document.invalid/"
-DEADLINE_SECONDS = 25
 MAX_DOCUMENT_CHARS = 64 * 1024 * 1024  # 8 MiB JSON may expand through escaping.
 MAX_DIAGNOSTICS = 20
 logger = logging.getLogger(__name__)
@@ -280,6 +281,12 @@ def inspect_document(
 
 app = FastAPI(docs_url=None, redoc_url=None)
 _slot = asyncio.Semaphore(1)
+# Waiting requests hold their whole document in memory, so only a few may wait.
+# Chart pictures get fewer places: a panel is lost without its validation, a
+# chart is not without its picture.
+MAX_WAITING = 4
+MAX_WAITING_PREVIEWS = 2
+_waiting = 0
 
 
 class ValidationRequest(BaseModel):
@@ -293,8 +300,8 @@ def health():
 
 
 @app.post("/validate")
-async def validate(request: ValidationRequest):
-    return await _run_worker(request)
+async def validate(request: ValidationRequest, preview: bool = False):
+    return await _run_worker(request, preview=preview)
 
 
 @app.websocket("/validate-live")
@@ -336,15 +343,35 @@ async def validate_live(socket: WebSocket):
             await socket.close()
 
 
+@asynccontextmanager
+async def _turn(*, preview: bool):
+    """Hold the only browser slot, after waiting in a short, bounded queue."""
+    global _waiting
+    if _slot.locked() and _waiting >= (MAX_WAITING_PREVIEWS if preview else MAX_WAITING):
+        raise HTTPException(status_code=503, detail="Panel validator is busy")
+    _waiting += 1
+    try:
+        async with asyncio.timeout(QUEUE_SECONDS):
+            await _slot.acquire()
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail="Panel validator is busy") from exc
+    finally:
+        _waiting -= 1
+    try:
+        yield
+    finally:
+        _slot.release()
+
+
 async def _run_worker(
-    request: ValidationRequest, *, relay: Callable[[dict], Awaitable[dict]] | None = None
+    request: ValidationRequest,
+    *,
+    relay: Callable[[dict], Awaitable[dict]] | None = None,
+    preview: bool = False,
 ):
     import psutil
 
-    # No unbounded queue of browser processes or in-memory datasets.
-    if _slot.locked():
-        raise HTTPException(status_code=503, detail="Panel validator is busy")
-    async with _slot:
+    async with _turn(preview=preview):
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             __file__,

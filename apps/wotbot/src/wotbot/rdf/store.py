@@ -75,14 +75,6 @@ def _json_bytes_to_object(value: bytes | str) -> dict[str, Any]:
     return decoded
 
 
-def _as_list(value: Any) -> list[Any]:
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return value
-    return [value]
-
-
 def _triple_to_ntriples_bytes(triple: Any) -> bytes:
     store = Store()
     store.add(Quad(triple.subject, triple.predicate, triple.object))

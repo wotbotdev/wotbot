@@ -3,7 +3,6 @@ import unittest
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from wotbot.agent.device_interactions import DEVICE_INTERACTION_SUMMARY_TYPE
 from wotbot.agent.nodes import (
     _make_router_messages,
     _trim_conversation,
@@ -178,35 +177,6 @@ class PromptTrimmingTestCase(unittest.TestCase):
         trimmed = _trim_conversation(messages, max_tokens=10_000)
 
         self.assertFalse(any(isinstance(m, HumanMessage) for m in trimmed))
-
-    def test_ui_device_summary_messages_are_not_sent_to_llm_prompts(self) -> None:
-        summary = AIMessage(
-            content=json.dumps(
-                {
-                    "type": DEVICE_INTERACTION_SUMMARY_TYPE,
-                    "interactions": [
-                        {
-                            "type": "read_property",
-                            "thingId": "urn:meter",
-                            "affordanceName": "power",
-                            "ok": True,
-                        }
-                    ],
-                }
-            )
-        )
-        messages = [
-            HumanMessage(content="Show power"),
-            AIMessage(content="Power is 10 kW."),
-            summary,
-            HumanMessage(content="and yesterday?"),
-        ]
-
-        trimmed = _trim_conversation(messages, max_tokens=10_000)
-        routed = _make_router_messages(messages, max_tokens=10_000)
-
-        self.assertNotIn(summary, trimmed)
-        self.assertNotIn(summary, routed)
 
 
 def _assert_no_dangling_tool_calls(case: unittest.TestCase, messages: list) -> None:

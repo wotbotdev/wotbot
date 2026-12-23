@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { MissingCredentialsError } from './credentials.js';
 import {
+  interactionError,
   isCacheableSafeAction,
   missingInvokeActionInputMessage,
   resolveInvokeActionInput,
@@ -146,4 +148,20 @@ test('parameter recovery follows the selected form and resolves relative HTTP fo
     input: { city: 12 },
     uriVariables: {},
   });
+});
+
+test('a missing credential is reported with the Thing that needs it', () => {
+  assert.throws(
+    () =>
+      interactionError(
+        'ReadProperty',
+        'urn:pump',
+        'level',
+        new MissingCredentialsError("No credentials are stored for security definition 'api_token'"),
+      ),
+    {
+      code: 'failed_precondition',
+      message: "No credentials are stored for security definition 'api_token' of Thing 'urn:pump'. Nothing was sent.",
+    },
+  );
 });

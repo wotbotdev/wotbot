@@ -10,13 +10,13 @@ from typing import Literal, get_args
 
 from fastapi import HTTPException
 
+from wotbot.core.config import get_settings
 from wotbot.tenants.context import current_tenant_id
 
 Feature = Literal[
     "external_discovery",
     "thing_operations",
     "code_execution",
-    "automation",
     "virtual_things",
     "panels",
 ]
@@ -30,18 +30,7 @@ TOOL_FEATURES = {
         "register_external_source",
     },
     "thing_operations": {"wot_write_property", "wot_invoke_action"},
-    "code_execution": {"run_code", "create_analysis_job"},
-    "automation": {
-        "create_prompt_job",
-        "create_record_prompt_job",
-        "create_analysis_job",
-        "list_jobs",
-        "run_job_now",
-        "ask_job_user",
-        "submit_job_record",
-        "delete_job",
-        "intent.jobs",
-    },
+    "code_execution": {"run_code"},
     "virtual_things": {
         "create_virtual_thing",
         "activate_virtual_thing",
@@ -51,10 +40,27 @@ TOOL_FEATURES = {
         "add_virtual_event",
         "emit_virtual_thing_event",
         "intent.virtual_things",
-        "create_record_prompt_job",
     },
-    "panels": {"create_web_interface"},
+    "panels": {"create_web_interface", "get_web_interface", "panel_search", "panel_get"},
+    # Not a tenant feature: only a deployment can leave the RDF service out.
+    "rdf": {"things_sparql", "describe_rdf_schema"},
 }
+
+# Features served by a container that a deployment can leave out, with their setting.
+DEPLOYMENT_SWITCHES = {
+    "code_execution": "code_execution_enabled",
+    "virtual_things": "virtual_things_enabled",
+    "panels": "panels_enabled",
+    "rdf": "rdf_enabled",
+}
+
+
+def deployment_disabled() -> frozenset[str]:
+    """Features this deployment runs without, whatever a tenant's settings say."""
+    settings = get_settings()
+    return frozenset(
+        name for name, setting in DEPLOYMENT_SWITCHES.items() if not getattr(settings, setting)
+    )
 
 
 @dataclass(frozen=True)
@@ -67,20 +73,25 @@ class Policy:
     signature: str | None = None
     title: str | None = None
 
+    @property
+    def unavailable(self) -> frozenset[str]:
+        return self.disabled | deployment_disabled()
+
     def allows(self, *features: str) -> bool:
-        return self.status == "active" and not self.disabled.intersection(features)
+        return self.status == "active" and not self.unavailable.intersection(features)
 
     def permits_tool(self, name: str) -> bool:
-        return self.allows() and not any(name in TOOL_FEATURES[f] for f in self.disabled)
+        return self.allows() and not any(name in TOOL_FEATURES[f] for f in self.unavailable)
 
     def require(self, *features: str) -> None:
         if not self.allows(*features):
-            raise HTTPException(
-                403,
-                "Tenant suspended"
-                if self.status != "active"
-                else "Feature disabled for this tenant",
-            )
+            if self.status != "active":
+                detail = "Tenant suspended"
+            elif deployment_disabled().intersection(features):
+                detail = "Feature not available in this deployment"
+            else:
+                detail = "Feature disabled for this tenant"
+            raise HTTPException(403, detail)
 
 
 _bound: ContextVar[Policy | None] = ContextVar("tenant_policy", default=None)
@@ -170,16 +181,5 @@ async def authorize_request(request) -> None:
         policy.require("virtual_things")
         if "/actions/" in path:
             policy.require("thing_operations")
-    elif path.startswith("/jobs") and not path.endswith("/cancel"):
-        policy.require("automation")
     elif path in ("/api/wot/runtime/write-property", "/api/wot/runtime/invoke-action"):
         policy.require("thing_operations")
-
-
-def job_features(job) -> list[str]:
-    needed = ["automation"]
-    if job.action_kind == "analysis":
-        needed.append("code_execution")
-    if job.output_kind == "structured_record":
-        needed.append("virtual_things")
-    return needed

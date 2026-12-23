@@ -29,8 +29,6 @@ def _import_models_for_metadata() -> None:
     import wotbot.catalog.models
     import wotbot.catalog.sharing
     import wotbot.discovery.source_models
-    import wotbot.jobs.db
-    import wotbot.jobs.records.db
     import wotbot.panels.models
     import wotbot.search.models
     import wotbot.tenants.audit
@@ -46,7 +44,7 @@ target_metadata = Base.metadata
 
 
 def _database_url() -> str:
-    return sqlalchemy_url(get_settings().DATABASE_URL)
+    return sqlalchemy_url(get_settings().registry_database_url)
 
 
 def run_migrations_offline() -> None:

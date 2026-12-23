@@ -14,7 +14,8 @@ from wotbot.catalog.store import to_record
 from wotbot.core.api_dependencies import verify_internal_api_key
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_session_factory, init_db
-from wotbot.rdf.consumer import RdfConsumerState, RdfStreamConsumer
+from wotbot.core.stream_runtime import StreamConsumerState
+from wotbot.rdf.consumer import RdfStreamConsumer
 from wotbot.rdf.models import (
     RdfQueryRequest,
     RdfQueryResponse,
@@ -132,9 +133,9 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     logging.basicConfig(level=settings.log_level)
     await asyncio.to_thread(init_db)
-    rdf_store = RdfStoreService(settings.RDF_STORE_PATH)
+    rdf_store = RdfStoreService(settings.rdf_store_path)
     await _rebuild_if_outdated(rdf_store)
-    state = RdfConsumerState()
+    state = StreamConsumerState()
     stop_event = asyncio.Event()
     consumer = RdfStreamConsumer(
         settings=settings,
@@ -168,7 +169,7 @@ async def health(request: Request) -> dict[str, Any]:
     state = request.app.state.rdf_consumer_state
     return {
         "status": "ok",
-        "store_path": settings.RDF_STORE_PATH,
+        "store_path": settings.rdf_store_path,
         "consumer_running": bool(state.loop_running),
         "last_entry_id": state.last_entry_id,
         "last_error": state.last_error,

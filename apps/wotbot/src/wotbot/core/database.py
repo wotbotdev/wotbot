@@ -1,5 +1,5 @@
-from collections.abc import Iterator
 from functools import lru_cache
+from typing import Any
 
 import psycopg
 from psycopg.rows import DictRow, dict_row
@@ -12,6 +12,12 @@ from wotbot.core.config import get_settings
 
 DatabaseConnection = psycopg.Connection[DictRow]
 _MIGRATION_LOCK_KEY = (1_936_286_819, 1)
+
+# As many as threads that use them: 40 of FastAPI's and those of asyncio.to_thread.
+# A request keeps its connection while it moves between threads. With fewer
+# connections, the threads can all be waiting for one, and none is left to finish
+# a request that holds one.
+_MAX_CONNECTIONS = 50
 
 
 def psycopg_conninfo(database_url: str) -> str:
@@ -34,7 +40,7 @@ def get_connection_pool() -> ConnectionPool[DatabaseConnection]:
     tenant's rows. Application code uses the ORM session factory instead.
     """
     return ConnectionPool(
-        conninfo=psycopg_conninfo(get_settings().DATABASE_URL),
+        conninfo=psycopg_conninfo(get_settings().registry_database_url),
         kwargs={"row_factory": dict_row},
         min_size=1,
         max_size=10,
@@ -47,7 +53,12 @@ def get_sqlalchemy_engine() -> Engine:
     """Runtime engine. Its connections act as the row-level security role."""
     from wotbot.tenants.rls import install_app_role
 
-    engine = create_engine(sqlalchemy_url(get_settings().DATABASE_URL), pool_pre_ping=True)
+    engine = create_engine(
+        sqlalchemy_url(get_settings().registry_database_url),
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=_MAX_CONNECTIONS - 5,
+    )
     install_app_role(engine)
     return engine
 
@@ -63,19 +74,6 @@ def get_session_factory() -> sessionmaker[Session]:
     return factory
 
 
-def get_connection() -> Iterator[DatabaseConnection]:
-    """FastAPI dependency yielding a pooled Postgres connection."""
-    with get_connection_pool().connection() as connection:
-        yield connection
-
-
-def get_session() -> Iterator[Session]:
-    """FastAPI dependency yielding a SQLAlchemy ORM session."""
-    session_factory = get_session_factory()
-    with session_factory() as session:
-        yield session
-
-
 def _run_alembic_upgrade() -> None:
     from importlib.resources import files
 
@@ -86,19 +84,43 @@ def _run_alembic_upgrade() -> None:
     # they sit next to the code in every install mode. The ini resolves
     # ``script_location`` via ``%(here)s``, so no path overrides are needed.
     config = Config(str(files("wotbot") / "alembic.ini"))
-    with psycopg.connect(psycopg_conninfo(get_settings().DATABASE_URL)) as connection:
+    with psycopg.connect(psycopg_conninfo(get_settings().registry_database_url)) as connection:
         connection.execute("SELECT pg_advisory_lock(%s, %s)", _MIGRATION_LOCK_KEY)
         try:
+            _refuse_unknown_schema(connection, config)
             command.upgrade(config, "head")
         finally:
             connection.execute("SELECT pg_advisory_unlock(%s, %s)", _MIGRATION_LOCK_KEY)
 
 
+class UnsupportedDatabaseError(RuntimeError):
+    """The database was created by a WoTBot version this one cannot upgrade."""
+
+
+def _refuse_unknown_schema(connection: psycopg.Connection, config: Any) -> None:
+    """Stop before touching a database of WoTBot 0.3 or earlier.
+
+    0.4.0 starts from a new schema; its migrations do not know the old revisions.
+    """
+    from alembic.script import ScriptDirectory
+
+    table = connection.execute("SELECT to_regclass('alembic_version')").fetchone()[0]
+    if table is None:
+        return
+    stamped = {row[0] for row in connection.execute("SELECT version_num FROM alembic_version")}
+    known = {revision.revision for revision in ScriptDirectory.from_config(config).walk_revisions()}
+    if stamped - known:
+        raise UnsupportedDatabaseError(
+            f"The database is at revision {', '.join(sorted(stamped - known))}, from "
+            "WoTBot 0.3 or earlier. WoTBot 0.4.0 needs a new, empty database and "
+            "cannot upgrade this one. See docs/deployment/upgrading-to-0.4.md."
+        )
+
+
 def init_db() -> None:
     """Create or update the Postgres schema, then check that tenants are isolated."""
-    from wotbot.tenants.rls import verify_tenant_isolation
-
     from wotbot.tenants.profiles import profiles, resolve
+    from wotbot.tenants.rls import verify_tenant_isolation
 
     for name in profiles():
         resolve(get_settings(), name)

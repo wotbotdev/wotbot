@@ -3,7 +3,12 @@ import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 
 import { redirectTo, signInFailed } from '@/app/api/auth/redirect';
-import { loginStateCookie, sessionCookie } from '@/lib/backend-auth';
+import {
+  loginStateCookie,
+  quietSignInCookie,
+  sessionCookie,
+} from '@/lib/backend-auth';
+import { isEmbedPath, quietSignInFailed } from '@/lib/embed';
 import { getLocalReturnTo } from '@/lib/return-to';
 import {
   describeTestSignIn,
@@ -44,8 +49,18 @@ export async function completeSignIn(req: NextRequest, providerId: string) {
   const loginState = loginStateCookie(req.headers);
   const expected = req.cookies.get(loginState.name)?.value;
 
+  const quietCookie = quietSignInCookie(req.headers);
+  const quietReturnTo = req.cookies.get(quietCookie.name)?.value;
+  // A frame has nowhere to show the sign-in page, so it gets its own page back.
+  const framed = quietReturnTo && getLocalReturnTo(quietReturnTo, '');
+  const failed = (reason: SignInError) =>
+    framed && isEmbedPath(framed)
+      ? redirectTo(quietSignInFailed(framed))
+      : signInFailed(reason);
+
   const finish = (response: ReturnType<typeof redirectTo>) => {
     response.cookies.delete(loginState);
+    if (quietReturnTo !== undefined) response.cookies.delete(quietCookie);
     return response;
   };
 
@@ -58,10 +73,10 @@ export async function completeSignIn(req: NextRequest, providerId: string) {
       ),
     );
     console.warn(`Sign-in provider ${providerId} returned an error: ${reason}`);
-    return finish(signInFailed(providerFailure(error)));
+    return finish(failed(providerFailure(error)));
   }
   if (!code || !sameState(expected, state)) {
-    return finish(signInFailed('expired'));
+    return finish(failed('expired'));
   }
 
   const res = await fetchWotbot(
@@ -96,9 +111,7 @@ export async function completeSignIn(req: NextRequest, providerId: string) {
     return finish(response);
   }
   if (!res.ok || typeof body.session_token !== 'string') {
-    return finish(
-      signInFailed(res.ok ? 'unavailable' : failureFor(res.status)),
-    );
+    return finish(failed(res.ok ? 'unavailable' : failureFor(res.status)));
   }
 
   const returnTo = getLocalReturnTo(

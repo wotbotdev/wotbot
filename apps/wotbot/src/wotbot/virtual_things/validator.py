@@ -316,6 +316,8 @@ def _runtime_binding(
         state=_initial_state(binding),
         timeout_seconds=binding.timeout_seconds,
         cache_ttl_seconds=binding.cache_ttl_seconds,
+        # Whether its sources are virtual Things is not looked up here.
+        nesting=1 if binding.capabilities else 0,
     )
 
 

@@ -4,7 +4,6 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.auth.actor import OPERATOR, actor_scope
 from wotbot.core.config import Settings
 from wotbot.search.embeddings import (
@@ -12,8 +11,9 @@ from wotbot.search.embeddings import (
     create_openai_embeddings,
 )
 from wotbot.search.vector_store import SearchVectorStore
-from wotbot.tenants.profiles import signature
 from wotbot.tenants import DEFAULT_TENANT_ID, tenant_scope
+from wotbot.tenants.policy import refresh as refresh_policy
+from wotbot.tenants.profiles import signature
 from wotbot.thing_indexer.chunking import generate_chunk
 from wotbot.thing_indexer.metadata import build_index_metadata
 from wotbot.thing_indexer.prompting import (
@@ -47,17 +47,17 @@ class ThingIndexerService:
     ) -> None:
         self._settings = settings
         self._embeddings = create_openai_embeddings(
-            base_url=settings.OPENAI_EMBEDDING_API_BASE_URL,
-            api_key=settings.OPENAI_EMBEDDING_API_KEY,
-            model=settings.OPENAI_EMBEDDING_MODEL,
+            base_url=settings.openai_embedding_api_base_url,
+            api_key=settings.openai_embedding_api_key,
+            model=settings.openai_embedding_model,
         )
         self._client = create_openai_client(
-            base_url=settings.OPENAI_API_BASE_URL,
-            api_key=settings.OPENAI_API_KEY,
+            base_url=settings.openai_base_url,
+            api_key=settings.openai_api_key,
         )
         self._vector_store = vector_store or SearchVectorStore(
             embeddings=self._embeddings,
-            embedding_dimensions=settings.SEARCH_VECTOR_DIMENSIONS,
+            embedding_dimensions=settings.search_vector_dimensions,
         )
 
     @property
@@ -72,9 +72,9 @@ class ThingIndexerService:
         await self._embeddings.close()
 
     async def _validate_dependencies(self) -> None:
-        if not self._settings.OPENAI_API_KEY:
+        if not self._settings.openai_api_key:
             raise RuntimeError("OPENAI_API_KEY must be set for thing indexer embedding generation.")
-        if not self._settings.OPENAI_MODEL:
+        if not self._settings.openai_model:
             raise RuntimeError("OPENAI_MODEL must be set for thing indexer LLM summarization.")
         await self._vector_store.validate_schema()
 
@@ -125,7 +125,7 @@ class ThingIndexerService:
         await refresh_policy()
         summary = await generate_summary(
             self._client,
-            model=self._settings.OPENAI_MODEL,
+            model=self._settings.openai_model,
             thing_td=thing_td,
         )
         metadata = build_index_metadata(
@@ -134,7 +134,7 @@ class ThingIndexerService:
             td_hash=compute_td_hash(thing_td),
             prompt_version=SUMMARY_PROMPT_VERSION,
             summary_source="llm",
-            summary_model=self._settings.OPENAI_MODEL,
+            summary_model=self._settings.openai_model,
         )
         metadata["embeddingSignature"] = signature(self._settings)
         chunk_id, document = generate_chunk(thing_td, td_metadata, summary.strip(), metadata)

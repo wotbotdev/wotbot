@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from wotbot.jobs.records.td import build_virtual_record_td
+from wotbot.catalog.validation import validate_document
 from wotbot.rdf.contexts import expand_cached_jsonld_contexts
 from wotbot.rdf.iris import RDF_THING_GRAPH_PREFIX, thing_graph_iri
-from wotbot.rdf.runtime import RdfStreamConfig
+from wotbot.rdf.schema import AFFORDANCE_QUERY, summarize_schema
 from wotbot.rdf.store import RdfStoreService, sparql_query_kind
 
 
@@ -22,18 +22,40 @@ def _jsonld_thing(thing_id: str, name: str) -> dict[str, object]:
     }
 
 
-def _minted_record_td() -> dict[str, object]:
-    return build_virtual_record_td(
-        thing_id="urn:wotbot:records:job-1",
-        title="Generated record store",
-        description="Stores generated room observations.",
-        record_schema={
-            "type": "object",
+def _form(path: str, op: str) -> dict[str, object]:
+    return {
+        "href": f"urn:wotbot:virtual-things:{path}",
+        "op": [op],
+        "contentType": "application/json",
+    }
+
+
+def _minted_td() -> dict[str, object]:
+    """A TD as WoTBot mints them for virtual Things."""
+    return validate_document(
+        {
+            "@context": "https://www.w3.org/2022/wot/td/v1.1",
+            "id": "urn:wotbot:virtual:room-1",
+            "title": "Generated room observations",
+            "description": "Computes room observations.",
+            "securityDefinitions": {"nosec_sc": {"scheme": "nosec"}},
+            "security": "nosec_sc",
             "properties": {
-                "temperature": {"type": "number", "unit": "CEL"},
-                "room": {"type": "string"},
+                "latest_temperature": {
+                    "type": "number",
+                    "unit": "CEL",
+                    "readOnly": True,
+                    "forms": [_form("property", "readproperty")],
+                }
             },
-        },
+            "actions": {
+                "query_history": {
+                    "safe": True,
+                    "input": {"type": "object"},
+                    "forms": [_form("query_history", "invokeaction")],
+                }
+            },
+        }
     )
 
 
@@ -149,9 +171,9 @@ async def test_rdf_store_loads_each_thing_into_its_own_named_graph(tmp_path):
 @pytest.mark.anyio
 async def test_rdf_store_loads_minted_td_with_cached_wot_context(tmp_path):
     store = RdfStoreService(str(tmp_path / "rdf"))
-    thing_id = "urn:wotbot:records:job-1"
+    thing_id = "urn:wotbot:virtual:room-1"
 
-    await store.upsert_thing(thing_id, _minted_record_td())
+    await store.upsert_thing(thing_id, _minted_td())
 
     response = await store.query(
         query="""
@@ -173,9 +195,9 @@ async def test_rdf_store_loads_minted_td_with_cached_wot_context(tmp_path):
     rows = response.get("rows")
     assert isinstance(rows, list)
     assert rows
-    assert _values(response, "title")[0] == "Generated record store"
+    assert _values(response, "title")[0] == "Generated room observations"
     assert "latest_temperature" in _values(response, "propertyName")
-    assert "query_records" in _values(response, "actionName")
+    assert "query_history" in _values(response, "actionName")
     assert "urn:wotbot:virtual-things:property" in _values(response, "href")
 
 
@@ -364,22 +386,21 @@ async def test_rdf_store_reindex_reports_invalid_things_without_blocking_valid_o
     assert _values(response, "name") == ["Alpha"]
 
 
-def test_rdf_stream_config_reads_settings_values():
-    class Settings:
-        THING_EVENTS_STREAM = "thing_events"
-        RDF_EVENTS_GROUP = "rdf_group"
-        RDF_EVENTS_CONSUMER = "consumer_a"
-        RDF_EVENTS_BATCH_SIZE = 25
-        RDF_EVENTS_POLL_BLOCK_MS = 3000
-        RDF_EVENTS_CLAIM_IDLE_MS = 45000
-        RDF_EVENTS_RETRY_SECONDS = 7
+@pytest.mark.anyio
+@pytest.mark.parametrize("language", [None, "en"])
+async def test_the_query_given_to_the_model_finds_things_by_property(tmp_path, language):
+    document = _minted_td()
+    if language:
+        # Virtual Things declare one, which tags their names.
+        document["@context"] = [document["@context"], {"@language": language}]
+    store = RdfStoreService(str(tmp_path / "rdf"))
+    await store.upsert_thing("urn:wotbot:virtual:room-1", document)
 
-    assert RdfStreamConfig.from_settings(Settings()) == RdfStreamConfig(
-        stream="thing_events",
-        group="rdf_group",
-        consumer="consumer_a",
-        batch_size=25,
-        poll_block_ms=3000,
-        claim_idle_ms=45000,
-        retry_seconds=7,
+    note = summarize_schema(class_rows=[], predicate_rows=[], limit=1)["note"]
+    assert AFFORDANCE_QUERY in note
+    found = await store.query(
+        query=AFFORDANCE_QUERY.replace("<name>", "latest_temperature"), limit=10
     )
+    assert _values(found, "thing") == ["urn:wotbot:virtual:room-1"]
+    missing = await store.query(query=AFFORDANCE_QUERY.replace("<name>", "other"), limit=10)
+    assert missing["rows"] == []

@@ -6,7 +6,6 @@ from langchain_core.embeddings import Embeddings
 from wotbot.core.config import get_settings
 from wotbot.search.vector_store import (
     SearchIndexDocument,
-    SearchIndexMatch,
     SearchVectorStore,
 )
 from wotbot.thing_indexer.prompting import (
@@ -24,7 +23,7 @@ class FakeEmbeddings(Embeddings):
             float(lowered.count("temperature") + lowered.count("temp")),
             float(lowered.count("humidity")),
             float(len(lowered.split())),
-        ] + [0.0] * (get_settings().SEARCH_VECTOR_DIMENSIONS - 4)
+        ] + [0.0] * (get_settings().search_vector_dimensions - 4)
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [self._embed(text) for text in texts]
@@ -42,30 +41,6 @@ class FakeEmbeddings(Embeddings):
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
-
-
-def test_search_index_document_keeps_expected_fields():
-    document = SearchIndexDocument(
-        page_content="device summary",
-        metadata={"title": "Alpha Sensor"},
-    )
-
-    assert document.page_content == "device summary"
-    assert document.metadata["title"] == "Alpha Sensor"
-
-
-def test_search_index_match_keeps_expected_fields():
-    match = SearchIndexMatch(
-        chunk_id="urn:thing:alpha",
-        document="Temperature property",
-        metadata={"title": "Alpha Sensor"},
-        score=0.92,
-    )
-
-    assert match.chunk_id == "urn:thing:alpha"
-    assert match.document == "Temperature property"
-    assert match.metadata["title"] == "Alpha Sensor"
-    assert match.score == 0.92
 
 
 def test_extract_message_text_reads_string_payload():
@@ -92,7 +67,7 @@ def test_summary_prompt_does_not_assume_a_home_or_physical_installation():
 async def test_pgvector_search_vector_store_round_trip():
     store = SearchVectorStore(
         embeddings=FakeEmbeddings(),
-        embedding_dimensions=get_settings().SEARCH_VECTOR_DIMENSIONS,
+        embedding_dimensions=get_settings().search_vector_dimensions,
     )
     thing_id = "urn:thing:alpha"
     await store.replace_thing_chunks(
@@ -126,7 +101,7 @@ async def test_pgvector_search_vector_store_round_trip():
 async def test_pgvector_store_preserves_empty_list_metadata_values():
     store = SearchVectorStore(
         embeddings=FakeEmbeddings(),
-        embedding_dimensions=get_settings().SEARCH_VECTOR_DIMENSIONS,
+        embedding_dimensions=get_settings().search_vector_dimensions,
     )
     thing_id = "urn:thing:empty-meta"
 

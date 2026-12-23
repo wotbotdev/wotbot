@@ -10,20 +10,23 @@ from wotbot.core.database import get_session_factory
 from wotbot.core.scopes import GROUP_ADMIN_SCOPE, ROLE_SCOPES, SERVICE_SCOPES
 from wotbot.core.time import utc_now
 from wotbot.tenants.models import Tenant
+from wotbot.tenants.routing import BrowserRoute, browser_route
 from wotbot.users.models import PAUSE_AFTER, UserAccount, UserSession
 from wotbot.users.roles import current_role
-from wotbot.tenants.routing import BrowserRoute, browser_route
 from wotbot.users.store import SESSION_TOKEN_PREFIX, get_account, resolve_session
+from wotbot.views.tokens import VIEW_TOKEN_PREFIX, VIEW_TOKEN_ROUTES
 
+# Device calls, which a panel makes for the person looking at it.
+PANEL_CALL_ROUTES = "/api/wot/runtime/"
 SERVICE_NAME_HEADER = "X-Registry-Service"
 SERVICE_TOKEN_HEADER = "X-Registry-Service-Token"
 
 
 def _service_token_for(settings, service_name: str) -> str | None:
     if service_name == "wot_runtime":
-        return settings.WOT_RUNTIME_REGISTRY_TOKEN
+        return settings.wot_runtime_registry_token
     if service_name == "virtual_servient":
-        return settings.VIRTUAL_SERVIENT_REGISTRY_TOKEN
+        return settings.virtual_servient_registry_token or settings.wot_runtime_registry_token
     return None
 
 
@@ -69,6 +72,21 @@ def get_api_key_user(request: Request, *, allow_session: bool = True) -> User | 
             return None
         with (session_factory or get_session_factory())() as session:
             return resolve_run_token(session, token)
+    if token.startswith(VIEW_TOKEN_PREFIX):
+        if not request.url.path.startswith(VIEW_TOKEN_ROUTES):
+            return None
+        from wotbot.views.service import resolve_view
+
+        view = resolve_view(
+            token,
+            session_factory=session_factory,
+            consumer=request.query_params.get("view_session", ""),
+            document=request.url.path == "/api/views/document",
+        )
+        if view is None:
+            return None
+        request.state.view = view
+        return view.principal
     try:
         return _api_key_user(token, session_factory)
     except KeyPausedError as exc:
@@ -99,7 +117,7 @@ def principal_for_account(session, account: UserAccount) -> User:
 
 
 def get_account_principal(user_id: str, *, session_factory=None) -> User | None:
-    """Whom work without a signed-in person acts for, such as a job of theirs.
+    """Whom work without a signed-in person acts for, such as a key of theirs.
 
     None if the account was deleted or deactivated, or is paused.
     """
@@ -276,6 +294,37 @@ def get_agent_principal(owner: str, *, session_factory=None, auth_type="api_key"
 
 
 def get_current_user(request: Request) -> User | None:
+    user = _authenticated(request)
+    if (
+        user is None
+        or user.auth_type == "service"
+        or not request.url.path.startswith(PANEL_CALL_ROUTES)
+    ):
+        return user
+    from wotbot.panels.opening import through_panel
+
+    return through_panel(request, user)
+
+
+def _authenticated(request: Request) -> User | None:
+    if get_settings().wotbot_delegation_file and request.headers.get("X-Delegated-Read"):
+        from wotbot.auth.delegation import authenticate
+
+        route = getattr(request.scope.get("route"), "path", "")
+        if (request.method, route) not in {
+            ("GET", "/api/things"),
+            ("GET", "/api/things/{thing_id:path}"),
+            ("POST", "/api/wot/runtime/read-property"),
+            ("GET", "/api/panels"),
+            ("POST", "/api/panels/embed"),
+            # Sharing has no effect on devices. Who may share what is checked as usual.
+            ("GET", "/api/thing-shares/{thing_id:path}"),
+            ("PUT", "/api/thing-shares/{thing_id:path}"),
+            ("GET", "/api/panels/{panel_id}/shares"),
+            ("PUT", "/api/panels/{panel_id}/shares"),
+        }:
+            raise HTTPException(403, "Unsupported delegated operation")
+        return authenticate(request, agent=False)
     if request.headers.get("X-WoTBot-Development") == "workspace":
         from wotbot.core.api_dependencies import require_internal_credential
         from wotbot.tenants.binding import TENANT_HEADER

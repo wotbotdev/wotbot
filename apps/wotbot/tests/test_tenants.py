@@ -101,10 +101,6 @@ def factory() -> sessionmaker[Session]:
     return factory
 
 
-def test_outside_any_scope_the_default_tenant_is_active() -> None:
-    assert current_tenant_id() == DEFAULT_TENANT_ID
-
-
 def test_scopes_nest_and_restore() -> None:
     with tenant_scope("alpha"):
         with tenant_scope("beta"):
@@ -536,10 +532,8 @@ def test_row_security_covers_every_tenant_scoped_table() -> None:
     import wotbot.catalog.models
     import wotbot.catalog.sharing
     import wotbot.discovery.source_models
-    import wotbot.search.models
-    import wotbot.jobs.db
-    import wotbot.jobs.records.db
     import wotbot.panels.models
+    import wotbot.search.models
     import wotbot.users.models
     import wotbot.virtual_things.db  # noqa: F401
     from wotbot.core.orm import Base

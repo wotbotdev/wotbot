@@ -21,26 +21,6 @@ services:
       REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://localhost:8123}"
     command: ["wotbot", "serve", "--reload"]
 
-  job-worker:
-    <<: *wotbot-build
-    volumes:
-      - ../apps/wotbot/src:/app/src:cached
-      - ../apps/wotbot/tests:/app/tests:cached
-    environment:
-      LOG_LEVEL: "DEBUG"
-      PYTHONPATH: "/app/src"
-    command: ["wotbot", "job-worker"]
-
-  job-scheduler:
-    <<: *wotbot-build
-    volumes:
-      - ../apps/wotbot/src:/app/src:cached
-      - ../apps/wotbot/tests:/app/tests:cached
-    environment:
-      LOG_LEVEL: "DEBUG"
-      PYTHONPATH: "/app/src"
-    command: ["wotbot", "job-scheduler"]
-
   thing-indexer:
     <<: *wotbot-build
     volumes:
@@ -98,7 +78,6 @@ services:
       - ../apps/code-executor/code_executor:/app/code_executor:cached
     environment:
       LOG_LEVEL: "DEBUG"
-      IDLE_TIMEOUT_SECONDS: "600"
     entrypoint: ["python", "-m", "code_executor", "--reload"]
 
   wot-runtime:
@@ -127,7 +106,7 @@ services:
 
   # Development sign-in provider with static test users (dex/config.yaml).
   # Not for production. Opt in with `docker compose --profile login up -d`
-  # and the OIDC settings from the root README.
+  # and the OIDC settings from docs/getting-started.md.
   dex:
     image: ghcr.io/dexidp/dex:v2.41.1
     profiles: ["login"]

@@ -7,6 +7,8 @@ import binascii
 import json
 from typing import Any
 
+from wotbot.tenants.thing_ids import plain_thing_id
+
 
 def _binary_payload(payload_base64: str, content_type: str, size_bytes: int) -> dict[str, Any]:
     return {
@@ -48,3 +50,16 @@ def decode_runtime_payload(payload_base64: str, content_type: str) -> Any:
         except UnicodeDecodeError:
             return _binary_payload(payload_base64, content_type, len(raw))
     return _binary_payload(payload_base64, content_type, len(raw))
+
+
+def parse_runtime_stream_fields(fields: dict[str, str]) -> dict[str, str]:
+    """A runtime event, with the Thing ID that the subscriber's tenant knows."""
+    return {
+        "event_type": fields.get("event_type", ""),
+        "thing_id": plain_thing_id(fields.get("thing_id", "")),
+        "name": fields.get("name", ""),
+        "subscription_id": fields.get("subscription_id", ""),
+        "payload_base64": fields.get("payload_base64", ""),
+        "content_type": fields.get("content_type", ""),
+        "timestamp": fields.get("timestamp", ""),
+    }

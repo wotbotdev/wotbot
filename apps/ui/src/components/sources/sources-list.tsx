@@ -94,9 +94,12 @@ export function SourcesList() {
   const [data, setData] = useState<DiscoverySource[]>([]);
   const [total, setTotal] = useState(0);
   const [pending, setPending] = useState(true);
-  const [providerTitles, setProviderTitles] = useState<Record<string, string>>(
-    {},
-  );
+  const [providerTitles, setProviderTitles] = useState<Record<
+    string,
+    string
+  > | null>(null);
+  const noProviders =
+    providerTitles !== null && Object.keys(providerTitles).length === 0;
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [editing, setEditing] = useState<DiscoverySource | null>(null);
   const [credentialSource, setCredentialSource] =
@@ -146,7 +149,7 @@ export function SourcesList() {
           ),
         ),
       )
-      .catch(() => undefined);
+      .catch(() => toast.error('Could not load discovery providers'));
   }, []);
 
   const loadData = useCallback(async () => {
@@ -216,7 +219,10 @@ export function SourcesList() {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button onClick={() => setRegistrationOpen(true)}>
+          <Button
+            disabled={!providerTitles || noProviders}
+            onClick={() => setRegistrationOpen(true)}
+          >
             <Plus className="h-4 w-4" /> Register source
           </Button>
           <Button
@@ -232,6 +238,12 @@ export function SourcesList() {
         </div>
       </section>
 
+      {noProviders ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          No discovery providers are enabled. Ask the deployment administrator
+          to enable a provider before registering a source.
+        </p>
+      ) : null}
       <Card className="rounded-md border-border/70 shadow-sm shadow-black/5">
         <CardContent className="space-y-4 p-4 md:p-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -305,9 +317,14 @@ export function SourcesList() {
                           <TableCell>
                             <div className="flex flex-wrap gap-1">
                               <Badge variant="outline">
-                                {providerTitles[source.provider] ||
+                                {providerTitles?.[source.provider] ||
                                   source.provider}
                               </Badge>
+                              {!source.provider_available ? (
+                                <Badge variant="secondary">
+                                  Provider unavailable
+                                </Badge>
+                              ) : null}
                               {source.capabilities.includes('refresh') ? (
                                 <Badge
                                   variant="secondary"
@@ -359,12 +376,14 @@ export function SourcesList() {
                                   className="w-52"
                                 >
                                   <DropdownMenuItem
+                                    disabled={!source.provider_available}
                                     onSelect={() => setEditing(source)}
                                   >
                                     <Pencil className="h-3.5 w-3.5" /> Edit
                                   </DropdownMenuItem>
                                   {source.security_scheme !== 'nosec' ? (
                                     <DropdownMenuItem
+                                      disabled={!source.provider_available}
                                       onSelect={() =>
                                         setCredentialSource(source)
                                       }
@@ -439,7 +458,9 @@ export function SourcesList() {
               <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
                 {hasSearch
                   ? `No sources match "${deferredSearch.trim()}".`
-                  : 'Register a catalog, ToolHive registry, or dataspace endpoint.'}
+                  : noProviders
+                    ? 'Saved sources will appear here.'
+                    : 'Register an external catalog or service.'}
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2">
                 {hasSearch ? (
@@ -447,7 +468,10 @@ export function SourcesList() {
                     Clear search
                   </Button>
                 ) : null}
-                <Button onClick={() => setRegistrationOpen(true)}>
+                <Button
+                  disabled={!providerTitles || noProviders}
+                  onClick={() => setRegistrationOpen(true)}
+                >
                   <Plus className="h-4 w-4" /> Register source
                 </Button>
               </div>

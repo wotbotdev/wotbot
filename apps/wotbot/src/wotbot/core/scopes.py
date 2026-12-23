@@ -13,8 +13,6 @@ API_KEY_SCOPES: tuple[str, ...] = (
     "credentials:write",
     "sources:manage",
     "keys:manage",
-    # See and manage every job of the key's tenant, not only one's own.
-    "jobs:manage",
     # Invite, change and remove the users of the key's own tenant.
     "users:manage",
     # Change the title, description and agent guidance of the key's own tenant.
@@ -46,7 +44,7 @@ ASSIGNABLE_ROLES: tuple[str, ...] = ("member", "admin")
 
 # Add, change, delete and share the Things that belong to a group one is an admin
 # of, and manage their credentials. People have it while they administer a group
-# and pass it on to what acts for them (the agent, jobs, code). API keys never do.
+# and pass it on to what acts for them (the agent, code). API keys never do.
 # Which Things it covers is checked for each of them (wotbot.catalog.sharing).
 GROUP_ADMIN_SCOPE = "group-things:manage"
 

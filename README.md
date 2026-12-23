@@ -1,350 +1,59 @@
 # WoTBot
 
-WoTBot is a multi-service Web of Things assistant stack. It combines a Next.js chat and operations UI, a Python LangGraph WoTBot service, a Python code execution service, a node-wot runtime for Web of Things device access, and a virtual Thing producer for computed and record-backed Things.
+WoTBot is an assistant for the [Web of Things](https://www.w3.org/WoT/). It finds,
+operates and analyzes devices and data sources, and builds small web panels for
+them. Chat clients reach it over MCP and A2A; a web UI manages Things, sources,
+panels and access.
+
+## Quick start
+
+You need Docker with Compose and Buildx, and an OpenAI-compatible model.
+
+```bash
+cp .env.example .env    # then set the five values below
+docker compose up -d --build
+```
+
+Set `OPENAI_API_KEY`, `WOT_RUNTIME_REGISTRY_TOKEN`, `WOT_RUNTIME_API_TOKEN`,
+`INTERNAL_API_KEY` and `INIT_ADMIN_TOKEN`
+([what they are for](docs/getting-started.md#required-settings)), then open
+`http://localhost:3000`. The example settings have no sign-in: use them only on a
+trusted machine.
+
+Version 0.4.0 cannot upgrade a database of 0.3 or earlier. See
+[Upgrading to 0.4.0](docs/deployment/upgrading-to-0.4.md).
+
+## Documentation
+
+The documentation is at <https://wotbotdev.github.io/wotbot/>, built from
+[`docs/`](docs/index.md):
+
+- [Getting started](docs/getting-started.md) and [concepts](docs/concepts.md)
+- [Connect chat clients over A2A and MCP](docs/integrations/a2a-mcp.md), or use the
+  [Thing API](docs/integrations/thing-api.md)
+- [External discovery](docs/integrations/discovery.md)
+- [Deployment](docs/deployment/build.md), [optional services](docs/deployment/minimal.md),
+  [sign-in](docs/administration/sign-in.md) and
+  [tenants](docs/administration/tenants.md)
+- [Development](docs/development/index.md)
+
+To read it as a website:
+
+```bash
+python -m pip install -r docs/requirements.txt && mkdocs serve
+```
 
 ## Services
 
-```text
-browser
-  -> ui
-  -> wotbot
-     -> code-executor
-     -> wot-runtime
-     -> virtual-servient
-     -> postgres / valkey
-```
-
-- [`apps/ui`](./apps/ui/README.md): Next.js frontend for chat, Things, jobs, settings, and backend proxying.
-- [`apps/wotbot`](./apps/wotbot/README.md): FastAPI + LangGraph service for agent orchestration, Thing registry APIs, jobs, and persistence.
-- [`apps/code-executor`](./apps/code-executor/README.md): internal Python worker service used by the agent's `run_code` tool.
-- [`apps/wot-runtime`](./apps/wot-runtime/README.md): internal node-wot runtime that reads, writes, invokes, and subscribes against Thing Descriptions.
-- [`apps/virtual-servient`](./apps/virtual-servient/README.md): internal node-wot producer that turns wotbot virtual Thing definitions into concrete catalog Thing Descriptions.
-
-Docker Compose also starts Postgres with pgvector, Valkey, and an RDF service.
-
-Starting with 0.3.0, build WoTBot's five application images from source.
-Compose builds them automatically for development. For a deployment without
-source mounts, use the [deployment build](#deployment-build). Postgres with
-pgvector and Valkey still come from their upstream registries.
-
-## Concepts
-
-This stack is built on the [W3C Web of Things](https://www.w3.org/WoT/) standard,
-and its vocabulary is used throughout the code without further explanation.
-
-**From the standard:**
-
-| Term | Meaning |
+| Service | Role |
 | --- | --- |
-| **Thing** | Any addressable device or service — a lamp, a weather API, a dataset. |
-| **Thing Description** (TD) | The JSON-LD document describing one Thing: its metadata, what it can do, and the concrete network calls to do it. The central data structure of this codebase. |
-| **Affordance** | One capability declared by a TD. Three kinds: a **property** (readable/writable state), an **action** (an invocable operation), and an **event** (a subscribable stream). |
-| **Form** | The transport details inside an affordance — URL, method, content type. The part that turns an abstract capability into an actual HTTP call. |
-| **Servient** | A runtime that *consumes* TDs (calling other Things) and/or *produces* them (exposing its own). `wot-runtime` consumes; `virtual-servient` produces. |
-| **node-wot** | The reference JavaScript implementation of the standard. Both Node services are built on it. |
-
-**Specific to WoTBot:**
-
-| Term | Meaning |
-| --- | --- |
-| **Catalog** | The registry of every TD this deployment knows about, owned by `wotbot` and stored in Postgres. |
-| **Virtual Thing** | A Thing WoTBot defines itself rather than discovering — computed properties, custom actions, derived events. Defined in `wotbot`, produced as a real TD by `virtual-servient`, then consumed like any other Thing. |
-| **Record-backed Thing** | A virtual Thing whose properties come from rows a structured-record job has written. |
-| **Source** | An external catalog to search for new Things (a data portal, an MCP registry, a dataspace connector). Stored separately from the Thing catalog; a source is *not* a TD. |
-| **Onboarding** | Turning one search result from a source into a real Thing in the catalog. The search result is a temporary **candidate** until onboarded. |
-| **Panel** | A small web interface the agent generates, saved and served on its own isolated origin. |
-| **Job** | Automation that runs on a schedule or an event trigger, using the same agent graph as chat. |
-| **Intent** | Which branch of the agent graph handles a turn — `chat`, `control`, `analysis`, `jobs`, or `virtual_things`. A router picks one per turn. |
-
-**External protocols referenced in the discovery code:** [A2A](https://a2a-protocol.org/)
-and [MCP](https://modelcontextprotocol.io/) are agent-to-agent and agent-to-tool
-protocols WoTBot both speaks and exposes. [DCAT](https://www.w3.org/TR/vocab-dcat-3/)
-and [uData](https://github.com/opendatateam/udata) are open-data catalog standards.
-A [WoT Thing Description Directory](https://www.w3.org/TR/wot-discovery/#exploration-directory-api)
-(TDD) is the W3C WoT Discovery service that lists registered TDs. The OGC
-[SensorThings API](https://docs.ogc.org/is/18-088/18-088.html) (STA) serves sensor
-Things, their Datastreams, and Observations over an OData-style REST API.
-[EDC](https://eclipse-edc.github.io/documentation/) is the Eclipse Dataspace
-Connector, where access to a dataset is negotiated against an
-[ODRL](https://www.w3.org/TR/odrl-model/) policy before any transfer.
-
-## Getting Started
-
-If your stack includes LiveKit, follow the [LiveKit upgrade steps](#upgrading-from-a-stack-with-livekit) before starting Compose.
-
-1. Copy [`.env.example`](./.env.example) to `.env`.
-2. Set the five values listed under [Required settings](#required-settings).
-3. From the repository root, start the development stack with Docker Compose and Buildx.
-
-```bash
-docker compose up -d --build
-```
-
-4. Open `http://localhost:3000`.
-
-### Required settings
-
-Everything else in `.env.example` has a working Compose default and can stay as
-shipped for local development.
-
-| Variable | Why |
-| --- | --- |
-| `OPENAI_API_KEY` | No default. The agent cannot answer without it. |
-| `WOT_RUNTIME_REGISTRY_TOKEN` | Startup **fails** if empty. Shared secret between `wotbot` and `wot-runtime`. |
-| `WOT_RUNTIME_API_TOKEN` | Startup **fails** if empty. Authenticates calls into `wot-runtime`. |
-| `INTERNAL_API_KEY` | Separate credential for the UI server, including sign-in, development workspace entry and isolated panel rendering. |
-| `INIT_ADMIN_TOKEN` | Bootstrap key for platform administration. Use a different value from `INTERNAL_API_KEY`. |
-
-`OPENAI_MODEL` defaults to `gpt-4o`; set it if you use a different model or an
-OpenAI-compatible endpoint. The four shared secrets can be any value you
-choose — they authenticate services in this stack to each other, and are not
-credentials for anything external.
-
-### Sign-in
-
-The local example sets `WOTBOT_AUTH_MODE=development`. In this mode everyone who can open the UI starts on **Platform administration** at `/platform`. Select **Enter workspace** on an active tenant, including `default`, to use its data. **Return to platform** clears the selection. Use this mode only in a trusted development environment.
-
-Use [OpenID Connect](./apps/wotbot/README.md#sign-in) outside local development. This is the default when `WOTBOT_AUTH_MODE` is unset. Each tenant has an assigned provider. Open `/login` to enter a tenant ID, or use `/t/{tenant_id}/login` directly. At `/platform/login`, platform administrators manage tenant settings and tenant administrators. They have no workspace membership. Tenant users open their own workspace automatically. A tenant administrator manages members and integration keys under **Settings**.
-
-**Upgrading an existing deployment?** Run the [platform migration inventory](./apps/wotbot/README.md#upgrading-platform-accounts-and-keys) before starting the new backend. The bootstrap key and keys with `platform:manage` become platform-only. Replace any of those used for MCP or A2A with tenant keys.
-
-For local development, the `login` profile starts [Dex](https://dexidp.io) with
-test users `admin@example.org`, `ada@example.org` and `mia@example.org`, all
-with the password `password` ([`deploy/dex/config.yaml`](./deploy/dex/config.yaml)).
-Add to `.env`:
-
-```dotenv
-WOTBOT_AUTH_MODE=oidc
-OIDC_ISSUER=http://localhost:5556/dex
-OIDC_INTERNAL_ISSUER_URL=http://dex:5556/dex
-OIDC_CLIENT_ID=wotbot-ui
-OIDC_CLIENT_SECRET=wotbot-dev-secret
-PLATFORM_ADMIN_EMAILS=admin@example.org
-```
-
-```bash
-docker compose --profile login up -d
-```
-
-Open [`/platform/login`](http://localhost:3000/platform/login) and log in as `admin@example.org`. In **Tenants → Manage → Authentication**, assign `legacy` to the default tenant if needed. Open **Administrators** and invite
-`ada@example.org` to an existing tenant. In a separate browser session, open `/t/default/login` as Ada and invite
-`mia@example.org` through **Settings → Users**. The Dex accounts and client
-secret are public. Keep this setup on your machine.
-
-For customer domains, automatic sign-in and trusted reverse-proxy tenant selection, see [Tenant routing](deploy/tenant-routing.md).
-
-For customer SSO or an optional Dex installation with dedicated PostgreSQL storage, see [Deploying OIDC and Dex](./deploy/dex/README.md).
-
-The root Compose files are compatibility wrappers around the canonical stack in [`deploy/compose.yaml`](./deploy/compose.yaml) and its local development override in [`deploy/compose.override.yaml`](./deploy/compose.override.yaml).
-
-### Upgrading from a stack with LiveKit
-
-1. Remove `livekit` and `livekit-agent` from local Compose overrides, including
-   the `livekit-agent: *inference` line in [`deploy/compose.inference.yaml`](./apps/wotbot/README.md#configuring-inference-profiles) if present.
-2. Keep the same Compose project name and include all your usual Compose files.
-   On the first upgrade, add `--remove-orphans` to your usual `up -d` command
-   (for example, `docker compose up -d --build --remove-orphans` for development).
-   This removes the old `livekit` and `livekit-agent` containers, freeing ports
-   7880–7882. It also removes any other containers in the project whose services
-   are missing from the selected Compose files.
-
-### Deployment build
-
-If you previously ran LiveKit, apply the [LiveKit upgrade steps](#upgrading-from-a-stack-with-livekit) to the command below.
-
-Check out the version you want to run and configure `.env` as above. On the
-Docker host, run the following from the repository root.
-
-```bash
-./build-images.sh
-docker compose -f docker-compose.yaml --env-file .env --env-file .generated/images.env up -d
-```
-
-The helper loads five images into Docker for the builder's platform and
-tags them with [`VERSION`](./VERSION). The API, workers, scheduler, indexer,
-RDF service and panel validator share the backend image. Specifying
-`-f docker-compose.yaml` skips the development override, which uses separate
-`:dev` tags, source mounts and hot reload. Keep using the same Compose
-arguments for subsequent deployment commands.
-
-To push to a registry you control, sign in with Docker, install `jq` and
-run `./build-images.sh --registry registry.example.org/team`. This is the
-only mode that pushes. It writes digest-pinned references to
-`.generated/images.env`. Copy that file to the matching checkout on the
-deployment host, sign in there and run the same Compose command. Use
-`--output DIR` to change the output directory. Shell variables override
-settings in environment files, so unset any old image overrides first.
-
-**Updating from 0.2.2** — Keep your Compose project name, volumes and
-`.env`. Replace old application image references in deployment overrides.
-Keep a local copy of any previous images you need for rollback. The image
-change requires no database migration.
-
-## A2A and MCP
-
-External agents can use WoTBot to discover, control, analyze, and automate Things.
-Enable either connection type in `.env`, then recreate the API service with
-`docker compose up -d --no-deps wotbot`:
-
-```dotenv
-A2A_ENABLED=true
-MCP_ENABLED=true
-REGISTRY_PUBLIC_URL=http://localhost:8123
-PUBLIC_UI_ORIGIN=http://localhost:3000
-```
-
-Use backend and UI URLs reachable by your client. In the tenant workspace, create a key under **Settings → API keys** with
-`agent:invoke` and send it as `Authorization: Bearer <api-key>`. The agent then
-acts with the key's scopes: add `things:read` and `search:read` to let it read
-and search the Things shared with it (or its owner), `things:operate` to operate
-those shared for use, `things:write` to see every Thing and change the catalog, and
-`sources:manage` for discovery sources (see
-[what the agent may do](apps/wotbot/README.md#what-the-agent-may-do-for-someone)
-and [sharing Things](apps/wotbot/README.md#sharing-things)).
-
-| Connection | URL on the backend | Use it for |
-| --- | --- | --- |
-| A2A 1.0 HTTP+JSON | `/.well-known/agent-card.json` | Discover WoTBot and connect with an A2A client |
-| MCP Streamable HTTP | `/mcp/assistant` | Ask WoTBot to handle a request; start here for most clients |
-| MCP Streamable HTTP | `/mcp/intents` | Choose a specific assistant intent |
-| MCP Streamable HTTP | `/mcp/raw` | Let your own agent choose and call tools directly |
-
-A2A requests use the `A2A-Version: 1.0` header. MCP clients discover tools and
-their arguments through `tools/list`; all three profiles include task and
-artifact tools.
-
-Keep the same `messageId` (A2A) or `requestId` (MCP) when retrying identical work
-so actions are not repeated. Reuse the returned `contextId` to continue a
-conversation. Each API key owns its tasks and conversations; raw contexts are
-separate from assistant conversations, and external conversations stay out of
-the chat UI. A disconnect leaves work running; use task cancellation to stop it.
-
-Files include temporary download links; retrieve the task or artifact again to
-refresh an expired link. Generated panels are saved in Panels and returned with
-a `panelUrl` that opens the normal WoTBot UI under its existing access controls.
-
-Run one API execution process per database. Additional origin and retention
-settings are listed in [`.env.example`](./.env.example).
-
-## External discovery
-
-External catalogs live in a dedicated persistent source registry, separate from
-the Thing catalog. The agent first uses `sources_search`, then searches exactly
-one selected source with `discover_external`, and finally uses
-`onboard_candidate` to create a resource Thing.
-
-Built-in providers cover ToolHive, uData, bounded DCAT catalogs, WoT Thing
-Description Directories, SensorThings API 1.0/1.1 services, the EDC v3 Management
-API, and direct OpenAPI 3.0/3.1 or Swagger 2.0 documents. uData portals are
-detected through a generic API probe, a TDD through its `/.well-known/wot`
-introduction, and an STA service through its `/v1.x` root document. ToolHive, EDC,
-private endpoints, and sources that cannot be detected are registered explicitly
-through the dedicated Sources page or API. Chat-initiated registration always
-opens the same confirmation form before probing or persistence.
-
-A deployment can add its own providers without patching WoTBot: set
-`WOTBOT_DISCOVERY_PROVIDER_MODULES` to a comma-separated list of
-`module:attribute` entries naming `DiscoveryProvider` subclasses or instances on
-`PYTHONPATH`. Only this operator-controlled variable can load code; source
-configuration never can.
-
-The source record contains provider configuration, network policy, semantic
-metadata, and the required security scheme. Secret values are entered in the
-source credential dialog and stored separately; they never pass through chat or
-action inputs. Sources are not Thing Descriptions, are not semantically indexed
-as Things, and are never created at startup.
-
-Source search results are temporary and scoped to the conversation. Onboarding
-one selected result creates one resource Thing linked to its trusted source record:
-a dataset Thing for uData/DCAT, an MCP-backed Thing for ToolHive, an asset
-Thing for EDC, the unmodified published TD for a TDD entry, or a sensor Thing for
-an STA Thing: one property per Datastream reads its latest Observation directly,
-one `<datastream>_history` action returns Observations for a `from`/`to`
-window, and, when the service advertises an MQTT broker on its own host, one
-`<datastream>_observation` event pushes each new Observation for event-triggered
-jobs. An OpenAPI source deterministically groups supported operations
-and compiles the selected group into ordinary HTTP-backed TD actions; the raw
-specification never enters model context. Generated OpenAPI Things can be
-regenerated explicitly from their detail page after reviewing a bounded diff.
-Each downloadable dataset distribution becomes a descriptive,
-metadata-rich TD action. EDC assets with valid tx-bootstrap OpenAPI metadata
-instead compile up to 30 supported operations into ordinary WoT actions. The
-raw specification, deployment servers, and security definitions are not copied
-into the Thing; only bounded action and schema data needed for those operations
-is retained. Invoking an API action negotiates an EDC transfer, resolves the
-endpoint data reference, and calls the acquired endpoint for that invocation.
-EDC assets without usable API metadata expose `download_asset`; malformed
-metadata also records an onboarding warning. Resource selection, negotiation,
-temporary capabilities, and upstream credentials remain inside the provider
-binding.
-
-EDC Things can also be regenerated from their source. Refresh detects changes
-to the metadata fingerprint, supports transitions between generated API actions
-and downloadable assets, and preserves local titles, descriptions, and
-manually added affordances.
-
-The opt-in live smoke tests exercise provider registration, discovery, and
-onboarding against public sources and the integration Postgres/Valkey services:
-
-```bash
-RUN_EXTERNAL_DISCOVERY_TESTS=1 .venv/bin/python -m pytest -q \
-  -c apps/wotbot/pyproject.toml apps/wotbot/tests/integration/test_provider_smoke_live.py
-```
-
-
-## Development
-
-The default local setup uses Docker Compose with bind mounts and hot reload where practical:
-
-```bash
-docker compose up -d --build
-```
-
-Service-specific setup, test commands, and implementation notes live in the service READMEs:
-
-- [UI README](./apps/ui/README.md)
-- [WoTBot README](./apps/wotbot/README.md)
-- [Code Executor README](./apps/code-executor/README.md)
-- [WoT Runtime README](./apps/wot-runtime/README.md)
-- [Virtual Servient README](./apps/virtual-servient/README.md)
-
-## Versioning
-
-The stack uses one shared version in [`VERSION`](./VERSION). Update every service
-manifest from that source of truth with:
-
-```bash
-scripts/set-version.sh 0.3.0
-scripts/check-version.sh
-```
-
-Release tags should be `v<version>` (for example `v0.3.0`). CI checks tag
-and manifest versions, the virtual-servient contract, both Compose modes
-and the notices inside all five builds. CI has read-only repository access
-and does not publish container images.
-
-## Licensing
-
-WoTBot's original code is [MIT licensed](./LICENSE). See the
-[project notice](./NOTICE.md), [third-party credits](./THIRD_PARTY_NOTICES.md)
-and [license texts](./licenses/). Each application image includes these
-files in `/usr/share/doc/wotbot/`. Open **Settings → System info → Licenses
-and notices** or `/licenses.json` for the UI's dependency notices.
-
-To check the source and deployment settings locally, run the following
-with Node.js 22, Docker Compose and `jq`. The test uses simulated Buildx
-calls, including for the registry path.
-
-```bash
-node scripts/check-licenses.mjs source
-scripts/test-build-images.sh
-```
-
-## Top-Level Files
-
-- [`docker-compose.yaml`](./docker-compose.yaml): root wrapper for the default stack.
-- [`docker-compose.override.yaml`](./docker-compose.override.yaml): root wrapper for local development overrides.
-- [`deploy/compose.yaml`](./deploy/compose.yaml): canonical multi-service stack definition.
-- [`.env.example`](./.env.example): documented environment template.
-- [`VERSION`](./VERSION): shared stack version used by all service manifests.
-- [`LICENSE`](./LICENSE): project license.
+| [wotbot](docs/development/wotbot.md) | Python agent, MCP and A2A endpoints, Thing catalog and other APIs |
+| [ui](docs/development/ui.md) | Next.js administration UI and proxy to the backend |
+| [code-executor](docs/development/code-executor.md) | Runs the agent's Python code |
+| [wot-runtime](docs/development/wot-runtime.md) | Reads, writes, invokes and subscribes to Things through node-wot |
+| [virtual-servient](docs/development/virtual-servient.md) | Serves computed (virtual) Things |
+
+## License
+
+[MIT](LICENSE). See also the [project notice](NOTICE.md),
+[third-party credits](THIRD_PARTY_NOTICES.md) and [license texts](licenses/).

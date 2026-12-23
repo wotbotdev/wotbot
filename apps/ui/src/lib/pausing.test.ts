@@ -7,7 +7,7 @@ const NOW = Date.parse('2026-12-20T12:00:00Z');
 const inDays = (days: number) =>
   new Date(NOW + days * 24 * 60 * 60 * 1000).toISOString();
 
-test('admins are told a week before keys and jobs pause', () => {
+test('admins are told a week before keys pause', () => {
   const notice = (is_paused: boolean, pauses_at: string | null) =>
     pauseNotice({ is_paused, pauses_at }, NOW);
   assert.equal(notice(false, null), null);

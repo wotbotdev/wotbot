@@ -144,7 +144,7 @@ async def registry_health() -> dict[str, Any]:
     return {
         "status": "ok",
         "product": "wot_registry",
-        "rest_base_url": get_registry_settings().REGISTRY_PUBLIC_URL,
+        "rest_base_url": get_registry_settings().registry_public_url,
     }
 
 
@@ -156,7 +156,9 @@ async def things_list(
     origin_kind: str = "",
 ) -> dict[str, Any]:
     """List stored Thing Descriptions from the registry catalog. Optionally
-    filter by origin kind ("manual" or "discovery")."""
+    filter by origin kind ("manual" or "discovery"), and by words in the ID or
+    the Thing Description. All words of the query must occur, so if nothing is
+    found, use fewer words or things_search before saying a Thing is missing."""
     normalized_page = _bounded_int(page, default=1, minimum=1, maximum=1_000_000)
     normalized_per_page = _bounded_int(per_page, default=25, minimum=1, maximum=200)
     normalized_origin_kind = origin_kind.strip() or None
@@ -182,8 +184,7 @@ async def things_search(
     Returns compact metadata. Set include_summary=true for full search-index prose.
     Inspect matches with things_get or an affordance getter before using names,
     schemas or units. Matches are not exhaustive; use things_sparql for counts,
-    joins or structured filters. Search external catalogs with sources_search
-    and discover_external; an empty local search says nothing about their contents.
+    joins or structured filters. An empty local search says nothing about external catalogs.
     """
     normalized_query = query.strip()
     if not normalized_query:
@@ -193,7 +194,16 @@ async def things_search(
     if search_service is None:
         return {"error": "Search service is not ready", "items": [], "query": normalized_query}
 
-    items = await search_service.search(query=normalized_query, k=normalized_k)
+    try:
+        items = await search_service.search(query=normalized_query, k=normalized_k)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        return {
+            "error": f"{exc.detail}. This is not an empty result; use things_list instead.",
+            "items": [],
+            "query": normalized_query,
+        }
     if not include_summary:
         items = [{key: value for key, value in item.items() if key != "summary"} for item in items]
     return {"items": items, "query": normalized_query, "k": normalized_k}
@@ -350,9 +360,27 @@ def _looks_like_abstract_virtual_thing(document: dict[str, Any]) -> bool:
 
 @tool
 async def things_delete(thing_id: str) -> dict[str, str]:
-    """Delete a discovered Thing by id. Manually created Things must be
-    deleted by the user through the UI."""
+    """Delete a discovered Thing by id. Pauses until the user confirms.
+    Manually created Things must be deleted by the user through the UI."""
     decoded_thing_id = decode_thing_id(thing_id)
+
+    # Before anything else: in a graph that runs all tool calls of a step in one
+    # task, a resumed turn repeats them and hands out the answers in the order of
+    # the questions. If a Thing deleted by then no longer asked, its answer would
+    # go to the next one.
+    answer = interrupt(
+        {
+            "kind": "confirmation",
+            "question": f"Delete the Thing '{decoded_thing_id}' from the catalog?",
+            "thing_id": decoded_thing_id,
+        }
+    )
+    if not isinstance(answer, dict) or answer.get("approved") is not True:
+        return {
+            "id": decoded_thing_id,
+            "status": "cancelled",
+            "message": "The user did not confirm. The Thing was not deleted.",
+        }
 
     # Only allow deletion of provider-discovered Things.
     thing_record = await _get_thing_record(decoded_thing_id)

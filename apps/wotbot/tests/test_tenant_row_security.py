@@ -8,7 +8,6 @@ from importlib.resources import files
 
 import psycopg
 import pytest
-from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, func, make_url, select, text
 from sqlalchemy.exc import DBAPIError
@@ -43,6 +42,14 @@ def _close_cached_handles() -> None:
     if get_sqlalchemy_engine.cache_info().currsize:
         get_sqlalchemy_engine().dispose()
     get_sqlalchemy_engine.cache_clear()
+
+
+def _baseline(start: str) -> str:
+    """The statement of the baseline schema that begins with ``start``, for this database."""
+    sql = (files("wotbot") / "migrations" / "versions" / "0001_initial.sql").read_text()
+    (statement,) = [block for block in sql.split("\n\n") if block.startswith(start)]
+    role = "wotbot_app_" + make_url(os.environ["WOTBOT_TEST_DATABASE_URL"]).database
+    return statement.replace("__APP_ROLE__", f'"{role}"')
 
 
 def _alembic_config() -> Config:
@@ -175,10 +182,10 @@ class TenantRowSecurityTestCase(unittest.TestCase):
             role = connection.scalar(text("SELECT current_user"))
             quoted = engine.dialect.identifier_preparer.quote(role)
             connection.exec_driver_sql("RESET ROLE")
-            connection.exec_driver_sql(f"ALTER TABLE jobs OWNER TO {quoted}")
+            connection.exec_driver_sql(f"ALTER TABLE panels OWNER TO {quoted}")
             connection.exec_driver_sql(f"SET LOCAL ROLE {quoted}")
             with patch.object(engine, "connect", return_value=connection):
-                with self.assertRaisesRegex(TenantIsolationError, "jobs"):
+                with self.assertRaisesRegex(TenantIsolationError, "panels"):
                     verify_tenant_isolation(engine)
 
     def test_startup_check_refuses_unprotected_tables(self) -> None:
@@ -196,17 +203,20 @@ class TenantRowSecurityTestCase(unittest.TestCase):
 
     def test_startup_check_refuses_missing_changed_or_added_policies(self) -> None:
         damage = {
-            "group_management_delete on group_members": (
+            ("group_management_delete", "group_members"): (
                 "DROP POLICY group_management_delete ON group_members"
             ),
-            "tenant_isolation on jobs": "ALTER POLICY tenant_isolation ON jobs USING (true)",
-            "thing_sharing on thing_credentials": (
+            ("tenant_isolation", "panel_data"): (
+                "ALTER POLICY tenant_isolation ON panel_data USING (true)"
+            ),
+            ("thing_sharing", "thing_credentials"): (
                 "ALTER POLICY thing_sharing ON thing_credentials WITH CHECK (true)"
             ),
-            "everyone on panels": "CREATE POLICY everyone ON panels USING (true)",
+            ("everyone", "panels"): "CREATE POLICY everyone ON panels USING (true)",
         }
         url = os.environ["WOTBOT_TEST_DATABASE_URL"]
-        for policy, statement in damage.items():
+        for (name, table), statement in damage.items():
+            policy = f"{name} on {table}"
             with self.subTest(policy), psycopg.connect(url) as connection:
                 connection.execute(statement)
                 connection.commit()
@@ -214,7 +224,10 @@ class TenantRowSecurityTestCase(unittest.TestCase):
                     with self.assertRaisesRegex(TenantIsolationError, f": {policy}\\."):
                         verify_tenant_isolation(get_sqlalchemy_engine())
                 finally:
-                    self._restore_policies()
+                    connection.execute(f"DROP POLICY IF EXISTS {name} ON {table}")
+                    if name != "everyone":
+                        connection.execute(_baseline(f"CREATE POLICY {name} ON public.{table} "))
+                    connection.commit()
                 verify_tenant_isolation(get_sqlalchemy_engine())
 
     def test_startup_check_refuses_missing_or_changed_functions(self) -> None:
@@ -235,17 +248,13 @@ class TenantRowSecurityTestCase(unittest.TestCase):
                     ):
                         verify_tenant_isolation(get_sqlalchemy_engine())
                 finally:
-                    self._restore_policies()
+                    connection.execute(
+                        _baseline(f"CREATE FUNCTION public.{signature}").replace(
+                            "CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1
+                        )
+                    )
+                    connection.commit()
                 verify_tenant_isolation(get_sqlalchemy_engine())
-
-    def _restore_policies(self) -> None:
-        _close_cached_handles()
-        with psycopg.connect(os.environ["WOTBOT_TEST_DATABASE_URL"], autocommit=True) as connection:
-            reset_tenants(connection)
-        command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
-        with psycopg.connect(os.environ["WOTBOT_TEST_DATABASE_URL"], autocommit=True) as connection:
-            connection.execute("DROP POLICY IF EXISTS everyone ON panels")
-        command.upgrade(_alembic_config(), "head")
 
 
 class DatabaseRoleTestCase(unittest.TestCase):
@@ -265,7 +274,7 @@ class DatabaseRoleTestCase(unittest.TestCase):
                 connection.execute(f"CREATE ROLE \"{name}\" LOGIN PASSWORD 'secret'")
                 connection.execute(f'CREATE DATABASE "{name}"')
                 # Not the owner of everything in its schema, and not allowed to
-                # create roles: an administrator did what the README says.
+                # create roles: an administrator did what docs/administration/tenants.md says.
                 connection.execute(f'CREATE ROLE "wotbot_app_{name}" NOLOGIN')
                 connection.execute(f'GRANT "wotbot_app_{name}" TO "{name}"')
         for name in self.NAMES:
@@ -322,8 +331,12 @@ class DatabaseRoleTestCase(unittest.TestCase):
     def test_embeddings_may_have_more_dimensions_than_an_index(self) -> None:
         os.environ["SEARCH_VECTOR_DIMENSIONS"] = "3072"
         self._install(self.NAMES[0])
-        command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
-        command.upgrade(_alembic_config(), "head")
+        with self._connect(self.server.set(database=self.NAMES[0])) as connection:
+            size = connection.execute(
+                "SELECT atttypmod FROM pg_attribute "
+                "WHERE attrelid = 'search_index_chunks'::regclass AND attname = 'embedding'"
+            ).fetchone()[0]
+        self.assertEqual(size, 3072)
 
     def test_migration_says_what_an_administrator_has_to_do(self) -> None:
         name = self.NAMES[0]

@@ -14,18 +14,22 @@ async function handle(request: NextRequest) {
     return NextResponse.json({ detail: 'Invalid tenant ID' }, { status: 400 });
   }
   if (method === 'GET') {
-    const [tenants, profiles] = await Promise.all(
-      [id ? '/tenants/' + id : '/tenants', '/inference-profiles'].map((path) =>
-        wotFetch(path, { headers, cache: 'no-store' }),
-      ),
+    const [tenants, profiles, features] = await Promise.all(
+      [
+        id ? '/tenants/' + id : '/tenants',
+        '/inference-profiles',
+        '/deployment-features',
+      ].map((path) => wotFetch(path, { headers, cache: 'no-store' })),
     );
     if (!tenants.ok) return tenants;
     if (!profiles.ok) return profiles;
+    if (!features.ok) return features;
     return NextResponse.json({
       ...(id
         ? { tenant: await tenants.json() }
         : { tenants: (await tenants.json()).items }),
       profiles: (await profiles.json()).items,
+      unavailable: (await features.json()).unavailable,
     });
   }
   const response = await wotFetch(

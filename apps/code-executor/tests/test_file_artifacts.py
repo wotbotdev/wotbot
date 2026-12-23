@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from code_executor.api.app import app
 from code_executor.file_artifacts import FileArtifacts
 from code_executor.models.settings import Settings
-from code_executor.session_pool import SessionPool
+from code_executor.runner import Runner
 
 
 class FileArtifactsTest(unittest.TestCase):
@@ -101,7 +101,9 @@ class FileArtifactsTest(unittest.TestCase):
         published_at = time.time()
         descriptor = self.store.publish(self.run, [staged])[0]
         self.assertGreaterEqual(
-            self.store.path(staged["id"]).stat().st_mtime, published_at
+            # Linux stamps files with a clock that can lag by a few milliseconds.
+            self.store.path(staged["id"]).stat().st_mtime,
+            published_at - 0.1,
         )
         self.assertEqual(descriptor["ttl_seconds"], 120)
 
@@ -120,7 +122,7 @@ class FileArtifactsTest(unittest.TestCase):
         reopened = FileArtifacts(settings)
         descriptor = reopened.describe(staged["id"])
         self.assertEqual(descriptor["ttl_seconds"], 604800)
-        SessionPool(settings).cleanup_old_artifacts()
+        Runner(settings).cleanup()
         self.assertEqual(reopened.path(staged["id"]).read_bytes(), b"persist")
         self.assertEqual(descriptor["sha256"], original["sha256"])
         self.assertEqual(file.stat().st_mtime, modified)
@@ -146,47 +148,38 @@ class FileArtifactsTest(unittest.TestCase):
 
 
 class FileExecutionTest(unittest.IsolatedAsyncioTestCase):
-    async def test_success_failure_timeout_and_worker_death(self):
-        # Warm imports/font caches before the short execution watchdog starts.
-        from code_executor.execution_environment import ExecutionEnvironment
-
-        with tempfile.TemporaryDirectory() as warm:
-            ExecutionEnvironment(warm, "http://unused")
+    async def test_success_failure_timeout_and_a_run_that_dies(self):
         with tempfile.TemporaryDirectory() as root:
             settings = Settings(
                 _env_file=None, artifacts_dir=root, execution_timeout_seconds=2
             )
-            pool = SessionPool(settings)
+            runner = Runner(settings)
             try:
-                first = await pool.execute(
+                first = await runner.execute(
                     "files", "save_artifact('x,y\\r\\n1,2\\r\\n', filename='data.csv')"
                 )
                 self.assertTrue(first["ok"])
                 self.assertEqual(len(first["files"]), 1)
                 self.assertEqual(first["stdout"], "")
                 identity = first["files"][0]["id"]
-                for code, lost_result in [
+                for code, error in [
                     (
                         "save_artifact('failed', filename='fail.txt'); raise ValueError('failed')",
-                        False,
+                        "ValueError: failed",
                     ),
                     (
                         "save_artifact('timeout', filename='timeout.txt'); import time; time.sleep(10)",
-                        True,
+                        "timed out after 2 seconds",
                     ),
                     (
                         "save_artifact('exit', filename='exit.txt'); import os; os._exit(1)",
-                        True,
+                        "ended unexpectedly",
                     ),
                 ]:
-                    if lost_result:
-                        with self.assertRaises(RuntimeError):
-                            await pool.execute("files", code)
-                    else:
-                        result = await pool.execute("files", code)
-                        self.assertFalse(result["ok"])
-                        self.assertEqual(result["error"], "ValueError: failed")
-                        self.assertEqual(result["files"], [])
+                    result = await runner.execute("files", code)
+                    self.assertFalse(result["ok"])
+                    self.assertIn(error, result["error"])
+                    self.assertEqual(result["files"], [])
                     self.assertEqual(
                         [p.name for p in (Path(root) / ".files").iterdir()], [identity]
                     )
@@ -196,28 +189,28 @@ class FileExecutionTest(unittest.IsolatedAsyncioTestCase):
                     b"x,y\r\n1,2\r\n",
                 )
             finally:
-                await pool.shutdown_all()
+                await runner.close()
 
     async def test_concurrent_and_cancelled_runs_do_not_publish_partial_files(self):
         import asyncio
 
         with tempfile.TemporaryDirectory() as root:
-            pool = SessionPool(
+            runner = Runner(
                 Settings(
                     _env_file=None, artifacts_dir=root, execution_timeout_seconds=5
                 )
             )
             try:
                 first, second = await asyncio.gather(
-                    pool.execute(
+                    runner.execute(
                         "queue",
                         "import time; time.sleep(0.1); save_artifact('first', filename='same.txt')",
                     ),
-                    pool.execute(
+                    runner.execute(
                         "queue", "save_artifact('second', filename='same.txt')"
                     ),
                 )
-                store = FileArtifacts(pool._settings)
+                store = FileArtifacts(runner._settings)
                 self.assertEqual(
                     store.path(first["files"][0]["id"]).read_bytes(), b"first"
                 )
@@ -225,7 +218,7 @@ class FileExecutionTest(unittest.IsolatedAsyncioTestCase):
                     store.path(second["files"][0]["id"]).read_bytes(), b"second"
                 )
                 cancelled = asyncio.create_task(
-                    pool.execute(
+                    runner.execute(
                         "queue",
                         "save_artifact('cancelled', filename='cancelled.txt'); import time; time.sleep(0.2)",
                     )
@@ -236,11 +229,11 @@ class FileExecutionTest(unittest.IsolatedAsyncioTestCase):
                     await cancelled
                 self.assertEqual(len(list((Path(root) / ".files").iterdir())), 2)
                 self.assertEqual(list((Path(root) / ".staging").iterdir()), [])
-                last = await pool.execute(
+                last = await runner.execute(
                     "queue", "save_artifact('last', filename='last.txt')"
                 )
                 self.assertEqual(
                     store.path(last["files"][0]["id"]).read_bytes(), b"last"
                 )
             finally:
-                await pool.shutdown_all()
+                await runner.close()

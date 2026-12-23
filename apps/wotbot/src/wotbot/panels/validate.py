@@ -357,9 +357,10 @@ def validate_panel(
     """Problems that would make this panel silently fail, in reading order.
 
     `thing_affordances` maps a thing id to its Thing Description affordances
-    (``{"properties": [...], "actions": [...], "events": [...]}``). Only ids
-    present are checked, so a registry lookup that failed for its own reasons
-    never turns into a complaint about the panel.
+    (``{"properties": [...], "actions": [...], "events": [...]}``), optionally
+    with ``"readOnlyProperties"``. Only ids present are checked, so a registry
+    lookup that failed for its own reasons never turns into a complaint about
+    the panel.
     """
     declared = [capability for capability in capabilities if capability.get("thingId")]
     parsed = [(script, _parse_js(script.source)) for script in extract_scripts(html)]
@@ -368,7 +369,7 @@ def validate_panel(
     problems.extend(_integrity_problems(html))
     problems.extend(_syntax_problems(parsed))
     problems.extend(_capability_problems(declared, thing_affordances or {}))
-    problems.extend(_bridge_call_problems(parsed, declared))
+    problems.extend(_bridge_call_problems(parsed, declared, thing_affordances or {}))
     problems.extend(_egress_problems(parsed))
     return problems
 
@@ -611,6 +612,18 @@ def _syntax_problems(parsed: list[tuple[PanelScript, Tree]]) -> list[str]:
     return problems
 
 
+def read_only_properties(document: Mapping[str, Any]) -> list[str]:
+    """The properties a Thing Description marks ``readOnly``: no form writes them."""
+    properties = document.get("properties")
+    if not isinstance(properties, Mapping):
+        return []
+    return sorted(
+        name
+        for name, schema in properties.items()
+        if isinstance(schema, Mapping) and schema.get("readOnly") is True
+    )
+
+
 def _capability_problems(
     declared: list[Mapping[str, Any]],
     thing_affordances: Mapping[str, Mapping[str, Iterable[str]]],
@@ -624,7 +637,21 @@ def _capability_problems(
         ops = list(capability.get("ops") or [])
         available = {kind: sorted(set(known.get(kind) or ())) for kind in _AFFORDANCE_KINDS}
         expected = sorted({_OP_AFFORDANCE_KIND[op] for op in ops if op in _OP_AFFORDANCE_KIND})
+        read_only = set(known.get("readOnlyProperties") or ())
         for name in capability.get("affordances") or []:
+            if "writeProperty" in ops and name in read_only:
+                actions = available["actions"]
+                problems.append(
+                    f"'{name}' on {thing_id} is read-only, so writeProperty on it always "
+                    "fails and a control that writes it does nothing. Declare only "
+                    "readProperty or observeProperty for it"
+                    + (
+                        f", and change it through one of its actions ({', '.join(actions)})."
+                        if actions
+                        else "; the Thing offers no way to change it."
+                    )
+                )
+                continue
             if any(name in available[kind] for kind in expected):
                 continue
             elsewhere = [kind for kind in _AFFORDANCE_KINDS if name in available[kind]]
@@ -651,15 +678,34 @@ def _capability_problems(
 def _bridge_call_problems(
     parsed: list[tuple[PanelScript, Tree]],
     declared: list[Mapping[str, Any]],
+    known: Mapping[str, Mapping[str, Iterable[str]]],
 ) -> list[str]:
     problems = []
     seen: set[tuple[str, str, str]] = set()
+    explicit_writes = {
+        (cap["thingId"], name)
+        for cap in declared
+        if "writeProperty" in (cap.get("ops") or ())
+        for name in cap.get("affordances") or ()
+    }
     for _script, tree in parsed:
         for op, thing_id, name in _bridge_calls(tree):
             if (op, thing_id, name) in seen:
                 continue
             seen.add((op, thing_id, name))
-            if _is_allowed(declared, op, thing_id, name):
+            if interaction_allowed(declared, op, thing_id, name):
+                # Empty lists permit any name. Check concrete writes that
+                # were not already checked as explicit declarations.
+                if (
+                    op == "writeProperty"
+                    and name in (known.get(thing_id, {}).get("readOnlyProperties") or ())
+                    and (thing_id, name) not in explicit_writes
+                ):
+                    problems.extend(
+                        _capability_problems(
+                            [{"thingId": thing_id, "ops": [op], "affordances": [name]}], known
+                        )
+                    )
                 continue
             problems.append(
                 f"The panel calls wot.{op}('{thing_id}', '{name}') but no declared "
@@ -723,8 +769,8 @@ def _string_literal(node: Node) -> str | None:
     return _text(fragments[0])
 
 
-def _is_allowed(
-    declared: list[Mapping[str, Any]],
+def interaction_allowed(
+    declared: Iterable[Mapping[str, Any]],
     op: str,
     thing_id: str,
     name: str,

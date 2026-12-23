@@ -1,10 +1,10 @@
 """Shared document wrapper for generated WoT mini-interfaces.
 
-Both ephemeral panels (the ``create_web_interface`` tool) and pinned panels
+Both ephemeral panels (the ``create_web_interface`` tool) and saved panels
 (the ``panels`` resource render route) wrap the agent's raw body markup into a
 standalone document here. The ``window.wot`` bridge is inlined rather than loaded
 via ``<script src>`` so the panel's isolated origin needs no bridge endpoint and
-pinned panels remain self-contained.
+saved panels remain self-contained.
 """
 
 from __future__ import annotations

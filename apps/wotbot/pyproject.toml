@@ -1,12 +1,12 @@
 [project]
 name = "wotbot"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 description = "A LangChain-powered Web of Things agent with device registry integration"
 requires-python = ">=3.12"
 dependencies = [
     "a2a-sdk[http-server]>=1.0.3,<1.1",
-    "mcp>=2.1.1,<3",
+    "mcp>=2.4,<3",
     "langchain>=0.3",
     "langchain-openai>=1.1",
     "langgraph>=0.4",
@@ -32,10 +32,6 @@ dependencies = [
     "psycopg[binary,pool]>=3.2,<4",
     "sqlalchemy>=2,<3",
     "alembic>=1.18,<2",
-    # taskiq-redis 1.2 imports compatibility helpers removed in taskiq 0.13.
-    "taskiq>=0.12.6,<0.13",
-    "taskiq-redis>=1.2,<2",
-    "pycron>=3.2,<4",
     "python-dotenv>=1.0",
     "pyshacl>=0.31,<1",
     "pyyaml>=6,<7",
@@ -83,6 +79,7 @@ packages = ["src/wotbot"]
 # installed wheel. The ``env.py`` and ``versions/*.py`` ship as package code.
 "src/wotbot/alembic.ini" = "wotbot/alembic.ini"
 "src/wotbot/migrations/script.py.mako" = "wotbot/migrations/script.py.mako"
+"src/wotbot/migrations/versions/0001_initial.sql" = "wotbot/migrations/versions/0001_initial.sql"
 
 [tool.ruff]
 target-version = "py312"
@@ -100,6 +97,9 @@ ignore = ["TRY004"]
 "src/wotbot/agent/nodes.py" = ["UP045"]
 # FastAPI evaluates Depends() declarations at import time by design.
 "src/wotbot/**/router.py" = ["B008"]
+"src/wotbot/users/group_router.py" = ["B008"]
+"src/wotbot/catalog/addressing.py" = ["B008"]
+"src/wotbot/catalog/rights.py" = ["B008"]
 "src/wotbot/**/routes.py" = ["B008"]
 "src/wotbot/api/wot_runtime.py" = ["B008"]
 "src/wotbot/auth/dependencies.py" = ["B008"]
@@ -107,8 +107,8 @@ ignore = ["TRY004"]
 # failures into stable API results or keep long-running consumers alive.
 "src/wotbot/agent/tools/*.py" = ["BLE001"]
 "src/wotbot/agent_api/*.py" = ["BLE001", "S112"]
+"src/wotbot/core/stream_runtime.py" = ["BLE001"]
 "src/wotbot/core/sse.py" = ["BLE001", "S110"]
-"src/wotbot/jobs/**/*.py" = ["BLE001"]
 "src/wotbot/mcp/server.py" = ["BLE001"]
 "src/wotbot/media/*.py" = ["BLE001"]
 "src/wotbot/rdf/*.py" = ["BLE001"]
@@ -116,8 +116,9 @@ ignore = ["TRY004"]
 "src/wotbot/virtual_things/enrichment.py" = ["BLE001"]
 "src/wotbot/virtual_things/validator.py" = ["BLE001"]
 "src/wotbot/workers/thing_indexer.py" = ["BLE001"]
+# Nested blocks show which person or tenant a step acts for.
+"tests/**/*.py" = ["SIM117"]
 # These tests intentionally execute generated sandbox/handler code.
-"tests/test_jobs_taskiq.py" = ["S102"]
 "tests/test_virtual_thing_handler.py" = ["S102"]
 "tests/test_virtual_things.py" = ["S102"]
 

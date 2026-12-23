@@ -23,8 +23,8 @@ from wotbot.core.time import utc_now
 from wotbot.tenants.models import Tenant  # noqa: F401  (FK target must be mapped)
 from wotbot.tenants.orm import TenantScoped
 
-# Nobody can ask the provider about someone who is not signed in. So API keys
-# and jobs of those who joined by the tenant's rule pause after this long
+# Nobody can ask the provider about someone who is not signed in. So the API
+# keys of those who joined by the tenant's rule pause after this long
 # without an answer, and go on when they sign in again.
 PAUSE_AFTER = timedelta(days=30)
 
@@ -96,17 +96,19 @@ class UserAccount(TenantScoped, Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When the provider last said that they may be here; None if it last said no.
     login_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the provider issued the newest claims applied here (their ``iat``).
+    login_claims_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @property
     def pauses_at(self) -> datetime | None:
-        """When their keys and jobs pause unless they sign in; None if not by time."""
+        """When their keys pause unless they sign in; None if not by time."""
         if not self.joined_automatically or self.login_confirmed_at is None:
             return None
         return self.login_confirmed_at + PAUSE_AFTER
 
     @property
     def is_paused(self) -> bool:
-        """Whether their API keys and jobs wait for their next sign-in."""
+        """Whether their API keys wait for their next sign-in."""
         if not self.joined_automatically:
             return False
         return self.pauses_at is None or self.pauses_at <= utc_now()
@@ -183,7 +185,7 @@ class UserRecord:
     # False until the first login binds an OIDC identity.
     signed_in: bool = False
     joined_automatically: bool = False
-    # Whether their API keys and jobs are paused, and when that would happen.
+    # Whether their API keys are paused, and when that would happen.
     is_paused: bool = False
     pauses_at: datetime | None = None
 

@@ -1,0 +1,50 @@
+site_name: WoTBot
+site_description: An assistant for the Web of Things
+site_url: https://wotbotdev.github.io/wotbot/
+repo_url: https://github.com/wotbotdev/wotbot
+edit_uri: edit/main/docs/
+theme:
+  name: readthedocs
+exclude_docs: requirements.txt
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+markdown_extensions:
+  - toc:
+      permalink: true
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Concepts: concepts.md
+  - Integrations:
+      - A2A and MCP: integrations/a2a-mcp.md
+      - Thing API: integrations/thing-api.md
+      - External discovery: integrations/discovery.md
+      - Delegated calls: integrations/delegation.md
+  - Panels:
+      - Data attachments: panels/data.md
+      - Browser validation: panels/validation.md
+  - Administration:
+      - Tenants: administration/tenants.md
+      - Users and permissions: administration/users.md
+      - Sharing and groups: administration/sharing.md
+      - Sign-in: administration/sign-in.md
+  - Deployment:
+      - Deployment build: deployment/build.md
+      - Optional services: deployment/minimal.md
+      - Upgrading to 0.4.0: deployment/upgrading-to-0.4.md
+      - OIDC providers and Dex: deployment/oidc.md
+      - Customer domains: deployment/customer-domains.md
+      - Model settings: deployment/models.md
+      - Security boundary: deployment/security.md
+  - Development:
+      - Overview: development/index.md
+      - WoTBot service: development/wotbot.md
+      - UI: development/ui.md
+      - Code executor: development/code-executor.md
+      - WoT runtime: development/wot-runtime.md
+      - Virtual servient: development/virtual-servient.md
+      - Panel browser tests: development/panel-tests.md
+      - Execution model: development/execution-model.md

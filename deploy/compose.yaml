@@ -1,6 +1,6 @@
 services:
   wotbot:
-    image: &wotbot-image ${WOTBOT_IMAGE:-localhost/wotbot:0.3.0}
+    image: &wotbot-image ${WOTBOT_IMAGE:-localhost/wotbot:0.4.0}
     env_file: ../.env
     command: ["wotbot", "serve"]
     volumes:
@@ -8,13 +8,18 @@ services:
     environment:
       CODE_EXECUTOR_URL: "http://code-executor:8888"
       PANEL_VALIDATOR_URL: "http://panel-validator:8919"
-      JOB_RUNNER_URL: "http://wotbot:8123"
-      REDIS_URL: "redis://valkey:6379"
+      REDIS_URL: "${REDIS_URL:-redis://valkey:6379}"
       WOT_RUNTIME_URL: "http://wot-runtime:3003"
       REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://wotbot:8123}"
+      # The same switches set the number of containers below.
+      PANELS_ENABLED: "${PANELS_ENABLED:-1}"
+      CODE_EXECUTION_ENABLED: "${CODE_EXECUTION_ENABLED:-1}"
+      VIRTUAL_THINGS_ENABLED: "${VIRTUAL_THINGS_ENABLED:-1}"
+      RDF_ENABLED: "${RDF_ENABLED:-1}"
+    # Compose does not wait for services with 0 replicas.
     depends_on:
       panel-validator:
-        condition: service_healthy
+        condition: service_started
       postgres:
         condition: service_healthy
       valkey:
@@ -32,56 +37,12 @@ services:
       - sandbox
     restart: unless-stopped
 
-  job-worker:
-    image: *wotbot-image
-    env_file: ../.env
-    # The worker also hosts the WoT event consumer (formerly the standalone
-    # job-events service), so it needs the WoT stream + consumer-group settings.
-    command: ["wotbot", "job-worker"]
-    environment:
-      CODE_EXECUTOR_URL: "http://code-executor:8888"
-      PANEL_VALIDATOR_URL: "http://panel-validator:8919"
-      REDIS_URL: "redis://valkey:6379"
-      WOT_RUNTIME_URL: "http://wot-runtime:3003"
-      REGISTRY_PUBLIC_URL: "${REGISTRY_PUBLIC_URL:-http://wotbot:8123}"
-    depends_on:
-      panel-validator:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-      code-executor:
-        condition: service_started
-      wot-runtime:
-        condition: service_healthy
-    networks:
-      - backend-isolated
-      - egress-api
-      - sandbox
-    restart: unless-stopped
-
-  job-scheduler:
-    image: *wotbot-image
-    env_file: ../.env
-    command: ["wotbot", "job-scheduler"]
-    # The scheduler reads schedules from Redis only; the API process keeps Redis in
-    # sync with the jobs database, so this container does not need Postgres.
-    environment:
-      REDIS_URL: "redis://valkey:6379"
-    depends_on:
-      valkey:
-        condition: service_healthy
-    networks:
-      - backend-isolated
-    restart: unless-stopped
-
   thing-indexer:
     image: *wotbot-image
     env_file: ../.env
     command: ["wotbot", "thing-indexer"]
     environment:
-      REDIS_URL: "redis://valkey:6379"
+      REDIS_URL: "${REDIS_URL:-redis://valkey:6379}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -96,10 +57,12 @@ services:
     image: *wotbot-image
     env_file: ../.env
     command: ["wotbot", "rdf-service"]
+    deploy:
+      replicas: ${RDF_ENABLED:-1}
     volumes:
       - rdf-data:/data/rdf
     environment:
-      REDIS_URL: "redis://valkey:6379"
+      REDIS_URL: "${REDIS_URL:-redis://valkey:6379}"
       RDF_STORE_PATH: "/data/rdf"
     depends_on:
       postgres:
@@ -118,14 +81,13 @@ services:
     restart: unless-stopped
 
   ui:
-    image: ${UI_IMAGE:-localhost/wotbot-ui:0.3.0}
+    image: ${UI_IMAGE:-localhost/wotbot-ui:0.4.0}
     env_file: ../.env
     ports:
       - "3000:3000"
     environment:
       NEXT_PUBLIC_API_URL: "http://localhost:8123"
       WOTBOT_URL: "http://wotbot:8123"
-      JOB_RUNNER_URL: "http://wotbot:8123"
       WOT_API_URL: "http://wotbot:8123/api"
       HOSTNAME: "0.0.0.0"
     depends_on:
@@ -162,6 +124,7 @@ services:
       # Relative to Compose's project directory (the root Compose entrypoint).
       - seccomp=${PANEL_VALIDATOR_SECCOMP_PROFILE:-./deploy/panel-validator-seccomp.json}
     deploy:
+      replicas: ${PANELS_ENABLED:-1}
       resources:
         limits:
           cpus: '1.00'
@@ -173,17 +136,17 @@ services:
     restart: unless-stopped
 
   code-executor:
-    image: ${CODE_EXECUTOR_IMAGE:-localhost/wotbot-code-executor:0.3.0}
+    image: ${CODE_EXECUTOR_IMAGE:-localhost/wotbot-code-executor:0.4.0}
     # Executed code shares this container with the server. So it gets no
     # env_file and no init process: nothing in it may hold more than the
     # settings below. The server hides its own environment from executed code
-    # and reaps the workers it starts.
+    # and reaps the processes it starts.
     volumes:
       - executor-artifacts:/tmp/code-executor-artifacts
     read_only: true
     tmpfs:
       - /tmp:size=100M
-    # The server starts each session as a Unix user of its own, so code of one
+    # The server starts each run as a Unix user of its own, so code of one
     # tenant cannot reach the files or processes of another. Only the server
     # has these capabilities; executed code has none and cannot gain any.
     user: "0:0"
@@ -199,11 +162,13 @@ services:
     security_opt:
       - no-new-privileges:true
     deploy:
+      replicas: ${CODE_EXECUTION_ENABLED:-1}
       resources:
         limits:
-          cpus: '0.50'
-          memory: 1024M
-          pids: 64
+          cpus: "${CODE_EXECUTOR_CPUS:-0.50}"
+          memory: "${CODE_EXECUTOR_MEMORY:-1024M}"
+          # MAX_CONCURRENT_RUNS times RUN_MAX_PROCESSES, plus the server itself.
+          pids: ${CODE_EXECUTOR_PIDS:-320}
     # Only its callers, not the database, Valkey or the WoT runtime.
     networks:
       - sandbox
@@ -211,8 +176,13 @@ services:
       # From the shell or Compose's own .env, not from an env_file as elsewhere.
       INTERNAL_API_KEY: "${INTERNAL_API_KEY:?Set it in .env and start Compose with --env-file .env}"
       ISOLATE_SESSIONS: "true"
-      IDLE_TIMEOUT_SECONDS: "1800"
-      MAX_SESSIONS: "50"
+      MAX_CONCURRENT_RUNS: "${MAX_CONCURRENT_RUNS:-8}"
+      RESERVED_HANDLER_RUNS: "${RESERVED_HANDLER_RUNS:-2}"
+      RUN_WAIT_SECONDS: "${RUN_WAIT_SECONDS:-5}"
+      RUN_MEMORY_MB: "${RUN_MEMORY_MB:-512}"
+      RUN_MAX_PROCESSES: "${RUN_MAX_PROCESSES:-32}"
+      SAVED_DATA_MAX_BYTES: "${SAVED_DATA_MAX_BYTES:-268435456}"
+      SAVED_DATA_TTL_SECONDS: "${SAVED_DATA_TTL_SECONDS:-604800}"
       LOG_LEVEL: "INFO"
       # Code reaches devices through WoTBot, with a token per execution.
       WOTBOT_URL: "http://wotbot:8123"
@@ -227,6 +197,8 @@ services:
 
   valkey:
     image: valkey/valkey:8-alpine
+    deploy:
+      replicas: ${BUNDLED_VALKEY:-1}
     volumes:
       - valkey-data:/data
     healthcheck:
@@ -240,6 +212,8 @@ services:
 
   postgres:
     image: pgvector/pgvector:0.8.2-pg17
+    deploy:
+      replicas: ${BUNDLED_POSTGRES:-1}
     environment:
       POSTGRES_DB: "${POSTGRES_DB:-wotbot}"
       POSTGRES_USER: "${POSTGRES_USER:-wotbot}"
@@ -256,7 +230,7 @@ services:
     restart: unless-stopped
 
   wot-runtime:
-    image: ${WOT_RUNTIME_IMAGE:-localhost/wotbot-wot-runtime:0.3.0}
+    image: ${WOT_RUNTIME_IMAGE:-localhost/wotbot-wot-runtime:0.4.0}
     env_file: ../.env
     depends_on:
       valkey:
@@ -276,12 +250,14 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "3003"
-      REDIS_URL: redis://valkey:6379
+      REDIS_URL: "${REDIS_URL:-redis://valkey:6379}"
       REGISTRY_URL: http://wotbot:8123
 
   virtual-servient:
-    image: ${VIRTUAL_SERVIENT_IMAGE:-localhost/wotbot-virtual-servient:0.3.0}
+    image: ${VIRTUAL_SERVIENT_IMAGE:-localhost/wotbot-virtual-servient:0.4.0}
     env_file: ../.env
+    deploy:
+      replicas: ${VIRTUAL_THINGS_ENABLED:-1}
     depends_on:
       valkey:
         condition: service_healthy
@@ -303,7 +279,7 @@ services:
       WOT_HOST: "0.0.0.0"
       WOT_PORT: "3014"
       VIRTUAL_SERVIENT_PUBLIC_URL: "http://virtual-servient:3014"
-      REDIS_URL: redis://valkey:6379
+      REDIS_URL: "${REDIS_URL:-redis://valkey:6379}"
       REGISTRY_URL: http://wotbot:8123
       VIRTUAL_SERVIENT_REGISTRY_TOKEN: "${VIRTUAL_SERVIENT_REGISTRY_TOKEN:-${WOT_RUNTIME_REGISTRY_TOKEN:-}}"
 

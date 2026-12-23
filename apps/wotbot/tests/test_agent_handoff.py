@@ -11,6 +11,7 @@ import unittest
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
+from langgraph.graph import END
 from langgraph.types import Command
 
 from wotbot.agent.builder import build_graph
@@ -19,7 +20,7 @@ from wotbot.agent.tools.route_to import make_route_to_tool
 
 pytestmark = pytest.mark.usefixtures("no_tenant_guidance")
 
-_ACTION_LLM_NODES = {"control_llm", "analysis_llm", "jobs_llm", "virtual_things_llm"}
+_ACTION_LLM_NODES = {"things_llm", "analysis_llm", "virtual_things_llm"}
 
 
 def _enable_log_capture(logger_name: str) -> None:
@@ -46,8 +47,7 @@ def _local_tools() -> list:
 class DispatchNodeTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.dispatch = make_dispatch_node(
-            {"analysis": "analysis_llm", "control": "control_llm"},
-            finish_node="device_summary",
+            {"analysis": "analysis_llm", "things": "things_llm"},
         )
 
     def test_routes_to_requested_branch_and_clears_field(self) -> None:
@@ -68,10 +68,10 @@ class DispatchNodeTestCase(unittest.TestCase):
         with self.assertLogs("wotbot.agent.nodes", level="INFO") as logs:
             result = self.dispatch({})
 
-        self.assertEqual(result.goto, "device_summary")
+        self.assertEqual(result.goto, END)
         self.assertEqual(result.update, {"next": None})
         output = "\n".join(logs.output)
-        self.assertIn("Agent handoff dispatch fallthrough resolved=device_summary", output)
+        self.assertIn(f"Agent handoff dispatch fallthrough resolved={END}", output)
 
     def test_finishes_on_unknown_target(self) -> None:
         _enable_log_capture("wotbot.agent.nodes")
@@ -79,12 +79,10 @@ class DispatchNodeTestCase(unittest.TestCase):
         with self.assertLogs("wotbot.agent.nodes", level="WARNING") as logs:
             result = self.dispatch({"next": "bogus"})
 
-        self.assertEqual(result.goto, "device_summary")
+        self.assertEqual(result.goto, END)
         self.assertEqual(result.update, {"next": None})
         output = "\n".join(logs.output)
-        self.assertIn(
-            "Agent handoff target unknown requested=bogus resolved=device_summary", output
-        )
+        self.assertIn(f"Agent handoff target unknown requested=bogus resolved={END}", output)
 
 
 class RouteToToolTestCase(unittest.TestCase):
@@ -159,15 +157,17 @@ class GraphWiringTestCase(unittest.TestCase):
     def test_flag_off_has_no_dispatch_node(self) -> None:
         nodes = self._build(handoff_enabled=False).get_graph().nodes
         self.assertNotIn("dispatch", nodes)
+        self.assertNotIn("device_summary", nodes)
 
     def test_flag_on_adds_dispatch_node(self) -> None:
         nodes = self._build(handoff_enabled=True).get_graph().nodes
         self.assertIn("dispatch", nodes)
+        self.assertNotIn("device_summary", nodes)
 
 
 class HandoffExecutionTestCase(unittest.IsolatedAsyncioTestCase):
-    async def test_control_can_recover_into_analysis_with_code_tools(self) -> None:
-        llm = _ScriptedLLM(intent="control")
+    async def test_things_can_recover_into_analysis_with_code_tools(self) -> None:
+        llm = _ScriptedLLM(intent="things")
         graph = build_graph(
             llm=llm,
             registry_tools=[],
@@ -178,7 +178,7 @@ class HandoffExecutionTestCase(unittest.IsolatedAsyncioTestCase):
         result = await graph.ainvoke(
             {"messages": [HumanMessage(content="aggregate history and invoke a forecast model")]}
         )
-        self.assertEqual(llm.visited, ["control", "analysis"])
+        self.assertEqual(llm.visited, ["things", "analysis"])
         self.assertIsNone(result.get("next"))
         self.assertIn("analysis complete", [str(m.content) for m in result["messages"]])
 
@@ -234,15 +234,15 @@ class _NamedThingBoundLLM:
         self._tool_names = tool_names
 
     async def ainvoke(self, messages):
-        # Only the discovery branch is bound with discover_external; analysis
-        # finds the named Thing missing locally and hands off to discovery.
+        # Only the things branch is bound with discover_external; analysis
+        # finds the named Thing missing locally and hands off to things.
         if "discover_external" in self._tool_names:
-            self._parent.visited.append("discovery")
-            return AIMessage(content="discovery complete")
+            self._parent.visited.append("things")
+            return AIMessage(content="onboarding complete")
         self._parent.visited.append("analysis")
         return AIMessage(
             content="",
-            tool_calls=[{"name": "route_to", "args": {"intent": "discovery"}, "id": "call-1"}],
+            tool_calls=[{"name": "route_to", "args": {"intent": "things"}, "id": "call-1"}],
         )
 
 
@@ -251,8 +251,8 @@ class _NamedThingLLM(_ScriptedLLM):
         return _NamedThingBoundLLM(self, [t.name for t in tools])
 
 
-class DiscoveryHandoffTestCase(unittest.IsolatedAsyncioTestCase):
-    async def test_analysis_hands_off_to_discovery_for_a_missing_thing(self) -> None:
+class OnboardingHandoffTestCase(unittest.IsolatedAsyncioTestCase):
+    async def test_analysis_hands_off_to_things_for_a_missing_thing(self) -> None:
         llm = _NamedThingLLM(intent="analysis")
         graph = build_graph(
             llm=llm,
@@ -264,15 +264,24 @@ class DiscoveryHandoffTestCase(unittest.IsolatedAsyncioTestCase):
         result = await graph.ainvoke(
             {"messages": [HumanMessage(content="find the meter at the provider and analyse it")]}
         )
-        self.assertEqual(llm.visited, ["analysis", "discovery"])
+        self.assertEqual(llm.visited, ["analysis", "things"])
         self.assertIsNone(result.get("next"))
-        self.assertIn("discovery complete", [str(m.content) for m in result["messages"]])
+        self.assertIn("onboarding complete", [str(m.content) for m in result["messages"]])
 
-    def test_route_to_accepts_discovery(self) -> None:
-        command = make_route_to_tool().invoke(
-            {"name": "route_to", "args": {"intent": "discovery"}, "id": "c", "type": "tool_call"}
-        )
-        self.assertEqual(command.update["next"], "discovery")
+    def test_route_to_rejects_retired_intents(self) -> None:
+        for retired in ("control", "discovery", "chat"):
+            with self.subTest(intent=retired):
+                message = make_route_to_tool().invoke(
+                    {
+                        "name": "route_to",
+                        "args": {"intent": retired},
+                        "id": "c",
+                        "type": "tool_call",
+                    }
+                )
+                self.assertIsInstance(message, ToolMessage)
+                self.assertEqual(message.status, "error")
+                self.assertIn("'things', 'analysis' or 'virtual_things'", message.content)
 
 
 class _SelfHandoffBoundLLM:
@@ -315,9 +324,3 @@ class SelfHandoffTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Already in analysis", llm.seen)
         self.assertIsNone(result.get("next"))
         self.assertEqual(str(result["messages"][-1].content), "analysis complete")
-
-    def test_route_to_answers_a_self_handoff_without_setting_next(self) -> None:
-        command = make_route_to_tool("analysis").invoke(
-            {"name": "route_to", "args": {"intent": "analysis"}, "id": "c", "type": "tool_call"}
-        )
-        self.assertNotIn("next", command.update)

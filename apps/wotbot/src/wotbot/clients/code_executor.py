@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 # A run token outlives every attempt of its execution by this much, in case
 # revoking it fails; normally it is revoked as soon as the execution returns.
 _RUN_TOKEN_GRACE_SECONDS = 30
+# Waiting for a free place and starting the run come on top of its time limit.
+_EXECUTOR_GRACE_SECONDS = 20
 
 
 class CodeExecutionUncertainError(RuntimeError):
@@ -30,6 +32,10 @@ class CodeExecutionUncertainError(RuntimeError):
             "device actions; it was not automatically retried. Inspect current device state "
             "before deciding whether to run any part of the program again."
         )
+
+
+class CodeNotRunError(RuntimeError):
+    """The executor refused the program before running any of it."""
 
 
 def build_code_artifacts(images: list[str], plotly: list[str]) -> list[dict[str, Any]]:
@@ -60,6 +66,13 @@ def build_code_artifacts(images: list[str], plotly: list[str]) -> list[dict[str,
     return artifacts
 
 
+def _detail(response: httpx.Response) -> str:
+    try:
+        return str(response.json()["detail"])
+    except (ValueError, KeyError, TypeError):
+        return "The code executor is busy. Nothing was run."
+
+
 def format_code_execution_result(data: dict[str, Any]) -> dict[str, object]:
     stdout = str(data.get("stdout", "")).rstrip()
     raw_images = data.get("images", [])
@@ -79,16 +92,12 @@ def format_code_execution_result(data: dict[str, Any]) -> dict[str, object]:
         result["ok"] = data["ok"]
     if data.get("error"):
         result["error"] = data["error"]
-    deadline = data.get("available_data_until")
-    # A confirmed rollback returns the surviving inventory with a new deadline.
-    if (
-        data.get("available_data")
-        and not data.get("execution_uncertain")
-        and (data.get("ok") is True or (data.get("ok") is False and deadline is not None))
-    ):
-        result["available_data"] = data["available_data"]
-        if deadline is not None:
-            result["available_data_until"] = deadline
+    if "saved_data" in data:
+        # Also when empty: it then says that nothing is saved any more.
+        result["saved_data"] = data["saved_data"]
+        result["saved_data_until"] = data.get("saved_data_until")
+    if data.get("not_saved"):
+        result["not_saved"] = data["not_saved"]
     if stdout:
         result["stdout"] = stdout
     if artifacts:
@@ -148,37 +157,8 @@ class CodeExecutorClient:
         ):
             yield response
 
-    @asynccontextmanager
-    async def stream_artifact_view(self, identifier: str):
-        """An artifact as the chat shows it (Plotly figures rendered as HTML)."""
-        async with (
-            httpx.AsyncClient(timeout=self._settings.code_executor_timeout_seconds) as client,
-            client.stream(
-                "GET",
-                f"{self._base_url}/artifacts/{quote(identifier, safe='')}",
-                headers=self._read_headers(),
-            ) as response,
-        ):
-            yield response
-
-    async def artifact_owner(self, identifier: str) -> str | None:
-        """The tenant an artifact belongs to; None if there is no such artifact.
-
-        Only for callers that hold nothing but a random ID, as panel hosts do.
-        """
-        async with httpx.AsyncClient(
-            timeout=self._settings.code_executor_timeout_seconds
-        ) as client:
-            response = await client.get(
-                self._artifact_url(identifier, "owner"), headers=self._headers()
-            )
-        if response.status_code in (400, 404):
-            return None
-        response.raise_for_status()
-        return response.json()["owner"]
-
     async def delete_session(self, session_id: str) -> None:
-        """End a chat's code session; its variables and worker go away."""
+        """Stop what the conversation runs and delete the data it saved."""
         async with httpx.AsyncClient(
             timeout=self._settings.code_executor_timeout_seconds
         ) as client:
@@ -197,23 +177,6 @@ class CodeExecutorClient:
                     raise ValueError("Artifact exceeds content size limit")
                 content.extend(chunk)
             return bytes(content)
-
-    async def store_web_artifact(self, *, html: str) -> str:
-        """Persist a generated HTML interface and return its artifact filename."""
-        async with httpx.AsyncClient(
-            timeout=self._settings.code_executor_timeout_seconds
-        ) as client:
-            response = await client.post(
-                f"{self._base_url}/web-artifacts",
-                json={"html": html, "owner": self._owner()},
-                headers=self._headers(),
-            )
-            response.raise_for_status()
-            body = response.json()
-        filename = body.get("filename") if isinstance(body, dict) else None
-        if not isinstance(filename, str) or not filename:
-            raise RuntimeError("Code executor did not return a web artifact filename")
-        return filename
 
     def _run_token_ttl(self, timeout: float) -> timedelta:
         """Long enough for every attempt of one execution, including backoff."""
@@ -238,22 +201,34 @@ class CodeExecutorClient:
     async def execute(
         self,
         *,
-        session_id: str,
+        session_id: str | None,
         code: str,
         timeout_seconds: float | None = None,
+        nesting: int = 0,
     ) -> dict[str, Any]:
+        """Run code. Without a session it keeps no data for a later run.
+
+        ``nesting`` is the number of levels of computed virtual Things that the
+        code reads through. Each needs a run of its own while this one waits.
+        """
+        # The executor ends the run in time, so wait a little longer than that.
         timeout = (
             self._settings.code_executor_timeout_seconds
             if timeout_seconds is None
-            else timeout_seconds
+            else timeout_seconds + _EXECUTOR_GRACE_SECONDS
         )
+        limits = {"timeout_seconds": timeout_seconds, "nesting": nesting}
         from wotbot.tenants.policy import refresh
 
         (await refresh()).require("code_execution")
         wot_token = await self._issue_wot_token(timeout)
         try:
             return await self._execute(
-                session_id=session_id, code=code, timeout=timeout, wot_token=wot_token
+                session_id=session_id,
+                code=code,
+                timeout=timeout,
+                wot_token=wot_token,
+                limits=limits,
             )
         finally:
             if wot_token is not None:
@@ -261,7 +236,13 @@ class CodeExecutorClient:
                     await asyncio.to_thread(self._run_tokens.revoke, wot_token)
 
     async def _execute(
-        self, *, session_id: str, code: str, timeout: float, wot_token: str | None
+        self,
+        *,
+        session_id: str | None,
+        code: str,
+        timeout: float,
+        wot_token: str | None,
+        limits: dict[str, Any],
     ) -> dict[str, Any]:
         attempts = max(1, self._settings.code_executor_retry_attempts)
         base_backoff = max(0.0, self._settings.code_executor_retry_backoff_seconds)
@@ -277,6 +258,7 @@ class CodeExecutorClient:
                             "code": code,
                             "wot_token": wot_token,
                             "owner": self._owner(),
+                            **limits,
                         },
                         headers=self._headers(),
                     )
@@ -304,6 +286,8 @@ class CodeExecutorClient:
                 except (httpx.TransportError, httpx.DecodingError) as exc:
                     raise CodeExecutionUncertainError() from exc
                 except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code == 429:
+                        raise CodeNotRunError(_detail(exc.response)) from exc
                     if exc.response.status_code >= 500 or exc.response.status_code == 408:
                         raise CodeExecutionUncertainError() from exc
                     raise

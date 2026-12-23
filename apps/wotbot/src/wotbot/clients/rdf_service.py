@@ -6,7 +6,6 @@ from typing import Any
 
 import aiohttp
 
-from wotbot.clients._base import setting_value as _setting_value
 from wotbot.core.config import Settings
 from wotbot.tenants.thing_ids import internal_thing_id
 from wotbot.tenants.visibility import visible_thing_ids
@@ -67,28 +66,11 @@ def _decode_response_payload(status: int, text: str) -> dict[str, Any]:
 
 
 class RdfServiceClient:
-    def __init__(self, settings: Settings | Any) -> None:
-        self._base_url = str(
-            _setting_value(
-                settings,
-                "RDF_SERVICE_URL",
-                "rdf_service_url",
-                default="http://localhost:8124",
-            )
-        ).rstrip("/")
-        token = _setting_value(settings, "internal_api_key", "INTERNAL_API_KEY", default="")
+    def __init__(self, settings: Settings) -> None:
+        self._base_url = settings.rdf_service_url.rstrip("/")
+        token = settings.internal_api_key
         self._headers = {"Authorization": f"Bearer {token}"} if token else {}
-        self._timeout = aiohttp.ClientTimeout(
-            total=_setting_value(
-                settings,
-                "RDF_QUERY_TIMEOUT_SECONDS",
-                "rdf_query_timeout_seconds",
-                default=20,
-            )
-        )
-
-    async def health(self) -> dict[str, Any]:
-        return await self._request("GET", "/health")
+        self._timeout = aiohttp.ClientTimeout(total=settings.rdf_query_timeout_seconds)
 
     async def query(
         self,

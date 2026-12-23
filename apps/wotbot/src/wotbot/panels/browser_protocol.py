@@ -1,6 +1,11 @@
 """Limits and capability checks shared by both ends of the validation bridge."""
 
 MAX_READS = 20
+# One browser runs at a time. A request waits this long for its turn, and is
+# killed this long after it started.
+QUEUE_SECONDS = 30
+DEADLINE_SECONDS = 25
+CLIENT_TIMEOUT_SECONDS = QUEUE_SECONDS + DEADLINE_SECONDS + 5
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_DOCUMENT_MESSAGE_BYTES = 128 * 1024 * 1024
 UNTESTED_OPERATIONS = [

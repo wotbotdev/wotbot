@@ -1,7 +1,8 @@
-"""Ordinary MCP tools for assistant, intent, and direct tool execution."""
+"""MCP tools for delegating requests to the WoTBot assistant and following their tasks."""
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -12,27 +13,37 @@ from mcp.types import (
     INVALID_PARAMS,
     CallToolResult,
     ImageContent,
+    ListResourcesResult,
     ListToolsResult,
     ReadResourceResult,
+    Resource,
     ResourceLink,
     TextContent,
     TextResourceContents,
     Tool,
 )
 
-from wotbot.agent.intents import INTENTS
+from wotbot.agent.intents import AGENT_DESCRIPTION
 from wotbot.agent.tool_access import TOOL_SCOPES, tool_allowed
-from wotbot.agent_api.catalog import argument_schema, public_tools, validate_arguments
 from wotbot.agent_api.downloads import ArtifactDownloadLinks
 from wotbot.agent_api.errors import AgentError
-from wotbot.agent_api.types import Operation, TaskQuery
+from wotbot.agent_api.types import TaskQuery
 from wotbot.auth.actor import actor_for
-from wotbot.tenants.policy import current_policy, activate
-from wotbot.tenants.binding import bind_principal_tenant
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.cursors import decode_cursor, encode_cursor
-from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS, raw_tool_description
+from wotbot.mcp.descriptions import ASSISTANT_RESULT, SERVER_INSTRUCTIONS, WHEN_TO_ASK
+from wotbot.mcp.panels import get_panel, search_panels
 from wotbot.mcp.runtime import MCPServerRuntime, request_user, tool_error
+from wotbot.mcp.view_shell import (
+    APP_MIME_TYPE,
+    EXTENSION_ID,
+    VIEW_TOOLS,
+    VIEW_URI,
+    view_resource_meta,
+    view_shell,
+)
+from wotbot.tenants.binding import bind_principal_tenant
+from wotbot.tenants.policy import activate, current_policy
 
 PAGE_SIZE = 50
 ID = {"type": "string", "minLength": 1, "maxLength": 200}
@@ -45,8 +56,8 @@ REQUEST_ID = {
     ),
 }
 CONTEXT_ID = {**ID, "description": "A contextId previously returned to this API key."}
-TASK_ID = {**ID, "description": "The taskId returned by an execution call or task.list."}
-ARTIFACT_ID = {**ID, "description": "An artifactId from a task's artifacts or artifact.list."}
+TASK_ID = {**ID, "description": "The taskId returned by an execution call or task_list."}
+ARTIFACT_ID = {**ID, "description": "An artifactId from a task's artifacts or artifact_list."}
 CURSOR = {
     "type": "string",
     "maxLength": 2048,
@@ -62,7 +73,7 @@ WAIT = {
     "default": 25,
     "description": (
         "Maximum seconds to wait for completion or a pause; 0 returns immediately. "
-        "Reaching this limit leaves work running. Use task.get to wait again."
+        "Reaching this limit leaves work running. Use task_get to wait again."
     ),
 }
 COMMON = {
@@ -71,7 +82,7 @@ COMMON = {
         **CONTEXT_ID,
         "description": (
             "Omit to start a new conversation, or reuse a returned contextId for follow-up "
-            "work in the same conversation. Raw contexts are separate from assistant/intents. "
+            "work in the same conversation. "
             "A running or paused task must finish or be cancelled before new work in its context."
         ),
     },
@@ -88,89 +99,48 @@ def schema(properties, required=()):
     }
 
 
-def invocation_schema(arguments=None):
+def invocation_schema():
     fields = dict(COMMON)
-    if arguments is None:
-        fields.update(
-            message={
-                "type": "string",
-                "minLength": 1,
-                "description": "Natural-language request for WoTBot. Provide message, data, or both.",
-            },
-            data={
-                "description": "JSON input or context for the request, supplied to the assistant."
-            },
+    fields.update(
+        message={
+            "type": "string",
+            "minLength": 1,
+            "description": "Natural-language request for WoTBot. Provide message, data, or both.",
+        },
+        data={"description": "JSON input or context for the request, supplied to the assistant."},
+    )
+    # That one of message and data is needed is checked in the call. As a top-level
+    # anyOf here, clients such as the AI agent of n8n cannot use the tool.
+    return schema(fields, ["requestId"])
+
+
+def assistant_tools():
+    tools = [
+        Tool(
+            name="ask_wotbot",
+            description=f"{AGENT_DESCRIPTION} {WHEN_TO_ASK} {ASSISTANT_RESULT}",
+            input_schema=invocation_schema(),
         )
-        result = schema(fields, ["requestId"])
-        result["anyOf"] = [{"required": ["message"]}, {"required": ["data"]}]
-    else:
-        arguments = dict(arguments)
-        definitions = arguments.pop("$defs", {})
-        # The original schema repeats the internal tool description, which can
-        # advertise fields hidden from MCP. Capability guidance lives on Tool.
-        arguments["description"] = "Inputs for this tool. Use {} when no inputs are required."
-        fields["arguments"] = arguments
-        result = schema(fields, ["requestId", "arguments"])
-        if definitions:
-            result["$defs"] = definitions
-    return result
-
-
-def profile_tools(profile):
-    if profile == "assistant":
-        tools = [
-            Tool(
-                name="ask_wotbot",
-                description=(
-                    "Delegate a request involving connected devices, APIs or datasets to WoTBot. "
-                    "It selects the capabilities needed to discover, operate, analyze or automate "
-                    "Things, and can create virtual Things and interactive panels. "
-                    + ASSISTANT_RESULT
-                ),
-                input_schema=invocation_schema(),
-            )
-        ]
-    elif profile == "intents":
-        tools = [
-            Tool(
-                name="intent." + intent.id,
-                description=intent.description
-                + " Starts with this capability; WoTBot may use others needed to finish the request. "
-                + ASSISTANT_RESULT,
-                input_schema=invocation_schema(),
-            )
-            for intent in INTENTS.values()
-        ]
-    elif profile == "raw":
-        tools = [
-            Tool(
-                name=name,
-                description=raw_tool_description(name, tool),
-                input_schema=invocation_schema(argument_schema(name)),
-            )
-            for name, tool in public_tools().items()
-        ]
-    else:
-        raise ValueError("Unknown MCP profile")
+    ]
     utilities = [
         (
-            "task.get",
+            "task_get",
             (
                 "Retrieve a task snapshot, optionally waiting for completion or a pause. "
-                "Inspect status, messages, result, artifacts and pending. This does not start new work."
+                "Inspect status, messages, artifacts and pending. This does not start new work."
             ),
             schema({"taskId": TASK_ID, "waitSeconds": {**WAIT, "default": 0}}, ["taskId"]),
         ),
         (
-            "task.list",
+            "task_list",
             (
-                "List this API key's tasks, optionally by context. Assistant/intents include A2A "
-                "tasks; raw lists only raw tasks. Returns tasks, total and nextCursor."
+                "List this API key's tasks, optionally by context, including A2A tasks. "
+                "Returns tasks, total and nextCursor."
             ),
             schema({"contextId": CONTEXT_ID, "cursor": CURSOR}),
         ),
         (
-            "task.resume",
+            "task_resume",
             (
                 "Continue an input_required or auth_required task using every entry in pending. "
                 "Generate a new outer requestId for this resume; copy each pending requestId into "
@@ -204,16 +174,38 @@ def profile_tools(profile):
             ),
         ),
         (
-            "task.cancel",
+            "task_cancel",
             (
                 "Cancel a running or paused task and return its updated snapshot after cleanup. "
-                "Completed actions are not undone. To stop an established raw subscription, "
-                "use wot_remove_subscription on the raw profile."
+                "Completed actions are not undone."
             ),
             schema({"taskId": TASK_ID}, ["taskId"]),
         ),
         (
-            "artifact.get",
+            "panel_search",
+            (
+                "Find saved panels by title substring (case-insensitive) or exact Thing ID. "
+                "Returns panel metadata, most recently updated first, and nextCursor."
+            ),
+            schema(
+                {
+                    "query": {"type": "string", "maxLength": 200},
+                    "thingId": {**ID, "maxLength": 2048},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                    "cursor": CURSOR,
+                }
+            ),
+        ),
+        (
+            "panel_get",
+            (
+                "Open a saved panel by ID. Returns current metadata and its panelUrl, which "
+                "the user opens with their own WoTBot sign-in. To change it, send the panelId and request to ask_wotbot."
+            ),
+            schema({"panelId": ID}, ["panelId"]),
+        ),
+        (
+            "artifact_get",
             (
                 "Retrieve this API key's artifact descriptor. Files include fresh temporary download "
                 "links while retained; panels include a panelUrl for the WoTBot UI. Does not regenerate "
@@ -222,73 +214,43 @@ def profile_tools(profile):
             schema({"artifactId": ARTIFACT_ID}, ["artifactId"]),
         ),
         (
-            "artifact.list",
+            "artifact_list",
             (
-                "List this API key's artifact descriptors across profiles, optionally filtered by "
+                "List this API key's artifact descriptors, optionally filtered by "
                 "task or context. Returns artifacts and nextCursor; expired entries are marked."
             ),
             schema({"taskId": TASK_ID, "contextId": CONTEXT_ID, "cursor": CURSOR}),
         ),
     ]
-    if profile == "raw":
-        utilities.append(
-            (
-                "subscription.poll",
-                (
-                    "Read at most one event from an owned raw subscription and renew its one-hour "
-                    "idle lease. Use the creation result's cursor for the first poll, then nextCursor "
-                    "from each poll. Returns event (null on timeout) and nextCursor. A lost or expired "
-                    "subscription must be created again."
-                ),
-                schema(
-                    {
-                        "contextId": {
-                            **ID,
-                            "description": "The contextId returned by the task that created the subscription.",
-                        },
-                        "subscriptionId": {
-                            **ID,
-                            "description": "The subscriptionId returned in that task's result.subscription.",
-                        },
-                        "cursor": {
-                            "type": "string",
-                            "description": (
-                                "Use result.cursor from subscription creation for the first poll, "
-                                "then the preceding poll's nextCursor, including after a timeout. "
-                                "Omitting it starts at the current stream tail and skips earlier events."
-                            ),
-                        },
-                        "timeoutMs": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 30000,
-                            "default": 25000,
-                            "description": "Maximum milliseconds to wait for the next event.",
-                        },
-                    },
-                    ["contextId", "subscriptionId"],
-                ),
-            )
-        )
     tools += [
         Tool(name=name, description=description, input_schema=definition)
         for name, description, definition in utilities
+    ]
+    # MCP Apps hosts show the panels, charts and pictures of these results.
+    tools = [
+        tool.model_copy(update={"meta": {"ui": {"resourceUri": VIEW_URI}}})
+        if tool.name in VIEW_TOOLS
+        else tool
+        for tool in tools
     ]
     return {tool.name: tool for tool in tools}
 
 
 class MCPToolRuntime(MCPServerRuntime):
-    def __init__(self, *, profile, get_runtime, **kwargs):
-        self.profile = profile
+    # Names the endpoint and is bound into cursors.
+    profile = "assistant"
+
+    def __init__(self, *, get_runtime, **kwargs):
         self.get_runtime = get_runtime
-        self.tools = profile_tools(profile)
+        self.tools = assistant_tools()
         super().__init__(
-            path="/mcp/" + profile,
-            title="WoTBot " + profile.capitalize(),
+            path="/mcp/" + self.profile,
+            title="WoTBot Assistant",
             instructions=SERVER_INSTRUCTIONS,
             **kwargs,
         )
         self.downloads = ArtifactDownloadLinks(self.settings, artifact_store=self.artifact_store)
+        self.server.extensions[EXTENSION_ID] = {}
 
     @property
     def runtime(self):
@@ -296,10 +258,6 @@ class MCPToolRuntime(MCPServerRuntime):
         if runtime is None:
             raise ValueError("Assistant is not ready")
         return runtime
-
-    @property
-    def family(self):
-        return "raw" if self.profile == "raw" else "assistant"
 
     def _cursor(self, token, owner, purpose):
         if not token:
@@ -322,9 +280,8 @@ class MCPToolRuntime(MCPServerRuntime):
         return encode_cursor([owner, self.profile, purpose, row.created_at.isoformat(), row.id])
 
     async def _list_tools(self, ctx, params):
-        # The catalog is static per profile but already near one page on `raw`,
-        # so it is paged by offset; the cursor is bound to the owner and profile
-        # it was issued for.
+        # The catalog is static and paged by offset; the cursor is bound to the
+        # owner and profile it was issued for.
         user = request_user()
         bind_principal_tenant(user)
         await activate()
@@ -361,7 +318,12 @@ class MCPToolRuntime(MCPServerRuntime):
         ]
 
     async def _call_tool(self, ctx, params):
-        user = request_user()
+        return await self.call_as(request_user(), params)
+
+    async def call_as(self, user, params):
+        """Run an assistant tool for an authenticated agent principal."""
+        if not user.api_key_id or "agent:invoke" not in (user.scopes or ()):
+            return tool_error("Agent authentication required")
         bind_principal_tenant(user)
         await activate()
         name, arguments = params.name, params.arguments or {}
@@ -369,7 +331,7 @@ class MCPToolRuntime(MCPServerRuntime):
         if tool is None:
             return tool_error("Unknown tool for this MCP profile")
         if not current_policy().permits_tool(name):
-            return tool_error("Feature disabled for this tenant")
+            return tool_error("This feature is turned off here")
         if name in TOOL_SCOPES and not tool_allowed(name, actor_for(user)):
             return tool_error("This API key lacks the scopes for this tool; no operation ran")
         if list(Draft202012Validator(tool.input_schema).iter_errors(arguments)):
@@ -377,127 +339,150 @@ class MCPToolRuntime(MCPServerRuntime):
         try:
             if len(json.dumps(arguments)) > 1_000_000:
                 raise ValueError("Request is too large")
-            owner = user.api_key_id
-            if name == "artifact.get":
-                record = await self.artifact_store.get(arguments["artifactId"], owner=owner)
-                descriptor = await self._artifact(owner, record)
-                return await self._result(descriptor, [descriptor], records={record.id: record})
-            if name == "artifact.list":
-                purpose = json.dumps(
-                    ["artifacts", arguments.get("taskId"), arguments.get("contextId")]
-                )
-                page = await self.artifact_store.list_artifacts(
-                    owner=owner,
-                    task_id=arguments.get("taskId"),
-                    context_id=arguments.get("contextId"),
-                    before=self._cursor(arguments.get("cursor"), owner, purpose),
-                )
-                descriptors = []
-                for row in page.items:
-                    try:
-                        descriptors.append(await self._artifact(owner, row))
-                    except ValueError:
-                        descriptors.append(
-                            {"artifactId": row.id, "name": row.name, "expired": True}
-                        )
-                return await self._result(
-                    {
-                        "artifacts": descriptors,
-                        "nextCursor": self._next(page.items[-1], owner, purpose)
-                        if page.has_more
-                        else None,
-                    }
-                )
-            runtime = self.runtime
-            if name == "subscription.poll":
-                result = await runtime.subscriptions.poll(
-                    owner,
-                    arguments["contextId"],
-                    arguments["subscriptionId"],
-                    cursor=arguments.get("cursor"),
-                    timeout_ms=arguments.get("timeoutMs", 25000),
-                )
-                return await self._result(result)
-            if name == "task.list":
-                tasks, total, cursor = await asyncio.to_thread(
-                    runtime.store.list,
-                    owner,
-                    TaskQuery(
-                        context_id=arguments.get("contextId", ""),
-                        page_token=arguments.get("cursor", ""),
-                        family=self.family,
-                    ),
-                )
-                snapshots, _ = await self._snapshots(owner, tasks)
-                return await self._result(
-                    {
-                        "tasks": snapshots,
-                        "total": total,
-                        "nextCursor": cursor or None,
-                    }
-                )
-            if name == "task.cancel":
-                task = await asyncio.shield(
-                    runtime.cancel(owner, arguments["taskId"], family=self.family)
-                )
-            elif name == "task.get":
-                task = await runtime.wait(
-                    owner, arguments["taskId"], arguments.get("waitSeconds", 0), family=self.family
-                )
-            else:
-                if name == "task.resume":
-                    message = {
-                        "messageId": arguments["requestId"],
-                        "role": "ROLE_USER",
-                        "taskId": arguments["taskId"],
-                        "parts": [{"data": reply} for reply in arguments["replies"]],
-                    }
-                    operation = await asyncio.to_thread(
-                        runtime.store.operation, owner, arguments["taskId"], family=self.family
-                    )
-                else:
-                    message = {
-                        "messageId": arguments["requestId"],
-                        "role": "ROLE_USER",
-                        "parts": [],
-                    }
-                    if arguments.get("contextId"):
-                        message["contextId"] = arguments["contextId"]
-                    if self.profile == "raw":
-                        validate_arguments(name, arguments["arguments"])
-                        operation = Operation(
-                            kind="raw", name=name, arguments=arguments["arguments"]
-                        )
-                        message["parts"] = [
-                            {"data": {"tool": name, "arguments": arguments["arguments"]}}
-                        ]
-                    else:
-                        operation = (
-                            Operation(kind="intent", name=name.removeprefix("intent."))
-                            if self.profile == "intents"
-                            else Operation()
-                        )
-                        if "message" in arguments:
-                            message["parts"].append({"text": arguments["message"]})
-                        if "data" in arguments:
-                            message["parts"].append({"data": arguments["data"]})
-                request = {"message": message, "origin": "mcp:" + self.profile}
-                if operation.kind != "assistant":
-                    request["operation"] = operation.json()
-                admission = await asyncio.shield(runtime.admit(owner, request))
-                task = await runtime.wait(
-                    owner, admission.task.id, arguments.get("waitSeconds", 25), family=self.family
-                )
-            snapshots, records = await self._snapshots(owner, [task])
-            snapshot = snapshots[0]
-            return await self._result(
-                snapshot,
-                snapshot["artifacts"],
-                records=records,
-                error=snapshot["status"] in {"failed", "rejected"},
-            )
+            handlers = {
+                "ask_wotbot": self._ask,
+                "task_resume": self._task_resume,
+                "task_get": self._task_get,
+                "task_cancel": self._task_cancel,
+                "task_list": self._task_list,
+                "panel_get": self._panel_get,
+                "panel_search": self._panel_search,
+                "artifact_get": self._artifact_get,
+                "artifact_list": self._artifact_list,
+            }
+            return await handlers[name](user, arguments)
         except (ValueError, AgentError, PermissionError) as error:
             return tool_error(str(error))
+
+    async def _panel_get(self, user, arguments):
+        panel = await asyncio.to_thread(
+            get_panel, actor_for(user), arguments["panelId"], self.settings
+        )
+        return await self._result(panel)
+
+    async def _panel_search(self, user, arguments):
+        owner = user.api_key_id
+        query = arguments.get("query", "").strip()
+        thing_id = arguments.get("thingId")
+        # Keep the cursor bounded even for long Thing identifiers.
+        purpose = "panels:" + hashlib.sha256(json.dumps([query, thing_id]).encode()).hexdigest()
+        panels, more = await asyncio.to_thread(
+            search_panels,
+            actor_for(user),
+            query=query,
+            thing_id=thing_id,
+            before=self._cursor(arguments.get("cursor"), owner, purpose),
+            limit=int(arguments.get("limit", 20)),
+        )
+        cursor = (
+            encode_cursor(
+                [
+                    owner,
+                    self.profile,
+                    purpose,
+                    panels[-1]["updatedAt"],
+                    panels[-1]["panelId"],
+                ]
+            )
+            if more
+            else None
+        )
+        return await self._result({"panels": panels, "nextCursor": cursor})
+
+    async def _artifact_get(self, user, arguments):
+        owner = user.api_key_id
+        record = await self.artifact_store.get(arguments["artifactId"], owner=owner)
+        descriptor = await self._artifact(owner, record)
+        return await self._result(descriptor, [descriptor], records={record.id: record})
+
+    async def _artifact_list(self, user, arguments):
+        owner = user.api_key_id
+        purpose = json.dumps(["artifacts", arguments.get("taskId"), arguments.get("contextId")])
+        page = await self.artifact_store.list_artifacts(
+            owner=owner,
+            task_id=arguments.get("taskId"),
+            context_id=arguments.get("contextId"),
+            before=self._cursor(arguments.get("cursor"), owner, purpose),
+        )
+        descriptors = []
+        for row in page.items:
+            try:
+                descriptors.append(await self._artifact(owner, row))
+            except ValueError:
+                descriptors.append({"artifactId": row.id, "name": row.name, "expired": True})
+        return await self._result(
+            {
+                "artifacts": descriptors,
+                "nextCursor": self._next(page.items[-1], owner, purpose) if page.has_more else None,
+            }
+        )
+
+    async def _task_list(self, user, arguments):
+        owner = user.api_key_id
+        tasks, total, cursor = await asyncio.to_thread(
+            self.runtime.store.list,
+            owner,
+            TaskQuery(
+                context_id=arguments.get("contextId", ""),
+                page_token=arguments.get("cursor", ""),
+            ),
+        )
+        snapshots, _ = await self._snapshots(owner, tasks)
+        return await self._result(
+            {
+                "tasks": snapshots,
+                "total": total,
+                "nextCursor": cursor or None,
+            }
+        )
+
+    async def _task_cancel(self, user, arguments):
+        owner = user.api_key_id
+        task = await asyncio.shield(self.runtime.cancel(owner, arguments["taskId"]))
+        return await self._task_result(owner, task)
+
+    async def _task_get(self, user, arguments):
+        owner = user.api_key_id
+        task = await self.runtime.wait(owner, arguments["taskId"], arguments.get("waitSeconds", 0))
+        return await self._task_result(owner, task)
+
+    async def _ask(self, user, arguments):
+        if "message" not in arguments and "data" not in arguments:
+            raise ValueError("Provide message, data, or both; no operation ran")
+        message = {"messageId": arguments["requestId"], "role": "ROLE_USER", "parts": []}
+        if arguments.get("contextId"):
+            message["contextId"] = arguments["contextId"]
+        if "message" in arguments:
+            message["parts"].append({"text": arguments["message"]})
+        if "data" in arguments:
+            message["parts"].append({"data": arguments["data"]})
+        return await self._send(user.api_key_id, message, arguments)
+
+    async def _task_resume(self, user, arguments):
+        message = {
+            "messageId": arguments["requestId"],
+            "role": "ROLE_USER",
+            "taskId": arguments["taskId"],
+            "parts": [{"data": reply} for reply in arguments["replies"]],
+        }
+        return await self._send(user.api_key_id, message, arguments)
+
+    async def _send(self, owner, message, arguments):
+        runtime = self.runtime
+        request = {"message": message, "origin": "mcp:" + self.profile}
+        admission = await asyncio.shield(runtime.admit(owner, request))
+        task = await runtime.wait(owner, admission.task.id, arguments.get("waitSeconds", 25))
+        return await self._task_result(owner, task)
+
+    async def _task_result(self, owner, task):
+        snapshots, records = await self._snapshots(owner, [task])
+        snapshot = snapshots[0]
+        return await self._result(
+            snapshot,
+            snapshot["artifacts"],
+            records=records,
+            error=snapshot["status"] in {"failed", "rejected"},
+        )
 
     async def _artifact(self, owner, record):
         descriptor = await self.downloads.descriptor(owner, record)
@@ -529,16 +514,12 @@ class MCPToolRuntime(MCPServerRuntime):
             for part in task.status.message.parts:
                 if isinstance(part.data, dict) and part.data.get("kind") == "wotbot.input_requests":
                     pending = part.data["requests"]
-        result = task.metadata.get("wotbotResult")
-        if isinstance(result, dict) and "artifacts" in result:
-            result = {**result, "artifacts": artifacts}
         return {
             "taskId": task.id,
             "contextId": task.context_id,
             "status": task.status.state.value.removeprefix("TASK_STATE_").lower(),
             "messages": [m.json() for m in task.history],
             "statusMessage": message,
-            "result": result,
             "artifacts": artifacts,
             "pending": pending,
             "error": message
@@ -561,6 +542,14 @@ class MCPToolRuntime(MCPServerRuntime):
                 )
         preview_budget = 1024 * 1024
         for artifact in artifacts:
+            record = (records or {}).get(artifact.get("artifactId"))
+            picture = record.artifact_metadata.get("previewPng") if record else None
+            if isinstance(picture, str) and not artifact.get("error"):
+                # A chart's picture, for hosts that cannot show the chart itself.
+                if len(picture) * 3 // 4 <= preview_budget:
+                    content.append(ImageContent(type="image", data=picture, mime_type="image/png"))
+                    preview_budget -= len(picture) * 3 // 4
+                continue
             if not artifact.get("mimeType", "").startswith("image/") or artifact.get("error"):
                 continue
             size = artifact.get("sizeBytes")
@@ -593,7 +582,34 @@ class MCPToolRuntime(MCPServerRuntime):
                 )
         return CallToolResult(content=content, structured_content=data, is_error=error)
 
+    async def _list_resources(self, ctx, params):
+        return ListResourcesResult(
+            resources=[
+                Resource(
+                    uri=VIEW_URI,
+                    name="wotbot-view",
+                    title="WoTBot views",
+                    description="Shows the panels, charts and pictures of a WoTBot result.",
+                    mime_type=APP_MIME_TYPE,
+                    meta=view_resource_meta(self.settings.public_ui_origin),
+                )
+            ],
+            cache_scope="private",
+            ttl_ms=0,
+        )
+
     async def _read_resource(self, ctx, params):
+        if str(params.uri) == VIEW_URI:
+            return ReadResourceResult(
+                contents=[
+                    TextResourceContents(
+                        uri=params.uri,
+                        mime_type=APP_MIME_TYPE,
+                        text=view_shell(self.settings.public_ui_origin),
+                        meta=view_resource_meta(self.settings.public_ui_origin),
+                    )
+                ]
+            )
         prefix = "wotbot://artifacts/"
         if str(params.uri).startswith(prefix):
             owner = request_user().api_key_id

@@ -172,11 +172,16 @@ class OidcClient:
                 if key == "end_session_endpoint" and not document.get(key):
                     continue
                 endpoint = document[key]
-                if (
-                    not isinstance(endpoint, str)
-                    or "\\" in endpoint
-                    or _origin(endpoint) not in self.origins
-                ):
+                if not isinstance(endpoint, str) or "\\" in endpoint:
+                    raise OidcError("Unexpected provider endpoint")
+                # Keycloak with dynamic backchannel URLs advertises the
+                # configured internal issuer directly for server-side requests.
+                internal = (
+                    key in {"token_endpoint", "jwks_uri"}
+                    and self.internal_url
+                    and endpoint.startswith(self.internal_url + "/")
+                )
+                if not internal and _origin(endpoint) not in self.origins:
                     raise OidcError("Unexpected provider endpoint")
             provider = Provider(
                 issuer=str(document["issuer"]),

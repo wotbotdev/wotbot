@@ -25,7 +25,6 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from wotbot.agent_api.artifacts import ArtifactStore
 from wotbot.auth.models import User
 from wotbot.auth.providers import get_api_key_user_from_token
-from wotbot.clients.runtime_stream import close_runtime_stream_clients
 from wotbot.core.settings import Settings
 
 
@@ -140,10 +139,7 @@ class MCPServerRuntime:
     @asynccontextmanager
     async def lifespan(self):
         async with self.asgi_app.router.lifespan_context(self.asgi_app):
-            try:
-                yield
-            finally:
-                await close_runtime_stream_clients()
+            yield
 
     async def _list_tools(self, ctx, params):
         raise NotImplementedError
@@ -152,7 +148,7 @@ class MCPServerRuntime:
         raise NotImplementedError
 
     async def _list_resources(self, ctx, params):
-        # Artifacts are discovered through tool results and artifact.list. The
+        # Artifacts are discovered through tool results and artifact_list. The
         # SDK still needs this handler to advertise resources/read support.
         return ListResourcesResult(resources=[], cache_scope="private", ttl_ms=0)
 

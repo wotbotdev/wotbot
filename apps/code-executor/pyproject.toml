@@ -1,6 +1,6 @@
 [project]
 name = "code-executor"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 description = "exec()-based Python code execution service for WoTBot"
 requires-python = ">=3.12"
@@ -8,7 +8,6 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.34",
     "pydantic-settings>=2.7",
-    "python-multipart>=0.0.18",
     # Analytics & data
     "pandas>=2.2",
     "numpy>=1.26",
@@ -38,7 +37,7 @@ build-backend = "hatchling.build"
 target-version = "py312"
 
 [tool.ruff.lint]
-# Worker response validation uses RuntimeError/ValueError as protocol errors;
+# Result validation uses RuntimeError/ValueError as protocol errors;
 # callers should not distinguish type mismatches from other malformed results.
 ignore = ["TRY004"]
 
@@ -48,6 +47,4 @@ ignore = ["TRY004"]
 # Executing submitted code and containing arbitrary user-code failures are the
 # purpose of these process boundaries.
 "code_executor/execution_environment.py" = ["BLE001", "S102"]
-"code_executor/session_pool.py" = ["BLE001", "S110"]
-"code_executor/worker.py" = ["BLE001", "S110"]
 "code_executor/wot_client.py" = ["BLE001"]

@@ -8,6 +8,20 @@ from wotbot.auth.models import User
 from wotbot.auth.providers import get_agent_principal
 from wotbot.core.artifact_grants import ArtifactGrantStore
 from wotbot.core.time import utc_now
+from wotbot.panels.links import panel_links
+from wotbot.tenants.context import current_tenant_id
+from wotbot.views.service import view_url
+
+# Kept with the artifact for presenting it, never part of its descriptor.
+PRIVATE_METADATA = frozenset({"previewPng"})
+
+
+def panel_addresses(settings, record) -> dict[str, str]:
+    """Where a panel result opens, for people who sign in."""
+    panel_id = ((record.artifact_metadata or {}).get("descriptor") or {}).get("panelId")
+    if not record.panel_version_id or not isinstance(panel_id, str):
+        return {}
+    return panel_links(settings, panel_id, current_tenant_id())
 
 
 class InvalidDownloadLink(ValueError):
@@ -51,8 +65,11 @@ class ArtifactDownloadLinks:
             "artifactId": record.id,
             "name": record.name,
             "mimeType": record.media_type,
-            **record.artifact_metadata,
+            **{k: v for k, v in record.artifact_metadata.items() if k not in PRIVATE_METADATA},
         }
+        if view := view_url(self.settings, record):
+            descriptor["viewUrl"] = view
+        descriptor.update(panel_addresses(self.settings, record))
         if record.expires_at:
             descriptor["expiresAt"] = record.expires_at.isoformat()
         if (

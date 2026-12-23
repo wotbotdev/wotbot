@@ -1,12 +1,5 @@
 """A redacted, read-only view of the settings this process actually resolved.
 
-The point of this module is to answer "what is this deployment *actually*
-configured with", which is otherwise only knowable by shelling into a container
-and reading the environment. It exists because the same environment variables
-are read independently by more than one service -- the chat UI parses
-``REASONING_EFFORT_*`` out of its own process environment while the agent parses
-them here -- so the two can silently disagree, and nothing surfaces it.
-
 Redaction is an **allowlist**: a field is reported only if it is named in
 ``CONFIG_SECTIONS`` below. A denylist keyed on names like ``*_KEY``/``*_TOKEN``
 would be wrong in both directions -- it flags ``MAX_CONTEXT_TOKENS``, and it
@@ -102,7 +95,6 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
             FieldSpec("max_context_tokens"),
             FieldSpec("parallel_tool_calls"),
             FieldSpec("agent_handoff_enabled"),
-            FieldSpec("sse_heartbeat_seconds"),
             FieldSpec("agent_state_database_url", Render.URL),
         ),
     ),
@@ -122,17 +114,7 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
             ),
             FieldSpec("openai_embedding_model"),
             FieldSpec("search_vector_dimensions"),
-        ),
-    ),
-    SectionSpec(
-        key="jobs",
-        title="Jobs",
-        fields=(
-            FieldSpec("job_task_timeout_seconds"),
-            FieldSpec("job_run_stale_after_seconds"),
-            FieldSpec("jobs_default_timezone"),
-            FieldSpec("jobs_stream_batch_size"),
-            FieldSpec("jobs_run_events_stream"),
+            FieldSpec("search_query_timeout_seconds"),
         ),
     ),
     SectionSpec(
@@ -142,6 +124,10 @@ CONFIG_SECTIONS: tuple[SectionSpec, ...] = (
             FieldSpec("wot_runtime_url", Render.URL),
             FieldSpec("wot_runtime_timeout_seconds"),
             FieldSpec("wot_runtime_subscription_timeout_seconds"),
+            FieldSpec("code_execution_enabled"),
+            FieldSpec("panels_enabled"),
+            FieldSpec("virtual_things_enabled"),
+            FieldSpec("rdf_enabled"),
             FieldSpec("code_executor_url", Render.URL),
             FieldSpec("code_executor_timeout_seconds"),
             FieldSpec("code_executor_retry_attempts"),

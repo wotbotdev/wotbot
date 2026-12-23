@@ -35,8 +35,8 @@ __all__ = [
     "bind_tenant",
     "current_tenant_id",
     "install_tenant_filter",
-    "validate_tenant_id",
     "tenant_filter_installed",
     "tenant_key",
     "tenant_scope",
+    "validate_tenant_id",
 ]

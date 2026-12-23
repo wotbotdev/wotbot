@@ -1,7 +1,5 @@
-"""Shared constants for code execution sessions."""
+"""Shared constants for code execution."""
 
-RESULT_POLL_INTERVAL_SECONDS = 0.1
-SESSION_WATCHDOG_GRACE_SECONDS = 5
 MAX_STDOUT_CHARS = 2000
 
 # The only environment variables executed code sees. Everything else the
@@ -18,6 +16,11 @@ SANDBOX_ENV_NAMES = frozenset(
         "PYTHONUNBUFFERED",
         "PYTHONIOENCODING",
         "MPLCONFIGDIR",
+        "OPENBLAS_NUM_THREADS",
+        "OMP_NUM_THREADS",
     }
 )
+# The maths libraries start one thread per host core otherwise, and each counts
+# as a process.
+SINGLE_THREAD_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
 SANDBOX_ENV_PREFIXES = ("LC_",)

@@ -1,4 +1,4 @@
-/** API keys and jobs of an account that joined by signing in can pause. */
+/** API keys of an account that joined by signing in can pause. */
 export interface Pausing {
   /** They wait for the owner's next sign-in. */
   is_paused: boolean;

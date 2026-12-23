@@ -52,10 +52,20 @@ PREDICATES_QUERY = (
     "WHERE { ?s ?predicate ?o } GROUP BY ?predicate ORDER BY DESC(?count)"
 )
 
+# Things that have a property of a given name.
+AFFORDANCE_QUERY = (
+    "PREFIX td: <https://www.w3.org/2019/wot/td#> SELECT ?thing ?title WHERE { "
+    "?thing td:title ?title ; td:hasPropertyAffordance/td:name ?name . "
+    'FILTER(STR(?name) = "<name>") }'
+)
+
 _NOTE = (
     "Domain vocabulary only. WoT Thing-Description plumbing (td:, wotsec:, hctl:, "
     "jsonschema:, and protocol bindings such as htv:) is omitted. Use these terms — as "
-    "full <IRI>s or via the listed prefixes — when writing things_sparql queries."
+    "full <IRI>s or via the listed prefixes — when writing things_sparql queries. "
+    "To match Things by title, property, action or event name instead: "
+    f"{AFFORDANCE_QUERY} (likewise td:hasActionAffordance and td:hasEventAffordance; "
+    "keep STR(), because names and titles can carry a language tag)."
 )
 
 

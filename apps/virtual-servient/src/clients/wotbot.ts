@@ -95,6 +95,13 @@ export async function invokeVirtualAction(
   return unwrapValue(response.data);
 }
 
+/**
+ * Longer than any handler may take (300 seconds). WoTBot ends it at its own
+ * limit. Giving up earlier would lose the event, and let the next tick of a
+ * timer start while the handler still runs.
+ */
+const EVENT_TIMEOUT_MS = 330_000;
+
 /** Evaluates an emitted-event binding and returns the payload to emit. */
 export async function evaluateVirtualEvent(
   thingId: string,
@@ -107,7 +114,10 @@ export async function evaluateVirtualEvent(
       `/api/virtual-things/${encodeURIComponent(thingId)}/events/${encodeURIComponent(eventName)}/evaluate`,
     ),
     { input, dry_run: options.dryRun === true },
-    { headers: headers(), timeout: config.requestTimeoutMs },
+    {
+      headers: headers(),
+      timeout: options.dryRun ? config.requestTimeoutMs : EVENT_TIMEOUT_MS,
+    },
   );
   return response.data ?? null;
 }

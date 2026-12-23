@@ -47,10 +47,10 @@ def test_explicit_profile_resolves_each_credential_and_preserves_defaults(config
     base = Settings()
     selected = resolve(base, "team")
     assert resolve(base, None) is base
-    assert selected.OPENAI_API_BASE_URL == "https://chat.example/v1"
-    assert selected.OPENAI_API_KEY == "llm-secret"
-    assert selected.OPENAI_EMBEDDING_API_BASE_URL == "https://embed.example/v1"
-    assert selected.OPENAI_EMBEDDING_API_KEY == "embed-secret"
+    assert selected.openai_base_url == "https://chat.example/v1"
+    assert selected.openai_api_key == "llm-secret"
+    assert selected.openai_embedding_api_base_url == "https://embed.example/v1"
+    assert selected.openai_embedding_api_key == "embed-secret"
     assert selected.reasoning_effort.default == "low"
     assert selected.openai_model_supports_vision
     assert selected.max_context_tokens == 8192
@@ -63,7 +63,7 @@ def test_explicit_profile_resolves_each_credential_and_preserves_defaults(config
 def test_no_fallback_with_missing_secrets_or_incompatible_vectors(config, monkeypatch):
     entry, write = config
     base = Settings()
-    entry["embeddings"]["dimensions"] = base.SEARCH_VECTOR_DIMENSIONS + 1
+    entry["embeddings"]["dimensions"] = base.search_vector_dimensions + 1
     write()
     with pytest.raises(ValueError, match="dimension mismatch"):
         resolve(base, "team")
@@ -85,7 +85,9 @@ def test_inline_credentials_rejected_without_disclosure(config):
 def test_profile_reassignment_stops_an_existing_graph_before_inference(monkeypatch):
     import asyncio
     from unittest.mock import Mock
+
     from fastapi import HTTPException
+
     from wotbot.agent.nodes import make_router_node
     from wotbot.tenants import policy
 

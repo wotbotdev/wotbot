@@ -12,7 +12,8 @@ import { Maximize2, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useRouter, useSearchParams } from 'next/navigation';
 
-import { PanelFrame } from '@/components/wotbot/chat-tool-calls/panel-frame';
+import { SavedPanelFrame } from '@/components/panels/panel-frame';
+import { useSession } from '@/components/session-provider';
 import { PanelDrawer } from '@/components/panels/panel-drawer';
 import { type PanelRecord, deletePanel, fetchPanels } from '@/lib/panels-api';
 import { Badge } from '@/components/ui/badge';
@@ -27,7 +28,6 @@ import {
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { getPanelOrigin } from '@/lib/panel-origin';
 
 const PANEL_PREVIEW_VIEWPORT = {
   width: 1024,
@@ -121,11 +121,11 @@ function PanelPreview({ panel }: { panel: PanelRecord }) {
         }}
       >
         <WhenVisible>
-          <PanelFrame
+          <SavedPanelFrame
             capabilities={panel.capabilities}
             className="h-full w-full rounded-none border-0"
             interactive={false}
-            src={`${getPanelOrigin(panel.id)}/api/panels/${encodeURIComponent(panel.id)}/render`}
+            panelId={panel.id}
             title={panel.title}
           />
         </WhenVisible>
@@ -144,6 +144,8 @@ function PanelCard({
   onDeleted: (id: string) => void;
 }) {
   const [isDeleting, setIsDeleting] = useState(false);
+  const { can } = useSession();
+  const shared = panel.access !== 'manage';
 
   const handleDelete = async () => {
     setIsDeleting(true);
@@ -165,18 +167,20 @@ function PanelCard({
     <Card className="overflow-hidden py-0">
       <CardHeader className="gap-0 border-b border-border/55 px-3 py-2.5">
         <CardTitle className="truncate text-sm">{panel.title}</CardTitle>
-        <CardAction>
-          <Button
-            aria-label="Delete panel"
-            disabled={isDeleting}
-            onClick={() => void handleDelete()}
-            size="icon-xs"
-            type="button"
-            variant="ghost"
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </CardAction>
+        {!shared && can('things:write') ? (
+          <CardAction>
+            <Button
+              aria-label="Delete panel"
+              disabled={isDeleting}
+              onClick={() => void handleDelete()}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          </CardAction>
+        ) : null}
       </CardHeader>
 
       <CardContent className="p-0">
@@ -202,6 +206,7 @@ function PanelCard({
       <CardFooter className="justify-between px-3 py-2 text-[0.7rem] text-muted-foreground">
         <span>
           {deviceCount} device{deviceCount === 1 ? '' : 's'}
+          {shared ? ` · shared with you to ${panel.access}` : ''}
         </span>
         {panel.created_at ? (
           <span>{new Date(panel.created_at).toLocaleDateString()}</span>
@@ -274,9 +279,8 @@ export function PanelsList() {
         <div className="space-y-1">
           <h1 className="text-3xl font-semibold tracking-tight">Panels</h1>
           <p className="max-w-3xl text-sm text-muted-foreground">
-            Pinned interactive panels. Pin a panel from a chat to keep it here —
-            it stays even if you delete the conversation. Open one to interact,
-            edit it with the assistant, or tweak its code.
+            WoTBot saves generated panels here automatically. Ask WoTBot in your
+            connected client to change a panel.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -308,7 +312,7 @@ export function PanelsList() {
             {visiblePanels.length} visible
           </Badge>
           <Badge variant="outline" className="h-6 px-2 text-[11px]">
-            {panels.length} pinned
+            {panels.length} saved
           </Badge>
         </div>
       </div>
@@ -353,12 +357,12 @@ export function PanelsList() {
       ) : (
         <div className="rounded-md border border-dashed px-6 py-12 text-center">
           <h2 className="text-xl font-semibold tracking-tight">
-            {hasSearch ? 'No panels found' : 'No pinned panels'}
+            {hasSearch ? 'No panels found' : 'No saved panels'}
           </h2>
           <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
             {hasSearch
               ? `No panels match "${deferredSearch.trim()}".`
-              : 'Ask the assistant to build a control panel or dashboard, then click the pin icon to keep it here.'}
+              : 'Ask WoTBot to build a control panel or dashboard in your connected client.'}
           </p>
           {hasSearch ? (
             <div className="mt-5 flex justify-center">

@@ -6,6 +6,7 @@ import json
 import re
 import unicodedata
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Any, Protocol
 from urllib.parse import quote, urlparse
 
@@ -137,6 +138,16 @@ class DiscoveryProvider(ABC):
     ) -> OnboardingResult:
         del source, current_document, external_id, runtime
         raise ValueError(f"Provider '{self.name}' does not support refresh")
+
+    @property
+    def supports_invocation(self) -> bool:
+        return type(self).invoke_api is not DiscoveryProvider.invoke_api
+
+    async def inspect_private(
+        self, url: str, *, note: Callable[[str], None]
+    ) -> SourceDefinition | None:
+        """Override and declare detect_private to probe an explicitly private URL."""
+        return None
 
     async def inspect_public(self, context: DetectionContext) -> SourceDefinition | None:
         """Return a source if this provider recognizes the probed URL.

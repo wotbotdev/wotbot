@@ -31,6 +31,10 @@ before(async () => {
         response.end('<h3>Dataset not found</h3>');
       } else if (request.url === '/markup') {
         response.end(JSON.stringify('<html><body>A string value</body></html>'));
+      } else if (request.url === '/marked') {
+        response.end('\ufeff{"rows":[1,2]}');
+      } else if (request.url === '/broken') {
+        response.end('Service busy');
       } else if (request.url === '/page') {
         response.setHeader('Content-Type', 'text/html');
         response.end('<html><body>API documentation</body></html>');
@@ -59,6 +63,7 @@ before(async () => {
     cache.set(key, value);
     return 'OK';
   });
+  mock.method(Redis.prototype, 'del', async (key: string) => Number(cache.delete(key)));
   mock.method(Redis.prototype, 'quit', async () => 'OK');
 });
 
@@ -195,17 +200,14 @@ test('runtime rejects mislabelled HTML in actions and properties before caching 
   );
 });
 
-test('runtime rejects HTML already present in the response cache', async () => {
-  cache.set(
-    buildCacheKey(document.id, 'invoke_action', 'query', {}, undefined, 0),
-    JSON.stringify({
-      contentType: 'application/json',
-      payload: Buffer.from('<html>Error</html>').toString('base64'),
-      statusCode: 200,
-    }),
-  );
-  await assert.rejects(invoke(), { code: 'invalid_response', status: 502 });
-  assert.equal(received.length, 0);
+test('runtime replaces HTML already present in the response cache', async () => {
+  const key = buildCacheKey(document.id, 'invoke_action', 'query', {}, undefined, 0);
+  const page = Buffer.from('<html>Error</html>').toString('base64');
+  cache.set(key, JSON.stringify({ contentType: 'application/json', payload: page, statusCode: 200 }));
+  const result = await invoke();
+  assert.deepEqual(decodePayloadEnvelope(result.completedResult.payload), { query: {}, body: null });
+  assert.equal(received.length, 1);
+  assert.notEqual(JSON.parse(cache.get(key) ?? '{}').payload, page);
 });
 
 test('runtime preserves JSON strings containing HTML on both fresh and cached reads', async () => {
@@ -216,6 +218,14 @@ test('runtime preserves JSON strings containing HTML on both fresh and cached re
   assert.equal(decodePayloadEnvelope(first.completedResult.payload), '<html><body>A string value</body></html>');
   assert.deepEqual(repeat, first);
   assert.equal(received.length, 1);
+});
+
+test('runtime reads JSON behind a byte order mark and passes on text that is not JSON', async () => {
+  document.actions.query.forms[0].href = `${base}/marked`;
+  assert.deepEqual(decodePayloadEnvelope((await invoke()).completedResult.payload), { rows: [1, 2] });
+  cache.clear();
+  document.actions.query.forms[0].href = `${base}/broken`;
+  assert.equal(decodePayloadEnvelope((await invoke()).completedResult.payload), 'Service busy');
 });
 
 test('runtime accepts HTML when the Thing declares an HTML response', async () => {

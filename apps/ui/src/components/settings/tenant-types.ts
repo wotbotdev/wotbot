@@ -2,7 +2,6 @@ export const featureLabels = {
   external_discovery: 'External discovery',
   thing_operations: 'Write properties and invoke actions',
   code_execution: 'Python execution',
-  automation: 'Automation jobs',
   virtual_things: 'Virtual Things',
   panels: 'Generated panels',
 };
@@ -28,4 +27,6 @@ export interface Tenant {
 export interface TenantData {
   tenants: Tenant[];
   profiles: { name: string; model: string; embedding_model: string }[];
+  /** Features this deployment runs without, for every tenant. */
+  unavailable: Feature[];
 }

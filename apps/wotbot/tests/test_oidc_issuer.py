@@ -94,3 +94,30 @@ def test_client_credentials_are_form_encoded_for_http_basic():
         "https://wotbot.example.org",
         "50%25+a b:c~d",
     )
+
+
+def test_dynamic_backchannel_is_limited_to_internal_issuer_and_server_endpoints():
+    from wotbot.users.oidc import OidcError
+
+    internal = "http://keycloak:8080/realms/host"
+    document = {
+        "issuer": ISSUER,
+        "authorization_endpoint": ISSUER + "authorize",
+        "token_endpoint": internal + "/token",
+        "jwks_uri": internal + "/certs",
+    }
+    settings = Settings(_env_file=None, oidc_issuer=ISSUER, oidc_internal_issuer_url=internal)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=document))
+    assert (
+        OidcClient(settings, transport=transport).provider().token_endpoint == internal + "/token"
+    )
+    for field, url in [
+        ("authorization_endpoint", internal + "/auth"),
+        ("end_session_endpoint", internal + "/logout"),
+        ("jwks_uri", internal + "-other/certs"),
+    ]:
+        original = document.copy()
+        document[field] = url
+        with pytest.raises(OidcError):
+            OidcClient(settings, transport=transport).provider()
+        document = original

@@ -5,7 +5,6 @@ import base64
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 from dataclasses import replace
@@ -40,12 +39,14 @@ from wotbot.discovery.models import (
     RefreshRecord,
     SourceDefinition,
 )
-from wotbot.discovery.providers import (
-    PROVIDERS,
-    resolve_private_toolhive_source,
-    resolve_public_source,
+from wotbot.discovery.provider_actions import (
+    provider_action_target,
+    validate_provider_input,
+    validated_uri_variables,
 )
-from wotbot.discovery.providers.base import is_http_endpoint, provider_action_href
+from wotbot.discovery.providers.base import is_http_endpoint
+from wotbot.discovery.providers.public import resolve_private_source, resolve_public_source
+from wotbot.discovery.registry import PROVIDERS
 from wotbot.discovery.search import prepare_search_intent, relevance_score
 from wotbot.discovery.source_models import SourceRecord
 from wotbot.discovery.source_store import (
@@ -69,6 +70,9 @@ _HTTP_HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 
 logger = logging.getLogger(__name__)
+
+# The tests of wotbot-discovery-plugins import it from here.
+_provider_action_target = provider_action_target
 
 
 class DiscoveryService:
@@ -172,11 +176,11 @@ class DiscoveryService:
         if record is None:
             records = await asyncio.to_thread(self._list_source_records)
             return _source_not_found(source_id, records)
+        provider = PROVIDERS.get(record.provider)
+        if provider is None:
+            return _source_unavailable(source_id, "The discovery provider is unavailable.")
         try:
             source, public_http = await asyncio.to_thread(self._source_runtime, record)
-            provider = PROVIDERS.get(source.provider)
-            if provider is None:
-                return _source_unavailable(source_id, "The discovery provider is unavailable.")
             intent = prepare_search_intent(_validate_query(query), source)
             drafts = await provider.search(
                 source,
@@ -192,13 +196,7 @@ class DiscoveryService:
             )
             return {"source_id": source_id, "query": query, "items": items}
         except SourceAuthenticationError as exc:
-            raise CredentialChallengeError(
-                status="credential_rejected",
-                source_id=record.id,
-                security_name=record.security_name,
-                scheme=record.security_scheme,
-                message="The external source rejected its stored credential.",
-            ) from exc
+            raise _credential_rejected(record) from exc
         except CredentialChallengeError:
             raise
         except SourceConfigurationError:
@@ -235,7 +233,9 @@ class DiscoveryService:
         if source_record is None:
             raise LookupError("Discovery source was not found")
         provider = PROVIDERS.get(source_record.provider)
-        if provider is None or not provider.resolves_by_id:
+        if provider is None:
+            raise SourceUnavailableError("The discovery provider is unavailable")
+        if not provider.resolves_by_id:
             raise NotImplementedError(
                 f"Provider '{source_record.provider}' cannot onboard resources by ID"
             )
@@ -246,13 +246,7 @@ class DiscoveryService:
                 source_record=source_record, source=source, candidate=candidate
             )
         except SourceAuthenticationError as exc:
-            raise CredentialChallengeError(
-                status="credential_rejected",
-                source_id=source_record.id,
-                security_name=source_record.security_name,
-                scheme=source_record.security_scheme,
-                message="The external source rejected its stored credential.",
-            ) from exc
+            raise _credential_rejected(source_record) from exc
         except (aiohttp.ClientError, OSError, TimeoutError) as exc:
             # DNS failures and refused connections are not ProviderErrors.
             raise SourceUnavailableError(
@@ -270,22 +264,14 @@ class DiscoveryService:
             raise LookupError("Discovery source was not found")
         provider = PROVIDERS.get(source_record.provider)
         if provider is None:
-            raise SourceConfigurationError(
-                f"Discovery source '{source_record.id}' has an unknown provider"
-            )
+            raise SourceUnavailableError("The discovery provider is unavailable")
         source, public_http = await asyncio.to_thread(self._source_runtime, source_record)
         try:
             candidates = await provider.search(
                 source, prepare_search_intent("", source), limit, public_http=public_http
             )
         except SourceAuthenticationError as exc:
-            raise CredentialChallengeError(
-                status="credential_rejected",
-                source_id=source_record.id,
-                security_name=source_record.security_name,
-                scheme=source_record.security_scheme,
-                message="The external source rejected its stored credential.",
-            ) from exc
+            raise _credential_rejected(source_record) from exc
         except (aiohttp.ClientError, OSError, TimeoutError) as exc:
             raise SourceUnavailableError(
                 f"Discovery source '{source_record.id}' is unreachable: {type(exc).__name__}"
@@ -321,6 +307,10 @@ class DiscoveryService:
             )
         if candidate.provider != source_record.provider:
             raise ValueError("Candidate belongs to a different provider")
+        if candidate.provider not in PROVIDERS:
+            return _source_unavailable(
+                candidate.source_id, "The discovery provider is unavailable."
+            )
         try:
             source, _public_http = await asyncio.to_thread(self._source_runtime, source_record)
             return await self._onboard_resource(
@@ -329,13 +319,7 @@ class DiscoveryService:
                 candidate=_candidate_draft(candidate),
             )
         except SourceAuthenticationError as exc:
-            raise CredentialChallengeError(
-                status="credential_rejected",
-                source_id=source_record.id,
-                security_name=source_record.security_name,
-                scheme=source_record.security_scheme,
-                message="The external source rejected its stored credential.",
-            ) from exc
+            raise _credential_rejected(source_record) from exc
         except CredentialChallengeError:
             raise
         except StaleCandidateError as exc:
@@ -406,7 +390,7 @@ class DiscoveryService:
             if network_access == "public":
                 resolved, evidence, supported = await resolve_public_source(source_ref)
             else:
-                resolved, evidence, supported = await resolve_private_toolhive_source(source_ref)
+                resolved, evidence, supported = await resolve_private_source(source_ref)
         except (aiohttp.ClientError, OSError, TimeoutError, ProviderError):
             logger.info("Source detection failed for %s", source_ref, exc_info=True)
             return {
@@ -575,7 +559,9 @@ class DiscoveryService:
         if source_record.provider != thing.origin_provider:
             raise RefreshConflictError("Thing and source providers no longer match")
         provider = PROVIDERS.get(thing.origin_provider)
-        if provider is None or "refresh" not in provider.capabilities:
+        if provider is None:
+            raise SourceUnavailableError("The discovery provider is unavailable")
+        if "refresh" not in provider.capabilities:
             raise ValueError("This discovery provider does not support refresh")
         try:
             source, _public_http = await asyncio.to_thread(self._source_runtime, source_record)
@@ -595,13 +581,7 @@ class DiscoveryService:
                 f"Provider generated an invalid Thing Description: {exc.detail}"
             ) from exc
         except SourceAuthenticationError as exc:
-            raise CredentialChallengeError(
-                status="credential_rejected",
-                source_id=source_record.id,
-                security_name=source_record.security_name,
-                scheme=source_record.security_scheme,
-                message="The external source rejected its stored credential.",
-            ) from exc
+            raise _credential_rejected(source_record) from exc
         except CredentialChallengeError:
             raise
         except SourceConfigurationError:
@@ -656,6 +636,9 @@ class DiscoveryService:
             raise RefreshConflictError(str(exc)) from exc
         if refresh.thing_id != thing_id:
             raise RefreshConflictError("Refresh preview belongs to a different Thing")
+        provider = PROVIDERS.get(refresh.provider)
+        if provider is None or "refresh" not in provider.capabilities:
+            raise RefreshConflictError("The discovery provider is unavailable for refresh")
         thing = await asyncio.to_thread(self._find_thing, thing_id)
         source = await asyncio.to_thread(self._find_source, refresh.source_id)
         if thing is None or source is None:
@@ -717,13 +700,16 @@ class DiscoveryService:
 
         # Only the runtime calls this, and nothing has checked the tenant for it.
         (await asyncio.to_thread(load_policy, thing.tenant_id)).require("thing_operations")
-        target = _provider_action_target(
+        provider = PROVIDERS.get(thing.origin_provider)
+        if provider is None:
+            raise SourceUnavailableError("The resource's discovery provider is unavailable")
+        target = provider_action_target(
             thing.document,
             thing_id=thing.id,
             action=action,
             provider=thing.origin_provider,
         )
-        provided_uri_variables = _validated_uri_variables(
+        provided_uri_variables = validated_uri_variables(
             uri_variables,
             allowed=target["path_variables"] + target["query_variables"],
         )
@@ -733,16 +719,13 @@ class DiscoveryService:
             if provided_uri_variables:
                 raise ValueError("Download actions do not accept URI variables")
         else:
-            _validate_provider_input(input_data)
+            validate_provider_input(input_data)
         source_record = await asyncio.to_thread(self._find_source, thing.origin_source_id)
         if source_record is None:
             raise SourceUnavailableError("The resource's discovery source is unavailable")
         if source_record.provider != thing.origin_provider:
             raise ValueError("Resource provider does not match its discovery source")
         source, public_http = await asyncio.to_thread(self._source_runtime, source_record)
-        provider = PROVIDERS.get(source.provider)
-        if provider is None:
-            raise SourceUnavailableError("The resource's discovery provider is unavailable")
         try:
             if target["operation"] == "download":
                 download, provider_ttl = await provider.acquire(
@@ -765,13 +748,7 @@ class DiscoveryService:
                     public_http=public_http,
                 )
         except SourceAuthenticationError as exc:
-            raise CredentialChallengeError(
-                status="credential_rejected",
-                source_id=source_record.id,
-                security_name=source.security_name,
-                scheme=source.security_scheme,
-                message="The external source rejected its stored credential.",
-            ) from exc
+            raise _credential_rejected(source_record) from exc
         except (aiohttp.ClientError, OSError, TimeoutError, ProviderError) as exc:
             logger.warning(
                 "Provider action '%s' failed for Thing %s", action, thing_id, exc_info=True
@@ -791,7 +768,9 @@ class DiscoveryService:
                 "body_base64": base64.b64encode(response.body).decode("ascii"),
             }
 
-        handle = await self._download_store.put(download, ttl_seconds=provider_ttl)
+        handle = await self._download_store.put(
+            replace(download, provider=source.provider), ttl_seconds=provider_ttl
+        )
         result: dict[str, Any] = {
             "kind": "download",
             "title": target["title"],
@@ -1074,9 +1053,8 @@ def _public_source(record: SourceRecord, *, stored_scheme: str | None) -> dict[s
         "provider": record.provider,
         "network_access": record.network_access,
         "credential_status": _credential_status(record, stored_scheme),
-        "capabilities": list(
-            getattr(PROVIDERS.get(record.provider), "capabilities", ("search", "onboard"))
-        ),
+        "provider_available": record.provider in PROVIDERS,
+        "capabilities": list(getattr(PROVIDERS.get(record.provider), "capabilities", ())),
     }
 
 
@@ -1124,7 +1102,7 @@ def _management_sources(session: Session, records: list[SourceRecord]) -> list[d
 # The model copies source ids between tool calls. A full 64-hex digest was
 # regularly truncated or garbled in transit; 16 hex digits (64 bits) stay unique
 # across one deployment's registry and are short enough to copy reliably.
-# Sources registered with the older long ids keep them: lookups use the stored id.
+# Lookups use the stored id, so the length may change without breaking sources.
 _SOURCE_ID_HEX_DIGITS = 16
 
 
@@ -1187,6 +1165,16 @@ def _credential_challenge(record: SourceRecord) -> dict[str, Any]:
             "scheme": record.security_scheme,
         }
     }
+
+
+def _credential_rejected(record: SourceRecord) -> CredentialChallengeError:
+    return CredentialChallengeError(
+        status="credential_rejected",
+        source_id=record.id,
+        security_name=record.security_name,
+        scheme=record.security_scheme,
+        message="The external source rejected its stored credential.",
+    )
 
 
 def _source_misconfigured(source_id: str) -> dict[str, Any]:
@@ -1290,137 +1278,6 @@ def _candidate_draft(candidate: CandidateRecord) -> CandidateDraft:
         payload=candidate.payload,
         capabilities=candidate.capabilities,
     )
-
-
-def _provider_action_target(
-    document: dict[str, Any],
-    *,
-    thing_id: str,
-    action: str,
-    provider: str,
-) -> dict[str, Any]:
-    actions = document.get("actions")
-    affordance = actions.get(action) if isinstance(actions, dict) else None
-    if not isinstance(affordance, dict):
-        raise TypeError(f"Thing has no provider-backed action '{action}'")
-    forms = affordance.get("forms")
-    expected_href = provider_action_href(thing_id, action)
-    form = (
-        next(
-            (
-                item
-                for item in forms
-                if isinstance(item, dict)
-                and (
-                    item.get("href") == expected_href
-                    or (
-                        isinstance(item.get("href"), str)
-                        and str(item["href"]).startswith(expected_href + "{?")
-                        and str(item["href"]).endswith("}")
-                    )
-                )
-            ),
-            None,
-        )
-        if isinstance(forms, list)
-        else None
-    )
-    if not isinstance(form, dict):
-        raise TypeError(f"Action '{action}' is not an allowed provider operation")
-    operation = form.get("wotbot:providerOperation")
-    if operation not in {"download", "invoke"}:
-        raise ValueError(f"Action '{action}' is not an allowed provider operation")
-    raw_resource_id = form.get("wotbot:resourceId")
-    if raw_resource_id is not None and (
-        not isinstance(raw_resource_id, str) or not raw_resource_id.strip()
-    ):
-        raise ValueError(f"Action '{action}' has an invalid provider resource identity")
-    if operation == "download":
-        if form.get("href") != expected_href:
-            raise ValueError(f"Action '{action}' has an invalid download target")
-        return {
-            "operation": "download",
-            "resource_id": (raw_resource_id.strip() if isinstance(raw_resource_id, str) else None),
-            "title": str(affordance.get("title") or action)[:500],
-            "path_variables": (),
-            "query_variables": (),
-        }
-
-    if provider not in {"edc-v3", "tx-bootstrap", "sensorthings"}:
-        raise ValueError(f"Provider '{provider}' does not expose proxied API actions")
-    if affordance.get("wotbot:generatedBy") != provider:
-        raise ValueError(f"Action '{action}' is not generated by its discovery provider")
-    method = str(form.get("wotbot:httpMethod") or "").upper()
-    path = form.get("wotbot:path")
-    if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"}:
-        raise ValueError(f"Action '{action}' has an invalid HTTP method")
-    if (
-        not isinstance(path, str)
-        or len(path) > 2_000
-        or not path.startswith("/")
-        or any(value in path for value in ("?", "#", "\\"))
-    ):
-        raise ValueError(f"Action '{action}' has an invalid API path")
-    path_variables = _provider_variable_names(form.get("wotbot:pathVariables"))
-    query_variables = _provider_variable_names(form.get("wotbot:queryVariables"))
-    if set(re.findall(r"\{([^{}]+)\}", path)) != set(path_variables):
-        raise ValueError(f"Action '{action}' has inconsistent path variables")
-    variables = (*path_variables, *query_variables)
-    expected_template = "{?" + ",".join(variables) + "}" if variables else ""
-    if form.get("href") != expected_href + expected_template:
-        raise ValueError(f"Action '{action}' has an invalid provider target")
-    return {
-        "operation": "invoke",
-        "title": str(affordance.get("title") or action)[:500],
-        "method": method,
-        "path": path,
-        "path_variables": path_variables,
-        "query_variables": query_variables,
-    }
-
-
-def _provider_variable_names(value: Any) -> tuple[str, ...]:
-    if not isinstance(value, list) or len(value) > 100:
-        raise ValueError("Provider action has invalid URI-variable metadata")
-    names = tuple(str(item) for item in value)
-    if len(set(names)) != len(names) or any(
-        not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", name) for name in names
-    ):
-        raise ValueError("Provider action has invalid URI-variable metadata")
-    return names
-
-
-def _validated_uri_variables(
-    value: dict[str, Any] | None,
-    *,
-    allowed: tuple[str, ...],
-) -> dict[str, Any]:
-    variables = value or {}
-    unknown = set(variables) - set(allowed)
-    if unknown:
-        raise ValueError("Provider action received undeclared URI variables")
-    for name, item in variables.items():
-        if item is None or not isinstance(item, (str, int, float, bool)):
-            raise ValueError(f"URI variable '{name}' must be a primitive value")
-        if isinstance(item, float) and not math.isfinite(item):
-            raise ValueError(f"URI variable '{name}' must be finite")
-        if len(str(item)) > 4_000:
-            raise ValueError(f"URI variable '{name}' is too long")
-    return dict(variables)
-
-
-def _validate_provider_input(value: Any) -> None:
-    try:
-        encoded = json.dumps(
-            value,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        ).encode()
-    except (TypeError, ValueError, UnicodeEncodeError) as exc:
-        raise ValueError("Provider action input must be valid JSON") from exc
-    if len(encoded) > 512 * 1024:
-        raise ValueError("Provider action input is too large")
 
 
 def _thing_summary(record: ThingRecord) -> dict[str, Any]:

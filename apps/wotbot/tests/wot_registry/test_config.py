@@ -14,7 +14,7 @@ def test_postgresql_psycopg_url_is_normalized(monkeypatch):
 
     get_settings.cache_clear()
 
-    assert get_settings().DATABASE_URL == "postgresql://wotbot:wotbot@postgres:5432/wotbot"
+    assert get_settings().registry_database_url == "postgresql://wotbot:wotbot@postgres:5432/wotbot"
 
 
 @pytest.mark.anyio

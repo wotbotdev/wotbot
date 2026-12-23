@@ -1,4 +1,4 @@
-"""What happens to sessions, API keys and jobs of people who leave."""
+"""What happens to the sessions and API keys of people who leave."""
 
 from __future__ import annotations
 
@@ -18,12 +18,9 @@ from tests.test_login_groups import LoginGroupsCase
 from wotbot.api_keys.router import router as keys_router
 from wotbot.api_keys.store import create_api_key
 from wotbot.auth.dependencies import stream_guard
-from wotbot.auth.providers import credentials_still_valid
+from wotbot.auth.providers import credentials_still_valid, get_account_principal
 from wotbot.core.time import utc_now
-from wotbot.jobs.access import OWNER_GONE, OWNER_PAUSED, job_actor, why_nobody
-from wotbot.jobs.db import JobRecord
 from wotbot.tenants import all_tenants_scope, tenant_scope
-from wotbot.tenants.models import Tenant
 from wotbot.users.models import UserAccount, UserSession
 from wotbot.users.sealing import SealError, unseal
 from wotbot.users.store import hash_session_token
@@ -267,7 +264,12 @@ class SessionChecksTestCase(SessionChecksCase):
 
     def _request(self, token: str) -> Request:
         headers = [(b"authorization", f"Bearer {token}".encode()), (b"host", b"x")]
-        scope = {"type": "http", "method": "GET", "path": "/api/jobs/events", "headers": headers}
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/wot/runtime/events",
+            "headers": headers,
+        }
         app = SimpleNamespace(state=SimpleNamespace())
         return Request({**scope, "query_string": b"", "app": app, "client": None})
 
@@ -328,34 +330,37 @@ class PausingTestCase(SessionChecksCase):
             )
             session.commit()
 
-    def _actor_of(self, email: str) -> tuple[bool, str]:
-        job = SimpleNamespace(owner_user_id=self._account(email).id, owner_api_key_id=None)
+    def _acts_for(self, email: str) -> bool:
+        """Whether work without a sign-in, such as their keys' runs, acts for them."""
+        account_id = self._account(email).id
         with tenant_scope("alpha"):
-            return job_actor(job) is not None, why_nobody(job)
+            return get_account_principal(account_id, session_factory=self.sessions) is not None
 
-    def test_keys_and_jobs_pause_after_thirty_days(self) -> None:
+    def test_keys_pause_after_thirty_days(self) -> None:
         self._token("vroni", "/region")
         key, email = self._key_of("vroni@example.org"), "vroni@example.org"
         self._away(email, 29.9)
         self.assertEqual(self.client.get("/api/me", headers=key).status_code, 200)
-        self.assertTrue(self._actor_of(email)[0])
+        self.assertTrue(self._acts_for(email))
 
         self._away(email, 30.1)
         paused = self.client.get("/api/me", headers=key)
         self.assertEqual(paused.status_code, 403)
         self.assertIn("paused", paused.json()["detail"])
-        self.assertEqual(self._actor_of(email), (False, OWNER_PAUSED))
+        self.assertFalse(self._acts_for(email))
+        self.assertTrue(self._account(email).is_paused)
 
         self._token("vroni", "/region")
         self.assertEqual(self.client.get("/api/me", headers=key).status_code, 200)
-        self.assertTrue(self._actor_of(email)[0])
+        self.assertTrue(self._acts_for(email))
 
     def test_they_pause_at_once_when_the_login_says_no(self) -> None:
         self._token("vroni", "/region")
         key = self._key_of("vroni@example.org")
         self.assertEqual(self._arrive("vroni", "/other").status_code, 403)
         self.assertEqual(self.client.get("/api/me", headers=key).status_code, 403)
-        self.assertEqual(self._actor_of("vroni@example.org"), (False, OWNER_PAUSED))
+        self.assertFalse(self._acts_for("vroni@example.org"))
+        self.assertTrue(self._account("vroni@example.org").is_paused)
 
     def test_invited_people_are_never_paused(self) -> None:
         self._invite("alpha", "mia@example.org")
@@ -363,7 +368,7 @@ class PausingTestCase(SessionChecksCase):
         self.assertEqual(self.client.get("/api/me", headers=key).status_code, 200)
         self._away("mia@example.org", 400)
         self.assertEqual(self.client.get("/api/me", headers=key).status_code, 200)
-        self.assertTrue(self._actor_of("mia@example.org")[0])
+        self.assertTrue(self._acts_for("mia@example.org"))
 
     def test_gone_is_not_paused(self) -> None:
         self._token("vroni", "/region")
@@ -371,7 +376,8 @@ class PausingTestCase(SessionChecksCase):
         with tenant_scope("alpha"), self.sessions() as session:
             session.execute(update(UserAccount).values(is_active=False))
             session.commit()
-        self.assertEqual(self._actor_of("vroni@example.org"), (False, OWNER_GONE))
+        self.assertFalse(self._acts_for("vroni@example.org"))
+        self.assertFalse(self._account("vroni@example.org").is_active)
 
     def test_admins_see_what_is_paused_and_what_will_be(self) -> None:
         ada = self._admin()
@@ -395,43 +401,3 @@ class PausingTestCase(SessionChecksCase):
             for headers in (ada, vroni)
         ]
         self.assertEqual(told, [None, 30])
-
-    def test_event_jobs_subscribe_again_after_a_pause(self) -> None:
-        self._token("vroni", "/region")
-        self._token("max", "/region")
-        with tenant_scope("alpha"), self.sessions() as session:
-            session.add(_event_job(self._account("vroni@example.org").id))
-            session.commit()
-
-        def asked_after(who: str, days: float) -> bool:
-            self._away(f"{who}@example.org", days)
-            with self.sessions() as session:
-                session.execute(update(Tenant).values(reconcile_id=None))
-                session.commit()
-            self._token(who, "/region")
-            with self.sessions() as session:
-                return session.get(Tenant, "alpha").reconcile_id is not None
-
-        self.assertFalse(asked_after("vroni", 1))  # was not paused
-        self.assertFalse(asked_after("max", 31))  # has no such job
-        self.assertTrue(asked_after("vroni", 31))
-
-
-def _event_job(owner_user_id: str) -> JobRecord:
-    trigger = {"kind": "event", "thing_id": "urn:t:1", "event_name": "changed"}
-    now = utc_now()
-    return JobRecord(
-        id="j1",
-        name="On change",
-        owner_user_id=owner_user_id,
-        created_from_thread_id="t1",
-        job_thread_id="t2",
-        action={"kind": "prompt", "prompt": "x"},
-        action_kind="prompt",
-        trigger=trigger,
-        trigger_kind="event",
-        output={"kind": "narrative"},
-        enabled=True,
-        created_at=now,
-        updated_at=now,
-    )

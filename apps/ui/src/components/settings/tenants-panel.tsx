@@ -207,8 +207,8 @@ function TenantActions({
           deleting
             ? 'Remove active keys and resources first. Deleting the tenant permanently removes its conversations and revoked keys.'
             : active
-              ? 'Access and automation will stop. Data and job definitions will be preserved.'
-              : 'Access and future job runs will resume. Missed runs will be skipped.'
+              ? 'Access stops and running agent turns end. Data is preserved.'
+              : 'Access resumes.'
         }
         confirmLabel={deleting ? 'Delete tenant' : action}
         onConfirm={() =>

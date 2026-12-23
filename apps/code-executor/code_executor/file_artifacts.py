@@ -1,13 +1,13 @@
 """Bounded file publication, with private staging and original-byte retrieval.
 
-The process supervising an execution owns publication. Workers only create
-staged files, so killing or rolling back a worker cannot expose partial output.
+The server owns publication. Runs only create staged files, so a run that fails
+or is stopped cannot expose partial output.
 
-Workers run code nobody reviewed, so nothing they stage or report is trusted:
+Runs execute code nobody reviewed, so nothing they stage or report is trusted:
 publication moves a staged file into directories only the server can list, and
 only then checks what it is. With ``ISOLATE_SESSIONS`` the server owns those
-directories and each session has its own staging directory, so code reaches
-neither published files nor what another session stages.
+directories and each run has its own staging directory, so code reaches
+neither published files nor what another run stages.
 
 Each artifact belongs to an owner, the tenant it was made for. Its ID is random,
 and a reader that names an owner gets only that owner's artifacts.
@@ -30,7 +30,7 @@ from typing import Any
 from uuid import uuid4
 
 from code_executor.models.settings import Settings
-from code_executor.session_users import SessionUser, remove
+from code_executor.run_users import RunUser, remove
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z")
 _PREVIEW_ID = re.compile(r"[0-9a-f-]{36}\.(?:png|json)\Z")
@@ -62,12 +62,12 @@ class FileArtifacts:
             path.mkdir(exist_ok=True)
 
     def make_private(self) -> None:
-        """Let session users only pass through to their own staging directory."""
+        """Let the users of runs only pass through to their own staging directory."""
         for name in (".files", ".manifests", ".owners"):
             (self.root / name).chmod(0o700)
         for path in (self.root, self.root / ".staging"):
             path.chmod(0o711)
-        # Files from before sessions had their own users are world-readable,
+        # Files from before runs had their own users are world-readable,
         # and executions cut off by a restart left theirs staged.
         for path in self.root.iterdir():
             if path.is_file() and not path.is_symlink():
@@ -75,8 +75,8 @@ class FileArtifacts:
         for path in (self.root / ".staging").iterdir():
             remove(path)
 
-    def prepare_stage(self, execution_id: str, user: SessionUser | None = None) -> None:
-        """Create an execution's staging directory, for its session user only."""
+    def prepare_stage(self, execution_id: str, user: RunUser | None = None) -> None:
+        """Create an execution's staging directory, for its user only."""
         stage = self.stage_dir(execution_id)
         stage.mkdir(mode=0o700)
         if user is not None:
@@ -182,9 +182,9 @@ class FileArtifacts:
                 manifest = self.root / ".manifests" / artifact_id
                 # Retention begins when the result becomes available, even if
                 # the program created this file early in a long execution.
-                self._adopt(stage / artifact_id, self.root / ".files" / artifact_id)
+                self.adopt(stage / artifact_id, self.root / ".files" / artifact_id)
                 published.append(artifact_id)
-                self._adopt(stage / f".manifest-{artifact_id}", manifest)
+                self.adopt(stage / f".manifest-{artifact_id}", manifest)
                 _check_manifest(manifest, artifact_id)
                 self._set_owner(artifact_id, owner)
             return [self.describe(artifact_id) for artifact_id in published]
@@ -204,7 +204,7 @@ class FileArtifacts:
                 if not isinstance(name, str) or not _PREVIEW_ID.fullmatch(name):
                     raise ValueError("Invalid artifact id")
                 self._require_unused(name)
-                self._adopt(stage / name, self.root / name)
+                self.adopt(stage / name, self.root / name)
                 published.append(name)
                 self._set_owner(name, owner)
             return published
@@ -213,26 +213,17 @@ class FileArtifacts:
                 self._delete(name)
             raise
 
-    def store(self, name: str, content: bytes, *, owner: str | None = None) -> None:
-        """Store bytes the server itself was given, such as generated HTML."""
-        if not valid_id(name):
-            raise ValueError("Invalid artifact id")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        with os.fdopen(os.open(self.root / name, flags, 0o600), "wb") as output:
-            output.write(content)
-        self._set_owner(name, owner)
-
     def _require_unused(self, artifact_id: str) -> None:
-        # A worker names what it publishes; it must not replace anything.
+        # A run names what it publishes; it must not replace anything.
         for path in (self.root / ".files" / artifact_id, self.root / artifact_id):
             if os.path.lexists(path):
                 raise ValueError("Artifact already exists")
 
     @staticmethod
-    def _adopt(staged: Path, target: Path) -> None:
-        """Take over a staged file, which its worker may still be changing.
+    def adopt(staged: Path, target: Path) -> None:
+        """Take over a staged file, which its run may have tampered with.
 
-        It is checked where the worker can no longer swap it, so a link or
+        It is checked where the run can no longer swap it, so a link or
         another kind of file cannot take its place in between.
         """
         os.replace(staged, target)
@@ -299,7 +290,7 @@ class FileArtifacts:
             descriptor = json.loads(manifest.read_text(encoding="utf-8"))
             descriptor.pop("version", None)
         else:
-            # Legacy charts, images and uploads remain readable without migration.
+            # Legacy charts and images remain readable without migration.
             with path.open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
             descriptor = {

@@ -1,7 +1,7 @@
 import base64
 import unittest
 
-from wotbot.api.wot_runtime import _decode_payload
+from wotbot.runtime_events import decode_runtime_payload as _decode_payload
 
 
 class DecodePayloadTestCase(unittest.TestCase):

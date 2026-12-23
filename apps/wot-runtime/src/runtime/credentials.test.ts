@@ -113,6 +113,20 @@ test('resolveRuntimeCredentials rejects ambiguous scheme-only matches', () => {
   );
 });
 
+test('resolveRuntimeCredentials names the credential a Thing without any needs', () => {
+  assert.throws(
+    () => resolveRuntimeCredentials([{ scheme: 'bearer', [RUNTIME_SECURITY_NAME_FIELD]: 'api_token' }], undefined),
+    /No credentials are stored for security definition 'api_token'/,
+  );
+  assert.throws(
+    () => resolveRuntimeCredentials([{ scheme: 'basic' }], undefined),
+    /No credentials are stored for security scheme 'basic'/,
+  );
+  for (const metadata of [[{ scheme: 'nosec' }], [], undefined]) {
+    assert.equal(resolveRuntimeCredentials(metadata, undefined), undefined);
+  }
+});
+
 test('applyRuntimeSecrets replaces the existing credential store on refresh', () => {
   const credentialStore = new Map<string, unknown[]>([
     [

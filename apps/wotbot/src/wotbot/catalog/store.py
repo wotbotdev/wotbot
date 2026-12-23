@@ -84,18 +84,22 @@ def list_things(
     per_page: int = 25,
     origin_kind: str | None = None,
 ) -> tuple[list[ThingRecord], int]:
-    normalized_query = query.strip().lower()
     offset = (page - 1) * per_page
     filters = []
 
-    if normalized_query:
-        pattern = f"%{normalized_query}%"
+    # Every word has to appear, in any order and field.
+    for word in dict.fromkeys(query.lower().split()):
         filters.append(
             or_(
-                func.lower(Thing.id).like(pattern),
-                func.lower(Thing.title).like(pattern),
-                func.lower(Thing.description).like(pattern),
-                func.lower(cast(Thing.document, Text)).like(pattern),
+                *(
+                    func.lower(field).contains(word, autoescape=True)
+                    for field in (
+                        Thing.id,
+                        Thing.title,
+                        Thing.description,
+                        cast(Thing.document, Text),
+                    )
+                )
             )
         )
 

@@ -11,12 +11,12 @@ from wotbot.core.api_dependencies import (
     require_internal_credential,
     verify_internal_api_key,
 )
-from wotbot.tenants.routing import browser_route, routes
 from wotbot.core.config import get_settings
+from wotbot.tenants.routing import browser_route, routes
 from wotbot.users.login import LOGIN_ATTEMPT_TTL, LoginError, destination, finish_login, start_login
 from wotbot.users.models import UserSession
 from wotbot.users.oidc import InvalidIdTokenError, OidcError
-from wotbot.users.providers import ProviderId, registry, provider_version
+from wotbot.users.providers import ProviderId, provider_version, registry
 from wotbot.users.store import hash_session_token
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])

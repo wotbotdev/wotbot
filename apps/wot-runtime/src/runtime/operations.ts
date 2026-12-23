@@ -1,5 +1,5 @@
 import log from '../logger/index.js';
-import { annotateThingDescriptionSecurityNames } from '../runtime/credentials.js';
+import { annotateThingDescriptionSecurityNames, MissingCredentialsError } from '../runtime/credentials.js';
 import { ensureWotReady, getServient, getWotClient } from '../runtime/servient.js';
 import { buildCacheKey, deleteCached, getCached, setCached } from '../services/cache.js';
 import { fetchThingDescription, type ThingDescription } from '../services/thing-catalog-client.js';
@@ -104,7 +104,13 @@ function buildInteractionResponse(value: unknown, contentType?: string): { respo
   );
 }
 
-function interactionError(operation: string, thingId: string, affordanceName: string, error: unknown): never {
+/**
+ * Turns a failed interaction into an error that says what to change.
+ */
+export function interactionError(operation: string, thingId: string, affordanceName: string, error: unknown): never {
+  if (error instanceof MissingCredentialsError) {
+    throw createRuntimeError('failed_precondition', `${error.message} of Thing '${thingId}'. Nothing was sent.`);
+  }
   if (isDataSchemaError(error) || formatError(error) === 'Invalid value according to DataSchema') {
     throw createRuntimeError(
       'invalid_argument',
@@ -239,28 +245,6 @@ async function consumeThing(request: any): Promise<{
   const thing = await wot.consume(document);
 
   return { thing, document, hash };
-}
-
-/**
- * Handles a request to retrieve a Thing Description.
- *
- * @param request The runtime request containing the thingId.
- */
-export async function handleGetThingDescription(request: any): Promise<any> {
-  const thingId = String(request?.thingId || '').trim();
-  if (!thingId) {
-    throw createRuntimeError('invalid_argument', 'thing_id is required');
-  }
-
-  const { document, hash } = await fetchThingDescription(thingId).catch((error) => {
-    throw createRuntimeError('not_found', formatError(error));
-  });
-
-  return {
-    thingId,
-    thingDescription: encodePayloadEnvelope(document, 'application/td+json'),
-    tdHash: hash,
-  };
 }
 
 /**

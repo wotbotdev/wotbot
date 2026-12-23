@@ -21,3 +21,7 @@ next-env.d.ts
 # stay tracked.
 /data/
 /.generated/
+# Built documentation (mkdocs build).
+/site/
+
+/deploy/discovery-plugins/*.whl

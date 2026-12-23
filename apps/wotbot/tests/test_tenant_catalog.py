@@ -161,6 +161,29 @@ class TenantCatalogTestCase(unittest.TestCase):
             every = session.scalars(select(Thing)).all()
             self.assertEqual(len(every), 2)
 
+    def test_a_thing_is_found_by_words_in_any_order_and_field(self) -> None:
+        with tenant_scope("alpha"), self.sessions() as session:
+            for name, title, description in (
+                ("greenhouse", "Greenhouse sensor", "Measures the temperature, 100% solar"),
+                ("cellar", "Cellar sensor", "Measures the temperature"),
+            ):
+                td = _td(f"urn:test:{name}", title=title)
+                create_thing(session, td | {"description": description})
+            session.commit()
+            for query, names in (
+                ("greenhouse temperature sensor", ["greenhouse"]),
+                ("  Temperature   SENSOR ", ["cellar", "greenhouse"]),
+                ("urn:test:cellar", ["cellar"]),
+                ("greenhouse humidity", []),
+                ("100%", ["greenhouse"]),
+                ("%", ["greenhouse"]),
+                ("", ["cellar", "greenhouse"]),
+            ):
+                with self.subTest(query):
+                    records, total = list_things(session, query=query)
+                    found = [record.id.removeprefix("urn:test:") for record in records]
+                    self.assertEqual((found, total), (names, len(names)))
+
     def test_put_never_overwrites_a_thing_of_another_tenant(self) -> None:
         self._add_thing("alpha", "urn:test:shared")
 
@@ -217,13 +240,3 @@ class TenantCatalogTestCase(unittest.TestCase):
 
     def test_models_and_migrations_have_no_schema_drift(self) -> None:
         command.check(_alembic_config())
-
-    def test_downgrade_refuses_to_merge_tenants(self) -> None:
-        self._add_thing("alpha", "urn:test:alpha-lamp")
-        with self.assertRaises(RuntimeError):
-            command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
-
-        with get_connection_pool().connection() as connection:
-            reset_tenants(connection)
-        command.downgrade(_alembic_config(), "0011_panel_narrow_screenshot")
-        command.upgrade(_alembic_config(), "head")

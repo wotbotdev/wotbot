@@ -68,10 +68,10 @@ class _Index:
     async def embed(self, _adapter, texts):
         if self.down or any(name in text for name in self.bad for text in texts):
             raise RuntimeError("input is too large")
-        return [[1.0] * self.settings.SEARCH_VECTOR_DIMENSIONS for _ in texts]
+        return [[1.0] * self.settings.search_vector_dimensions for _ in texts]
 
     async def embed_query(self, _adapter, _text):
-        return [1.0] * self.settings.SEARCH_VECTOR_DIMENSIONS
+        return [1.0] * self.settings.search_vector_dimensions
 
     def add(self, *names: str) -> None:
         with tenant_scope("alpha"), self.sessions() as session:

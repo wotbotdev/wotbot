@@ -68,7 +68,6 @@ The [supplemental texts](licenses/npm/) cover packages that omit standalone
 terms from their npm archives. Sources include
 [CFWorker](https://github.com/cfworker/cfworker/blob/main/THIRD_PARTY_NOTICES.md),
 [uiw](https://github.com/uiwjs/react-codemirror/blob/v4.25.10/LICENSE),
-[Embla](https://github.com/davidjerleke/embla-carousel/blob/v8.6.0/LICENSE),
 [LangSmith](https://github.com/langchain-ai/langsmith-sdk/blob/main/LICENSE),
 [js-tiktoken](https://github.com/dqbd/tiktoken/blob/main/LICENSE),
 [react-remove-scroll-bar](https://github.com/theKashey/react-remove-scroll-bar/blob/master/LICENSE)
@@ -77,6 +76,13 @@ The MIT texts for [byte-length](https://github.com/DylanPiercey/byte-length),
 [use-composed-ref](https://github.com/Andarist/use-composed-ref) and
 [uritemplate](https://github.com/fxa/uritemplate-js) use the projects'
 declared licenses and author credits.
+
+## Optional discovery plugins
+
+The separately distributed WoTBot discovery plugins include their own MIT
+license, project notice and dependency notices. The Docker build keeps
+these files in each installed wheel's `.dist-info/licenses/` directory.
+See the plugin repository for credits and license texts for RDFLib and PyYAML.
 
 ## Python and browser automation
 

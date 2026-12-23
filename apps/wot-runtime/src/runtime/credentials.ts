@@ -3,6 +3,12 @@
  */
 export const RUNTIME_SECURITY_NAME_FIELD = '__wotRegistrySecurityName';
 
+/** A Thing needs a credential that nobody stored. */
+export class MissingCredentialsError extends Error {}
+
+/** Schemes that cannot work without a stored credential. */
+const SCHEMES_WITH_CREDENTIALS = new Set(['basic', 'bearer', 'apikey', 'oauth2']);
+
 type PlainObject = Record<string, unknown>;
 
 /**
@@ -117,6 +123,20 @@ function getPrimarySecurityMetadata(metadata: unknown): SecurityMetadata | undef
 }
 
 /**
+ * Names the security an interaction asks for, for error messages.
+ */
+function describeSecurity(metadata: unknown): string {
+  const security = getPrimarySecurityMetadata(metadata);
+  const securityName = security?.[RUNTIME_SECURITY_NAME_FIELD];
+  if (typeof securityName === 'string' && securityName) {
+    return `security definition '${securityName}'`;
+  }
+  return typeof security?.scheme === 'string' && security.scheme
+    ? `security scheme '${security.scheme}'`
+    : 'the requested Thing security metadata';
+}
+
+/**
  * Resolves the correct credential entry for a given security metadata.
  * Uses the security name (if annotated) or the scheme as a fallback.
  *
@@ -169,6 +189,11 @@ export function resolveRuntimeCredentials(metadata: unknown, storedCredentials: 
   const secrets = unwrapRuntimeThingSecrets(storedCredentials);
   if (!secrets) {
     if (storedCredentials === undefined) {
+      const { scheme } = getPrimarySecurityMetadata(metadata) ?? {};
+      if (scheme && SCHEMES_WITH_CREDENTIALS.has(scheme)) {
+        // node-wot itself fails with a TypeError that names nothing.
+        throw new MissingCredentialsError(`No credentials are stored for ${describeSecurity(metadata)}`);
+      }
       return undefined;
     }
     throw new Error('wot_runtime expected runtime secrets in envelope format');
@@ -179,19 +204,7 @@ export function resolveRuntimeCredentials(metadata: unknown, storedCredentials: 
     return entry.credentials;
   }
 
-  const security = getPrimarySecurityMetadata(metadata);
-  const securityName =
-    typeof security?.[RUNTIME_SECURITY_NAME_FIELD] === 'string' ? security[RUNTIME_SECURITY_NAME_FIELD] : undefined;
-  const scheme = typeof security?.scheme === 'string' ? security.scheme : undefined;
-
-  const requestedSecurity =
-    securityName || scheme
-      ? securityName
-        ? `security definition '${securityName}'`
-        : `security scheme '${scheme}'`
-      : 'the requested Thing security metadata';
-
-  throw new Error(`No credentials matched ${requestedSecurity}`);
+  throw new MissingCredentialsError(`No credentials matched ${describeSecurity(metadata)}`);
 }
 
 /**

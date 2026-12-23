@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import logging
 import asyncio
+import logging
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.settings import Settings
@@ -18,9 +18,6 @@ from wotbot.virtual_things.handler import (
 from wotbot.virtual_things.schemas import json_safe
 from wotbot.virtual_things.store import VirtualThingStore
 
-if TYPE_CHECKING:
-    from wotbot.jobs.records import VirtualRecordStore
-
 logger = logging.getLogger(__name__)
 
 _RESULT_PREFIX = RESULT_PREFIX
@@ -33,29 +30,24 @@ class VirtualThingDispatcher:
         self,
         *,
         store: VirtualThingStore | None = None,
-        record_store: VirtualRecordStore | None = None,
         code_executor: CodeExecutorClient | None = None,
         settings: Settings | None = None,
     ) -> None:
-        from wotbot.jobs.records import VirtualRecordStore
-
         self._store = store or VirtualThingStore()
-        self._record_store = record_store or VirtualRecordStore()
         self._settings = settings or Settings()
         self._code_executor = code_executor or CodeExecutorClient(self._settings)
         self._handler_runner = VirtualThingHandlerRunner(self._code_executor)
 
     async def read_property(self, thing_id: str, property_name: str) -> Any:
-        binding = self._store.get_runtime_binding(
+        binding = await asyncio.to_thread(
+            self._store.get_runtime_binding,
             thing_id=thing_id,
             affordance_type="property",
             affordance_name=property_name,
         )
         (await asyncio.to_thread(load_policy, binding.tenant_id)).require(
-            "virtual_things", *(["code_execution"] if binding.kind != "record" else [])
+            "virtual_things", "code_execution"
         )
-        if binding.kind == "record":
-            return self._record_store.read_property(thing_id, property_name)
         if binding.kind != "computed":
             raise KeyError(property_name)
 
@@ -87,7 +79,8 @@ class VirtualThingDispatcher:
         return result.value
 
     async def invoke_action(self, thing_id: str, action_name: str, input_data: Any) -> Any:
-        binding = self._store.get_runtime_binding(
+        binding = await asyncio.to_thread(
+            self._store.get_runtime_binding,
             thing_id=thing_id,
             affordance_type="action",
             affordance_name=action_name,
@@ -95,10 +88,8 @@ class VirtualThingDispatcher:
         (await asyncio.to_thread(load_policy, binding.tenant_id)).require(
             "virtual_things",
             "thing_operations",
-            *(["code_execution"] if binding.kind != "record" else []),
+            "code_execution",
         )
-        if binding.kind == "record":
-            return self._record_store.invoke_action(thing_id, action_name, input_data)
         if binding.kind != "computed":
             raise KeyError(action_name)
         result = await self._handler_runner.run_handler(
@@ -109,7 +100,8 @@ class VirtualThingDispatcher:
             shared_state_version=binding.shared_state_version,
         )
         if _shared_state_changed(binding.shared_state, result):
-            self._store.update_shared_state(
+            await asyncio.to_thread(
+                self._store.update_shared_state,
                 thing_id=thing_id,
                 expected_version=binding.shared_state_version,
                 shared_state=result.shared_state,
@@ -145,7 +137,8 @@ class VirtualThingDispatcher:
             dry_run=False,
         )
         if result["emitted"]:
-            self._store.enqueue_event_emission(
+            await asyncio.to_thread(
+                self._store.enqueue_event_emission,
                 thing_id=thing_id,
                 event_name=event_name,
                 payload=result.get("payload"),
@@ -160,7 +153,8 @@ class VirtualThingDispatcher:
         *,
         dry_run: bool,
     ) -> dict[str, Any]:
-        binding = self._store.get_runtime_binding(
+        binding = await asyncio.to_thread(
+            self._store.get_runtime_binding,
             thing_id=thing_id,
             affordance_type="event",
             affordance_name=event_name,
@@ -181,7 +175,8 @@ class VirtualThingDispatcher:
         if not dry_run:
             shared_state_changed = _shared_state_changed(binding.shared_state, result)
             if shared_state_changed:
-                self._store.update_binding_and_shared_state(
+                await asyncio.to_thread(
+                    self._store.update_binding_and_shared_state,
                     binding_id=binding.id,
                     state=result.value.get("state"),
                     thing_id=thing_id,
@@ -190,7 +185,8 @@ class VirtualThingDispatcher:
                     update_shared_state=True,
                 )
             else:
-                self._store.update_binding_state(
+                await asyncio.to_thread(
+                    self._store.update_binding_state,
                     binding_id=binding.id,
                     state=result.value.get("state"),
                 )

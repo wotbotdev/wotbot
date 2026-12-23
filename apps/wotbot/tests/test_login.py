@@ -7,9 +7,9 @@ import os
 import secrets
 import time
 import unittest
-from unittest.mock import patch
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -328,7 +328,7 @@ class LoginTestCase(SignInCase):
         self.assertEqual(self.client.get("/api/me", headers=signed(origin)).status_code, 401)
 
     def test_shared_provider_isolates_invitations_and_bound_identities(self):
-        claims = dict(sub="mia", email="mia@example.org", email_verified=True)
+        claims = {"sub": "mia", "email": "mia@example.org", "email_verified": True}
         self._invite("alpha", claims["email"])
         a = self._me(self._sign_in(**claims))
         with self.sessions() as session:
@@ -350,6 +350,7 @@ class LoginTestCase(SignInCase):
     def test_provider_change_and_explicit_relink(self):
         import tempfile
         from pathlib import Path
+
         from wotbot.users.providers import registry
 
         self.destination = {"context": "platform"}
@@ -357,7 +358,7 @@ class LoginTestCase(SignInCase):
         headers = {"Authorization": "Bearer " + root.json()["session_token"]}
         self.destination = {"context": "tenant", "tenant_id": "alpha"}
         self._invite("alpha", "ada@example.org", "admin")
-        claims = dict(sub="same-id", email="ada@example.org", email_verified=True)
+        claims = {"sub": "same-id", "email": "ada@example.org", "email_verified": True}
         old = self._sign_in(**claims)
         old_id = self._me(old)["user_id"]
         url = self._begin()
@@ -484,7 +485,7 @@ class LoginTestCase(SignInCase):
         from wotbot.tenants.store import update_tenant
 
         self._invite("alpha", "mia@example.org")
-        claims = dict(sub="mia", email="mia@example.org", email_verified=True)
+        claims = {"sub": "mia", "email": "mia@example.org", "email_verified": True}
         token = self._sign_in(**claims).json()["session_token"]
         with self.sessions() as session:
             update_tenant(session, "alpha", status="suspended")

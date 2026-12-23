@@ -18,7 +18,7 @@ from wotbot.core.lifecycle import bootstrap_persistent_state
 pytestmark = pytest.mark.integration
 
 
-def test_api_key_store_round_trips_with_sqlalchemy(jobs_integration_environment) -> None:
+def test_api_key_store_round_trips_with_sqlalchemy(integration_environment) -> None:
     session_factory = get_session_factory()
     with session_factory() as session:
         record, raw_key = create_api_key(
@@ -45,7 +45,7 @@ def test_api_key_store_round_trips_with_sqlalchemy(jobs_integration_environment)
         assert list_api_keys(session) == []
 
 
-def test_init_admin_key_is_refreshed_with_sqlalchemy(jobs_integration_environment) -> None:
+def test_init_admin_key_is_refreshed_with_sqlalchemy(integration_environment) -> None:
     session_factory = get_session_factory()
     with session_factory() as session:
         assert ensure_init_admin_key(session, "test-init-admin-token", "init-admin") is True
@@ -62,7 +62,7 @@ def test_init_admin_key_is_refreshed_with_sqlalchemy(jobs_integration_environmen
         assert row.is_active is True
 
 
-def test_backend_bootstrap_creates_init_admin_key(jobs_integration_environment) -> None:
+def test_backend_bootstrap_creates_init_admin_key(integration_environment) -> None:
     settings = get_settings().model_copy(update={"init_admin_token": "bootstrap-token"})
     bootstrap_persistent_state(settings=settings)
 

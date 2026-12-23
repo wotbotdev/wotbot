@@ -31,10 +31,6 @@ def _normalize_database_url(value: str) -> str:
     return value
 
 
-def _optional(value: str) -> str | None:
-    return value or None
-
-
 def _fallback_value(value: str, fallback: str) -> str:
     return value or fallback
 
@@ -55,98 +51,6 @@ class ReasoningEffortSettings:
     levels: tuple[str, ...]
     default: str | None
     style: ReasoningEffortStyle
-
-
-@dataclass(frozen=True, slots=True)
-class EmbeddingSettings:
-    api_base_url: str
-    api_key: str
-    model: str
-
-
-@dataclass(frozen=True, slots=True)
-class AgentRuntimeSettings:
-    max_iterations: int
-    recursion_limit: int
-    max_context_tokens: int
-    parallel_tool_calls: bool
-    state_database_url: str
-    sse_heartbeat_seconds: float
-
-
-@dataclass(frozen=True, slots=True)
-class RegistrySettings:
-    internal_api_key: str
-    init_admin_token: str
-    database_url: str
-    public_url: str
-
-
-@dataclass(frozen=True, slots=True)
-class CodeExecutorSettings:
-    url: str
-    timeout_seconds: int
-    retry_attempts: int
-    retry_backoff_seconds: float
-
-
-@dataclass(frozen=True, slots=True)
-class IndexingSettings:
-    search_vector_dimensions: int
-    thing_events_stream: str
-    thing_event_outbox_batch_size: int
-    thing_event_outbox_poll_interval_seconds: float
-    search_indexer_events_group: str
-    search_indexer_events_consumer: str
-    search_indexer_poll_block_ms: int
-    search_indexer_batch_size: int
-    search_indexer_claim_idle_ms: int
-    search_indexer_retry_seconds: float
-
-
-@dataclass(frozen=True, slots=True)
-class RdfSettings:
-    service_url: str
-    store_path: str
-    thing_events_stream: str
-    events_group: str
-    events_consumer: str
-    events_batch_size: int
-    events_poll_block_ms: int
-    events_claim_idle_ms: int
-    events_retry_seconds: float
-    query_timeout_seconds: int
-
-
-@dataclass(frozen=True, slots=True)
-class JobsSettings:
-    task_timeout_seconds: int
-    run_stale_after_seconds: int
-    default_timezone: str
-    redis_url: str
-    events_group: str
-    events_consumer: str
-    stream_batch_size: int
-    stream_poll_block_ms: int
-    stream_claim_idle_ms: int
-    run_events_stream: str
-
-
-@dataclass(frozen=True, slots=True)
-class WotRuntimeSettings:
-    url: str
-    registry_token: str
-    api_token: str
-    stream: str
-    timeout_seconds: int
-    subscription_timeout_seconds: int
-    action_timeout_seconds: int
-    virtual_servient_registry_token: str
-
-
-@dataclass(frozen=True, slots=True)
-class LoggingSettings:
-    level: str
 
 
 class Settings(BaseSettings):
@@ -183,9 +87,7 @@ class Settings(BaseSettings):
     )
     openai_embedding_model: str = "mxbai-embed-large"
 
-    # Reasoning effort: lets the chat UI ask a reasoning-capable model (o-series,
-    # gpt-5, etc.) how hard to think. Off by default; when disabled, no
-    # reasoning_effort is ever sent and the UI selector stays hidden.
+    # Model defaults can be overridden by the tenant inference profile.
     reasoning_effort_enabled: bool = False
     reasoning_effort_levels: str = "low,medium,high"
     reasoning_effort_default: str = ""
@@ -200,16 +102,11 @@ class Settings(BaseSettings):
     # system prompt. Kept static for the lifetime of the process so provider
     # prompt-prefix caching remains effective.
     agent_system_prompt_extra: str = ""
-    # When enabled, action branches (control/analysis/jobs/virtual_things) may
+    # When enabled, action branches (control/analysis/virtual_things/discovery) may
     # hand off to one another via the route_to tool instead of ending. Off by
     # default: the compiled graph is identical to the single-branch graph.
     agent_handoff_enabled: bool = False
     agent_state_database_url: str = ""
-    # Seconds of silence on the chat SSE stream before we emit a keepalive
-    # comment. Long tool calls (e.g. a slow plot in the code executor) produce
-    # no events; without a heartbeat the consuming undici client aborts the
-    # stream with UND_ERR_BODY_TIMEOUT before the final answer. <=0 disables it.
-    sse_heartbeat_seconds: float = 15.0
 
     # Registry and security
     internal_api_key: str = ""
@@ -220,6 +117,7 @@ class Settings(BaseSettings):
 
     wotbot_auth_mode: Literal["oidc", "development"] = "oidc"
     wotbot_tenant_routing_file: str = ""
+    wotbot_delegation_file: str = ""
     panel_host_template: str = ""
     wotbot_oidc_providers_file: str = ""
     wotbot_platform_oidc_provider: str = "legacy"
@@ -247,7 +145,7 @@ class Settings(BaseSettings):
 
     # Inbound agents reach the existing assistant stack over A2A and MCP.
     a2a_enabled: bool = False
-    mcp_enabled: bool = False
+    mcp_enabled: bool = True
     public_ui_origin: str = "http://localhost:3000"
     mcp_allowed_hosts: str = ""
     mcp_allowed_origins: str = ""
@@ -255,11 +153,21 @@ class Settings(BaseSettings):
     a2a_artifact_retention_days: int = Field(default=7, ge=1)
     a2a_download_url_ttl_seconds: int = Field(default=3600, ge=1, le=86400)
     a2a_max_artifact_bytes: int = Field(default=25 * 1024 * 1024, ge=1)
+    # Signs the view links of agent results (panels, charts, images). Empty:
+    # derived from INTERNAL_API_KEY. Changing it invalidates every view link.
+    view_signing_key: str = ""
 
     # External discovery candidates and downloads are short-lived capabilities.
     discovery_candidate_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
     discovery_download_ttl_seconds: int = Field(default=300, ge=30, le=3600)
     discovery_refresh_ttl_seconds: int = Field(default=600, ge=60, le=3600)
+
+    # Features with a container of their own. A deployment that leaves one out
+    # turns the feature off here (see DEPLOYMENT_SWITCHES in tenants/policy.py).
+    code_execution_enabled: bool = True
+    panels_enabled: bool = True
+    virtual_things_enabled: bool = True
+    rdf_enabled: bool = True
 
     # Code Executor
     code_executor_url: str = "http://localhost:8888"
@@ -275,6 +183,9 @@ class Settings(BaseSettings):
 
     # Search and Thing indexing
     search_vector_dimensions: int = Field(default=1024, gt=0)
+    # How long one search waits for the embedding server, retries included.
+    # Indexing runs in the background and waits longer.
+    search_query_timeout_seconds: float = Field(default=15, gt=0)
     thing_events_stream: str = "thing_events"
     thing_event_outbox_batch_size: int = Field(default=20, gt=0)
     thing_event_outbox_poll_interval_seconds: float = Field(default=0.5, gt=0)
@@ -300,10 +211,7 @@ class Settings(BaseSettings):
     thing_enrichment_config_path: str = ""
     thing_enrichment_max_repair_attempts: int = Field(default=2, ge=0, le=5)
 
-    # Jobs and WoT runtime
-    job_task_timeout_seconds: int = 300
-    job_run_stale_after_seconds: int = 900
-    jobs_default_timezone: str = "Europe/Berlin"
+    # WoT runtime
     redis_url: str = "redis://valkey:6379"
     wot_runtime_url: str = "http://wot-runtime:3003"
     wot_runtime_api_token: str = ""
@@ -312,14 +220,6 @@ class Settings(BaseSettings):
     wot_runtime_subscription_timeout_seconds: int = 5
     wot_runtime_action_timeout_seconds: int = 135
     virtual_servient_registry_token: str = ""
-    jobs_events_group: str = "job_runner"
-    jobs_events_consumer: str = Field(
-        default_factory=lambda: f"{socket.gethostname()}-{os.getpid()}"
-    )
-    jobs_stream_batch_size: int = 20
-    jobs_stream_poll_block_ms: int = 5000
-    jobs_stream_claim_idle_ms: int = 60000
-    jobs_run_events_stream: str = "jobs_run_events"
 
     # Logging
     log_level: str = "INFO"
@@ -398,8 +298,8 @@ class Settings(BaseSettings):
             )
 
         if self.sign_in_enabled:
-            from wotbot.users.providers import registry
             from wotbot.tenants.routing import routes
+            from wotbot.users.providers import registry
 
             routes(self)
             registry(self)
@@ -433,252 +333,3 @@ class Settings(BaseSettings):
             default=self.reasoning_effort_default.strip() or None,
             style=self.reasoning_effort_style,
         )
-
-    @property
-    def embeddings(self) -> EmbeddingSettings:
-        return EmbeddingSettings(
-            api_base_url=self.openai_embedding_api_base_url,
-            api_key=self.openai_embedding_api_key,
-            model=self.openai_embedding_model,
-        )
-
-    @property
-    def agent(self) -> AgentRuntimeSettings:
-        return AgentRuntimeSettings(
-            max_iterations=self.max_iterations,
-            recursion_limit=self.recursion_limit,
-            max_context_tokens=self.max_context_tokens,
-            parallel_tool_calls=self.parallel_tool_calls,
-            state_database_url=self.agent_state_database_url,
-            sse_heartbeat_seconds=self.sse_heartbeat_seconds,
-        )
-
-    @property
-    def registry(self) -> RegistrySettings:
-        return RegistrySettings(
-            internal_api_key=self.internal_api_key,
-            init_admin_token=self.init_admin_token,
-            database_url=self.registry_database_url,
-            public_url=self.registry_public_url,
-        )
-
-    @property
-    def code_executor(self) -> CodeExecutorSettings:
-        return CodeExecutorSettings(
-            url=self.code_executor_url,
-            timeout_seconds=self.code_executor_timeout_seconds,
-            retry_attempts=self.code_executor_retry_attempts,
-            retry_backoff_seconds=self.code_executor_retry_backoff_seconds,
-        )
-
-    @property
-    def indexing(self) -> IndexingSettings:
-        return IndexingSettings(
-            search_vector_dimensions=self.search_vector_dimensions,
-            thing_events_stream=self.thing_events_stream,
-            thing_event_outbox_batch_size=self.thing_event_outbox_batch_size,
-            thing_event_outbox_poll_interval_seconds=self.thing_event_outbox_poll_interval_seconds,
-            search_indexer_events_group=self.search_indexer_events_group,
-            search_indexer_events_consumer=self.search_indexer_events_consumer,
-            search_indexer_poll_block_ms=self.search_indexer_poll_block_ms,
-            search_indexer_batch_size=self.search_indexer_batch_size,
-            search_indexer_claim_idle_ms=self.search_indexer_claim_idle_ms,
-            search_indexer_retry_seconds=self.search_indexer_retry_seconds,
-        )
-
-    @property
-    def rdf(self) -> RdfSettings:
-        return RdfSettings(
-            service_url=self.rdf_service_url,
-            store_path=self.rdf_store_path,
-            thing_events_stream=self.thing_events_stream,
-            events_group=self.rdf_events_group,
-            events_consumer=self.rdf_events_consumer,
-            events_batch_size=self.rdf_events_batch_size,
-            events_poll_block_ms=self.rdf_events_poll_block_ms,
-            events_claim_idle_ms=self.rdf_events_claim_idle_ms,
-            events_retry_seconds=self.rdf_events_retry_seconds,
-            query_timeout_seconds=self.rdf_query_timeout_seconds,
-        )
-
-    @property
-    def jobs(self) -> JobsSettings:
-        return JobsSettings(
-            task_timeout_seconds=self.job_task_timeout_seconds,
-            run_stale_after_seconds=self.job_run_stale_after_seconds,
-            default_timezone=self.jobs_default_timezone,
-            redis_url=self.redis_url,
-            events_group=self.jobs_events_group,
-            events_consumer=self.jobs_events_consumer,
-            stream_batch_size=self.jobs_stream_batch_size,
-            stream_poll_block_ms=self.jobs_stream_poll_block_ms,
-            stream_claim_idle_ms=self.jobs_stream_claim_idle_ms,
-            run_events_stream=self.jobs_run_events_stream,
-        )
-
-    @property
-    def wot_runtime(self) -> WotRuntimeSettings:
-        return WotRuntimeSettings(
-            url=self.wot_runtime_url,
-            registry_token=self.wot_runtime_registry_token,
-            api_token=self.wot_runtime_api_token,
-            stream=self.wot_runtime_stream,
-            timeout_seconds=self.wot_runtime_timeout_seconds,
-            subscription_timeout_seconds=self.wot_runtime_subscription_timeout_seconds,
-            action_timeout_seconds=self.wot_runtime_action_timeout_seconds,
-            virtual_servient_registry_token=(
-                self.virtual_servient_registry_token or self.wot_runtime_registry_token
-            ),
-        )
-
-    @property
-    def logging(self) -> LoggingSettings:
-        return LoggingSettings(level=self.log_level)
-
-    @property
-    def DATABASE_URL(self) -> str:
-        return self.registry_database_url
-
-    @property
-    def REDIS_URL(self) -> str:
-        return self.redis_url
-
-    @property
-    def THING_EVENTS_STREAM(self) -> str:
-        return self.thing_events_stream
-
-    @property
-    def THING_EVENT_OUTBOX_BATCH_SIZE(self) -> int:
-        return self.thing_event_outbox_batch_size
-
-    @property
-    def THING_EVENT_OUTBOX_POLL_INTERVAL_SECONDS(self) -> float:
-        return self.thing_event_outbox_poll_interval_seconds
-
-    @property
-    def INIT_ADMIN_TOKEN(self) -> str | None:
-        return _optional(self.init_admin_token)
-
-    @property
-    def WOT_RUNTIME_REGISTRY_TOKEN(self) -> str | None:
-        return _optional(self.wot_runtime_registry_token)
-
-    @property
-    def WOT_RUNTIME_API_TOKEN(self) -> str | None:
-        return _optional(self.wot_runtime_api_token)
-
-    @property
-    def VIRTUAL_SERVIENT_REGISTRY_TOKEN(self) -> str | None:
-        return _optional(self.virtual_servient_registry_token or self.wot_runtime_registry_token)
-
-    @property
-    def SEARCH_VECTOR_DIMENSIONS(self) -> int:
-        return self.search_vector_dimensions
-
-    @property
-    def SEARCH_INDEXER_EVENTS_GROUP(self) -> str:
-        return self.search_indexer_events_group
-
-    @property
-    def SEARCH_INDEXER_EVENTS_CONSUMER(self) -> str:
-        return self.search_indexer_events_consumer
-
-    @property
-    def SEARCH_INDEXER_POLL_BLOCK_MS(self) -> int:
-        return self.search_indexer_poll_block_ms
-
-    @property
-    def SEARCH_INDEXER_BATCH_SIZE(self) -> int:
-        return self.search_indexer_batch_size
-
-    @property
-    def SEARCH_INDEXER_CLAIM_IDLE_MS(self) -> int:
-        return self.search_indexer_claim_idle_ms
-
-    @property
-    def SEARCH_INDEXER_RETRY_SECONDS(self) -> float:
-        return self.search_indexer_retry_seconds
-
-    @property
-    def RDF_SERVICE_URL(self) -> str:
-        return self.rdf_service_url
-
-    @property
-    def RDF_STORE_PATH(self) -> str:
-        return self.rdf_store_path
-
-    @property
-    def RDF_EVENTS_GROUP(self) -> str:
-        return self.rdf_events_group
-
-    @property
-    def RDF_EVENTS_CONSUMER(self) -> str:
-        return self.rdf_events_consumer
-
-    @property
-    def RDF_EVENTS_BATCH_SIZE(self) -> int:
-        return self.rdf_events_batch_size
-
-    @property
-    def RDF_EVENTS_POLL_BLOCK_MS(self) -> int:
-        return self.rdf_events_poll_block_ms
-
-    @property
-    def RDF_EVENTS_CLAIM_IDLE_MS(self) -> int:
-        return self.rdf_events_claim_idle_ms
-
-    @property
-    def RDF_EVENTS_RETRY_SECONDS(self) -> float:
-        return self.rdf_events_retry_seconds
-
-    @property
-    def RDF_QUERY_TIMEOUT_SECONDS(self) -> int:
-        return self.rdf_query_timeout_seconds
-
-    @property
-    def OPENAI_API_BASE_URL(self) -> str | None:
-        return _optional(self.openai_base_url)
-
-    @property
-    def OPENAI_API_KEY(self) -> str | None:
-        return _optional(self.openai_api_key)
-
-    @property
-    def OPENAI_MODEL(self) -> str | None:
-        return _optional(self.openai_model)
-
-    @property
-    def OPENAI_TEMPERATURE(self) -> float | None:
-        return self.openai_temperature
-
-    @property
-    def OPENAI_EMBEDDING_API_BASE_URL(self) -> str | None:
-        return _optional(self.openai_embedding_api_base_url)
-
-    @property
-    def OPENAI_EMBEDDING_API_KEY(self) -> str | None:
-        return _optional(self.openai_embedding_api_key)
-
-    @property
-    def OPENAI_EMBEDDING_MODEL(self) -> str:
-        return self.openai_embedding_model
-
-    @property
-    def WOT_RUNTIME_URL(self) -> str:
-        return self.wot_runtime_url
-
-    @property
-    def WOT_RUNTIME_TIMEOUT_SECONDS(self) -> int:
-        return self.wot_runtime_timeout_seconds
-
-    @property
-    def WOT_RUNTIME_SUBSCRIPTION_TIMEOUT_SECONDS(self) -> int:
-        return self.wot_runtime_subscription_timeout_seconds
-
-    @property
-    def WOT_RUNTIME_ACTION_TIMEOUT_SECONDS(self) -> int:
-        return self.wot_runtime_action_timeout_seconds
-
-    @property
-    def REGISTRY_PUBLIC_URL(self) -> str:
-        return self.registry_public_url

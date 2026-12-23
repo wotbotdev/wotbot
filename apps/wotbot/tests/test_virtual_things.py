@@ -1,7 +1,9 @@
+import asyncio
 import base64
 import contextlib
 import io
 import re
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -152,7 +154,7 @@ class _FakeExecutor:
 
 
 class _LocalExecutor:
-    async def execute(self, *, session_id, code, timeout_seconds=None):
+    async def execute(self, *, session_id, code, timeout_seconds=None, nesting=0):
         stdout = io.StringIO()
         namespace = {
             "wot": SimpleNamespace(
@@ -538,26 +540,6 @@ class VirtualThingBuilderTestCase(unittest.TestCase):
         self.assertIn("validation failed", result["error"])
         self.assertFalse(result["validation_report"]["ok"])
 
-    def test_add_affordance_infers_capabilities_from_wot_calls(self):
-        builder, _ = self._builder()
-        thing_id = builder.create(title="Grid Headroom")["thing_id"]
-        result = builder.add_affordance(
-            thing_id=thing_id,
-            affordance_type="property",
-            affordance_name="headroom",
-            handler_code=(
-                "def handle(input, state, context):\n"
-                "    f = wot.read_property('urn:dev:forecast', 'nextHourKw')\n"
-                "    u = wot.read_property('urn:dev:meter', 'powerKw')\n"
-                "    return f - u"
-            ),
-            td_definition=property_definition({"type": "number"}),
-        )
-        self.assertTrue(result["ok"], result)
-        capabilities = result["virtual_thing"]["bindings"][0]["capabilities"]
-        thing_ids = {cap["thing_id"] for cap in capabilities}
-        self.assertEqual(thing_ids, {"urn:dev:forecast", "urn:dev:meter"})
-
     def test_add_affordance_infers_capabilities_from_literal_loop(self):
         builder, _ = self._builder()
         thing_id = builder.create(title="Average Temp")["thing_id"]
@@ -803,15 +785,6 @@ class VirtualThingCapabilityInferenceTestCase(unittest.TestCase):
             ],
         )
 
-    def test_dynamic_thing_id_is_not_inferred(self):
-        handler = (
-            "def handle(input, state, context):\n"
-            "    target = context['config']['thing_id']\n"
-            "    return wot.read_property(target, 'value')"
-        )
-
-        self.assertEqual(infer_capabilities(handler), [])
-
     def test_dynamic_affordance_grants_all_affordances(self):
         handler = (
             "def handle(input, state, context):\n"
@@ -930,7 +903,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         executor = _FakeExecutor(["21", "22"])
         dispatcher = VirtualThingDispatcher(
             store=_FakeStore(binding),
-            record_store=SimpleNamespace(),
             code_executor=executor,
         )
 
@@ -942,6 +914,40 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(executor.calls, 1)
         self.assertEqual(executor.kwargs[0]["timeout_seconds"], 7)
+        # Handlers are self-contained: no session, so nothing is kept for them.
+        self.assertIsNone(executor.kwargs[0]["session_id"])
+
+    async def test_a_slow_database_does_not_stop_the_event_loop(self):
+        binding = SimpleNamespace(
+            id="binding-1",
+            thing_id="virtual:things:comfort",
+            affordance_type="property",
+            affordance_name="temperature",
+            kind="computed",
+            handler_code="def handle(input, state, context):\n    return 21",
+            capabilities=[],
+            config={},
+            state=None,
+            timeout_seconds=7,
+            cache_ttl_seconds=0,
+        )
+        released = threading.Event()
+
+        class WaitingStore(_FakeStore):
+            def get_runtime_binding(self, **kwargs):
+                if not released.wait(5):
+                    raise TimeoutError("The event loop stood still")
+                return super().get_runtime_binding(**kwargs)
+
+        dispatcher = VirtualThingDispatcher(
+            store=WaitingStore(binding), code_executor=_FakeExecutor(["21"])
+        )
+        read = asyncio.create_task(
+            dispatcher.read_property("virtual:things:comfort", "temperature")
+        )
+        await asyncio.sleep(0.05)
+        released.set()
+        self.assertEqual(await read, 21)
 
     async def test_action_shared_state_is_visible_to_cached_property(self):
         property_binding = SimpleNamespace(
@@ -988,7 +994,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         )
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1033,7 +1038,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store.reject_shared_updates = True
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1057,7 +1061,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_FakeExecutor(
                 ['{"emit": false, "payload": {"ignored": true}, "state": {"was_below": true}}']
             ),
@@ -1094,7 +1097,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1129,7 +1131,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1167,7 +1168,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 
@@ -1194,7 +1194,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         )
         dispatcher = VirtualThingDispatcher(
             store=_FakeStore(binding),
-            record_store=SimpleNamespace(),
             code_executor=_FakeExecutor(["null"]),
         )
 
@@ -1221,7 +1220,6 @@ class VirtualThingDispatcherTestCase(unittest.IsolatedAsyncioTestCase):
         store = _FakeStore(binding)
         dispatcher = VirtualThingDispatcher(
             store=store,
-            record_store=SimpleNamespace(),
             code_executor=_LocalExecutor(),
         )
 

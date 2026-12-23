@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any, NotRequired, Optional, cast
 
 from langchain_core.messages import (
@@ -23,24 +24,16 @@ from langgraph.graph import END, MessagesState
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
-from wotbot.agent.device_interactions import (
-    without_device_interaction_summary_messages,
-)
 from wotbot.agent.intents import IntentId
 from wotbot.agent.prompts import (
     ANALYSIS_PROMPT,
-    CONTROL_PROMPT,
-    DISCOVERY_PROMPT,
-    JOBS_PROMPT,
-    RESPOND_PROMPT,
     ROUTER_PROMPT,
+    THINGS_PROMPT,
     VIRTUAL_THINGS_PROMPT,
 )
-from wotbot.agent.tool_access import rights_note, tool_allowed
-from wotbot.core.reasoning_effort import reasoning_effort_kwargs
-from wotbot.core.settings import ReasoningEffortSettings, ReasoningEffortStyle
+from wotbot.agent.prompts.things import LOCAL_THINGS_PROMPT
+from wotbot.agent.tool_access import features_note, rights_note, tool_allowed
 from wotbot.core.time import utc_now
-from wotbot.jobs.enums import JobOutputKind
 from wotbot.tenants.policy import refresh as refresh_policy
 from wotbot.tenants.prompting import tenant_guidance
 
@@ -51,28 +44,6 @@ logger = logging.getLogger(__name__)
 # user-visible answer stream.
 NOSTREAM_TAG = "nostream"
 
-BACKGROUND_JOB_PROMPT = """\
-You are executing one background prompt job run for WoTBot.
-
-Follow the runtime instructions in the user message. This is not a foreground
-conversation about creating or managing jobs; it is the job execution itself.
-
-If the run needs human input, call ask_job_user with one concise question and
-then stop. When the user has replied, use that answer to finish the same run.
-Do not ask the same question again unless the answer is unusable or required
-information is still missing.
-
-For structured record jobs, call submit_job_record once the available data
-matches the provided JSON Schema. Do not claim success before submit_job_record
-returns ok=true.
-
-When creating plots or charts with run_code, trigger artifact capture explicitly:
-call plt.show() for Matplotlib figures or fig.show() for Plotly figures. Do not
-only create a figure object and describe it.
-
-Keep final responses concise and factual.
-"""
-
 
 class WotbotState(MessagesState):
     intent: str
@@ -80,49 +51,49 @@ class WotbotState(MessagesState):
     # branch; consumed and cleared by the dispatch node. Absent/None means the
     # turn ends normally. Only used when agent_handoff_enabled is set.
     next: NotRequired[str | None]
-    # Submitted as plain graph state by the chat UI. Only honored when it
-    # matches the operator-configured allow-list; see _resolve_reasoning_effort.
-    reasoning_effort: NotRequired[str | None]
 
 
 class IntentClassification(BaseModel):
     intent: IntentId = Field(description="The classified intent")
 
 
-def _current_inventory(result: dict[str, Any]) -> dict[str, str]:
-    inventory = result.get("available_data")
-    if not isinstance(inventory, dict) or result.get("execution_uncertain"):
-        return {}
-    if "available_data_until" in result:
-        deadline = result["available_data_until"]
-        if type(deadline) not in (int, float) or not deadline > utc_now().timestamp():
-            return {}
-    elif result.get("ok") is not True:
-        # Legacy failures carry no confirmation of the surviving session state.
-        return {}
-    if type(result.get("ok")) is not bool:
+def _saved_data(result: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """What the conversation can load again. Names and types come from executed code."""
+    entries = result.get("saved_data")
+    deadline = result.get("saved_data_until")
+    if (
+        not isinstance(entries, dict)
+        or type(deadline) not in (int, float)
+        or deadline <= utc_now().timestamp()
+    ):
         return {}
     public = {}
-    for name, shape in inventory.items():
+    for name, entry in entries.items():
         if (
             len(name) <= 48
             and name.isidentifier()
             and not name.startswith("_")
-            and isinstance(shape, str)
+            and isinstance(entry, dict)
+            and isinstance(entry.get("type"), str)
+            and all(type(entry.get(key)) in (int, float) for key in ("saved_at", "data_from"))
         ):
-            public[name] = shape
-            if len(public) == 12:
-                break
+            public[name] = {
+                "type": entry["type"][:64],
+                "saved_at": _utc_minute(entry["saved_at"]),
+                "data_from": _utc_minute(entry["data_from"]),
+            }
     return public
 
 
-def _strip_ui_tool_data(message: BaseMessage, *, latest_run: bool = True) -> BaseMessage:
-    """Remove UI-only tool data from the copy sent to the LLM.
+def _utc_minute(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, UTC).strftime("%Y-%m-%d %H:%M UTC")
 
-    ``wot_calls`` are only needed by the UI to render device-interaction
-    summaries. Artifact IDs remain available for follow-up tool calls such as
-    panel data attachments. Storage URIs are not browser links and stay only
-    in the persisted graph state for the frontend's download cards.
+
+def _prepare_tool_message(message: BaseMessage, *, latest_run: bool = True) -> BaseMessage:
+    """Keep bulky device logs and storage URIs out of the model's context.
+
+    Preserve artifact IDs for follow-up calls such as panel data attachments.
+    The original tool result remains available to the agent API.
     """
     if not isinstance(message, ToolMessage):
         return message
@@ -137,12 +108,12 @@ def _strip_ui_tool_data(message: BaseMessage, *, latest_run: bool = True) -> Bas
         return message
     stripped = {k: v for k, v in parsed.items() if k != "wot_calls"}
     if message.name == "run_code":
-        # Only the newest run describes the current session, even when it
-        # reports a rollback, an empty inventory or an uncertain outcome.
-        stripped.pop("available_data_until", None)
-        stripped.pop("available_data", None)
-        if latest_run and (inventory := _current_inventory(parsed)):
-            stripped["available_data"] = inventory
+        # Only the newest run describes what is saved now. Runs from before
+        # version 0.4 list variables of a session that no longer exists.
+        for key in ("saved_data", "saved_data_until", "available_data", "available_data_until"):
+            stripped.pop(key, None)
+        if latest_run and (saved := _saved_data(parsed)):
+            stripped["saved_data"] = saved
     if message.name == "run_code" and isinstance(parsed.get("artifacts"), list):
         stripped["artifacts"] = [
             {k: v for k, v in artifact.items() if k not in {"uri", "content_uri"}}
@@ -249,16 +220,19 @@ def _trim_conversation(messages: Sequence[BaseMessage], max_tokens: int) -> list
     # payloads are removed from the prompt anyway, but a single run_code result
     # can carry megabytes of them. Trimming on the un-stripped messages let that
     # invisible data consume the whole budget and evict the real conversation.
-    history = without_device_interaction_summary_messages(messages)
     latest_run = next(
         (
             msg
-            for msg in reversed(history)
-            if isinstance(msg, ToolMessage) and msg.name == "run_code"
+            for msg in reversed(messages)
+            # A run that was refused or got lost says nothing about saved data.
+            if isinstance(msg, ToolMessage)
+            and msg.name == "run_code"
+            and isinstance(msg.content, str)
+            and '"saved_data"' in msg.content
         ),
         None,
     )
-    prepared = [_strip_ui_tool_data(msg, latest_run=msg is latest_run) for msg in history]
+    prepared = [_prepare_tool_message(msg, latest_run=msg is latest_run) for msg in messages]
     # Repair tool_call/ToolMessage pairing BEFORE grouping into eviction units
     # (below), so every unit is already internally valid going in -- trimming
     # can then only ever drop or keep a whole unit, never cut through one.
@@ -335,7 +309,7 @@ def _sanitize_message_sequence(messages: Sequence[BaseMessage]) -> list[BaseMess
 
 def _make_router_messages(messages: Sequence[BaseMessage], max_tokens: int) -> list[BaseMessage]:
     trimmed = trim_messages(
-        without_device_interaction_summary_messages(messages),
+        messages,
         max_tokens=max_tokens,
         token_counter=_count_tokens,
         strategy="last",
@@ -388,19 +362,6 @@ def _prior_analysis_block(messages: Sequence[BaseMessage]) -> str:
     return f"\n\n## Prior Analysis Code\n```python\n{source}\n```"
 
 
-def _current_time_block() -> str:
-    now = utc_now()
-    ts_ms = int(now.timestamp() * 1000)
-    ts_s = int(now.timestamp())
-    return (
-        f"\n\n## Current Time\n"
-        f"Copy-paste these values directly into run_code. Do NOT reconstruct them with datetime.\n"
-        f'- now_iso = "{now.isoformat()}"\n'
-        f"- now_ts_s = {ts_s}\n"
-        f"- now_ts_ms = {ts_ms}"
-    )
-
-
 def _make_node_prompt(system_text: str, max_tokens: int):
     system_message = SystemMessage(content=system_text)
 
@@ -415,16 +376,11 @@ def _active_tools_for_config(tools: list[Any], config: RunnableConfig | None) ->
     if not tools:
         return []
 
-    configurable = config.get("configurable", {}) if config else {}
     return [
         tool
         for tool in tools
-        if (
-            getattr(tool, "name", None) != "submit_job_record"
-            or configurable.get("job_output_kind") == JobOutputKind.STRUCTURED_RECORD.value
-        )
         # The model is only offered what the person it acts for may use.
-        and tool_allowed(getattr(tool, "name", ""))
+        if tool_allowed(getattr(tool, "name", ""))
     ]
 
 
@@ -458,7 +414,9 @@ async def _with_caller_context(messages: list[BaseMessage]) -> list[BaseMessage]
     # Keep tenant guidance and caller restrictions after the static prompt
     # so providers can cache the shared prefix across tenants and users.
     guidance = await asyncio.to_thread(tenant_guidance)
-    notes = [SystemMessage(content=text) for text in (guidance, rights_note()) if text]
+    notes = [
+        SystemMessage(content=text) for text in (guidance, features_note(), rights_note()) if text
+    ]
     if not notes or not messages:
         return messages
     return [messages[0], *notes, *messages[1:]]
@@ -472,20 +430,17 @@ async def _with_call_context(
     # Every user-facing branch builds its per-call context here, so this is
     # also where the active tenant's guidance and the caller's limits are added.
     messages = await _with_caller_context(messages)
-    if config and (
-        config.get("configurable", {}).get("external_agent")
-        or config.get("configurable", {}).get("a2a")
-    ):
+    if config and config.get("configurable", {}).get("external_agent"):
         messages = [
             messages[0],
             SystemMessage(
                 content=(
-                    "This request comes from an external agent through the agent API, with no chat UI. "
+                    "This request comes from an external agent through the agent API. "
                     "Use the normal tools and router. Generated outputs are exported as artifacts; "
                     "panels are saved automatically and include a panel link. "
-                    "Explain results independently of those outputs. Do not refer to a panel above, "
-                    "a download button, or invent URLs. Credentials are provisioned through the "
-                    "existing credential API and must never be requested in conversation content."
+                    "Explain results independently of the client layout. Never invent URLs. "
+                    "Credentials are provisioned through the credential API. Never request "
+                    "them in conversation content."
                 )
             ),
             *messages[1:],
@@ -497,43 +452,19 @@ def _tool_names(tools: list[Any]) -> list[str]:
     return sorted(str(name) for tool in tools if (name := getattr(tool, "name", None)))
 
 
-def _resolve_reasoning_effort(
-    state: WotbotState, reasoning_effort: ReasoningEffortSettings | None
-) -> str | None:
-    """Read ``state["reasoning_effort"]`` (set by the chat UI)
-
-    and return it only when it's one of the operator-configured allowed
-    levels. Returns ``None`` (provider default) when the feature is disabled
-    (``reasoning_effort`` is ``None``), unset, or the value isn't recognized.
-    """
-    if reasoning_effort is None:
-        return None
-    value = state.get("reasoning_effort")
-    return value if isinstance(value, str) and value in reasoning_effort.levels else None
-
-
 def _bind_runnable(
     llm: ChatOpenAI,
     active_tools: list[Any],
     *,
     parallel_tool_calls: bool,
-    reasoning_effort: str | None,
-    reasoning_effort_style: ReasoningEffortStyle = "openai",
 ):
-    bind_kwargs: dict[str, Any] = (
-        reasoning_effort_kwargs(reasoning_effort, reasoning_effort_style)
-        if reasoning_effort
-        else {}
-    )
     if active_tools:
         # Tools accept open JSON objects (TD schemas, shared state, action input).
         # Provider defaults can normalize these into closed strict schemas, making
         # the model emit {} or null. Keep those objects open on the wire; tool
         # contracts still validate arguments and reject unknown outer fields.
-        return llm.bind_tools(
-            active_tools, strict=False, parallel_tool_calls=parallel_tool_calls, **bind_kwargs
-        )
-    return llm.bind(**bind_kwargs) if bind_kwargs else llm
+        return llm.bind_tools(active_tools, strict=False, parallel_tool_calls=parallel_tool_calls)
+    return llm
 
 
 def _log_branch_entry(
@@ -542,18 +473,15 @@ def _log_branch_entry(
     config: RunnableConfig | None,
     active_tools: list[Any],
     parallel_tool_calls: bool,
-    reasoning_effort: str | None = None,
 ) -> None:
     names = _tool_names(active_tools)
     logger.debug(
-        "Agent branch entered branch=%s thread_id=%s tool_count=%d tools=%s "
-        "parallel_tool_calls=%s reasoning_effort=%s",
+        "Agent branch entered branch=%s thread_id=%s tool_count=%d tools=%s parallel_tool_calls=%s",
         branch,
         _thread_id_from_config(config),
         len(names),
         names,
         parallel_tool_calls,
-        reasoning_effort,
     )
 
 
@@ -564,9 +492,6 @@ def make_router_node(llm: ChatOpenAI, max_tokens: int):
 
     async def router(state: WotbotState, config: Optional[RunnableConfig] = None):
         await refresh_policy()
-        forced = (config or {}).get("configurable", {}).get("forced_intent")
-        if forced is not None:
-            return {"intent": IntentId(forced).value}
         tail = _make_router_messages(state["messages"], max_tokens)
         router_config = dict(config or {})
         tags = list(router_config.get("tags") or [])
@@ -594,33 +519,22 @@ def _prepare_branch_runnable(
     llm: ChatOpenAI,
     tools: list[Any],
     *,
-    state: WotbotState,
     config: RunnableConfig | None,
     parallel_tool_calls: bool,
     branch_name: str,
-    reasoning_effort: ReasoningEffortSettings | None,
 ):
-    """Resolve active tools + reasoning effort for one node invocation, log
-
-    the branch entry, and return the bound runnable. Shared by every
-    LLM-calling node body (respond/control/analysis/jobs/virtual_things/
-    background_job).
-    """
+    """Bind the tools available to this caller for the current branch."""
     active_tools = _active_tools_for_config(tools, config)
-    resolved_effort = _resolve_reasoning_effort(state, reasoning_effort)
     _log_branch_entry(
         branch_name,
         config=config,
         active_tools=active_tools,
         parallel_tool_calls=parallel_tool_calls,
-        reasoning_effort=resolved_effort,
     )
     return _bind_runnable(
         llm,
         active_tools,
         parallel_tool_calls=parallel_tool_calls,
-        reasoning_effort=resolved_effort,
-        reasoning_effort_style=reasoning_effort.style if reasoning_effort else "openai",
     )
 
 
@@ -632,7 +546,6 @@ def _make_llm_node(
     max_tokens: int,
     parallel_tool_calls: bool = True,
     branch_name: str = "llm",
-    reasoning_effort: ReasoningEffortSettings | None = None,
 ):
     prompt = _make_node_prompt(system_text, max_tokens)
 
@@ -641,17 +554,15 @@ def _make_llm_node(
     # LangGraph only injects the runtime config when it reads as
     # ``"RunnableConfig"`` or ``"Optional[RunnableConfig]"``. Writing it as
     # ``RunnableConfig | None`` silently disables injection, so ``config`` (and
-    # with it the caller's thread and agent-API flags) arrives as ``None``.
+    # with it the caller's thread and agent-API context) arrives as ``None``.
     async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
         await refresh_policy()
         runnable = _prepare_branch_runnable(
             llm,
             tools,
-            state=state,
             config=config,
             parallel_tool_calls=parallel_tool_calls,
             branch_name=branch_name,
-            reasoning_effort=reasoning_effort,
         )
         messages = await _with_call_context(
             prompt(state),
@@ -663,44 +574,26 @@ def _make_llm_node(
     return node
 
 
-def make_respond_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    reasoning_effort: ReasoningEffortSettings | None = None,
-    response_instructions: str = "",
-):
-    return _make_llm_node(
-        llm,
-        tools=tools,
-        system_text=RESPOND_PROMPT + response_instructions,
-        max_tokens=max_tokens,
-        parallel_tool_calls=parallel_tool_calls,
-        branch_name="respond",
-        reasoning_effort=reasoning_effort,
-    )
-
-
-def make_control_node(
+def make_things_node(
     llm: ChatOpenAI,
     tools: list[Any],
     max_tokens: int,
     *,
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
     response_instructions: str = "",
 ):
+    # The current time is deliberately not inlined into the system text; it
+    # comes from the get_current_time tool so the prompt prefix stays
+    # byte-identical and eligible for provider prefix caching.
+    prompt = THINGS_PROMPT if "discover_external" in _tool_names(tools) else LOCAL_THINGS_PROMPT
     return _make_llm_node(
         llm,
         tools=tools,
-        system_text=CONTROL_PROMPT + handoff_note + response_instructions,
+        system_text=prompt + handoff_note + response_instructions,
         max_tokens=max_tokens,
         parallel_tool_calls=parallel_tool_calls,
-        branch_name="control",
-        reasoning_effort=reasoning_effort,
+        branch_name="things",
     )
 
 
@@ -711,7 +604,6 @@ def make_analysis_node(
     *,
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
     response_instructions: str = "",
 ):
     return _make_llm_node(
@@ -721,44 +613,7 @@ def make_analysis_node(
         max_tokens=max_tokens,
         parallel_tool_calls=parallel_tool_calls,
         branch_name="analysis",
-        reasoning_effort=reasoning_effort,
     )
-
-
-def make_jobs_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
-    response_instructions: str = "",
-):
-    # Static system prompt; see make_analysis_node for why the time is a tool.
-    system_message = SystemMessage(content=JOBS_PROMPT + handoff_note + response_instructions)
-
-    # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
-    async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
-        await refresh_policy()
-        trimmed = _trim_conversation(state["messages"], max_tokens)
-        messages = await _with_call_context(
-            [system_message, *trimmed],
-            config=config,
-        )
-        runnable = _prepare_branch_runnable(
-            llm,
-            tools,
-            state=state,
-            config=config,
-            parallel_tool_calls=parallel_tool_calls,
-            branch_name="jobs",
-            reasoning_effort=reasoning_effort,
-        )
-        response = await runnable.ainvoke(messages)
-        return {"messages": [response]}
-
-    return node
 
 
 def make_virtual_things_node(
@@ -768,7 +623,6 @@ def make_virtual_things_node(
     *,
     parallel_tool_calls: bool = True,
     handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
     response_instructions: str = "",
 ):
     # Static except for the prior-analysis block, which is derived from state and
@@ -790,11 +644,9 @@ def make_virtual_things_node(
         runnable = _prepare_branch_runnable(
             llm,
             tools,
-            state=state,
             config=config,
             parallel_tool_calls=parallel_tool_calls,
             branch_name="virtual_things",
-            reasoning_effort=reasoning_effort,
         )
         response = await runnable.ainvoke(messages)
         return {"messages": [response]}
@@ -802,90 +654,21 @@ def make_virtual_things_node(
     return node
 
 
-def make_discovery_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    handoff_note: str = "",
-    reasoning_effort: ReasoningEffortSettings | None = None,
-    response_instructions: str = "",
-):
-    # The current time is deliberately not inlined into the system text; it
-    # comes from the get_current_time tool so the prompt prefix stays
-    # byte-identical and eligible for provider prefix caching.
-    return _make_llm_node(
-        llm,
-        tools=tools,
-        system_text=DISCOVERY_PROMPT + handoff_note + response_instructions,
-        max_tokens=max_tokens,
-        parallel_tool_calls=parallel_tool_calls,
-        branch_name="discovery",
-        reasoning_effort=reasoning_effort,
-    )
-
-
-def make_background_job_node(
-    llm: ChatOpenAI,
-    tools: list[Any],
-    max_tokens: int,
-    *,
-    parallel_tool_calls: bool = True,
-    response_instructions: str = "",
-):
-    # ``config`` typing must stay ``Optional[RunnableConfig]``; see _make_llm_node.
-    # Background job runs don't expose a reasoning-effort selector (see
-    # WotbotState.reasoning_effort docstring), so this always binds without one.
-    async def node(state: WotbotState, config: Optional[RunnableConfig] = None):
-        await refresh_policy()
-        system_message = SystemMessage(
-            content=BACKGROUND_JOB_PROMPT + response_instructions + _current_time_block()
-        )
-        trimmed = _trim_conversation(state["messages"], max_tokens)
-        runnable = _prepare_branch_runnable(
-            llm,
-            tools,
-            state=state,
-            config=config,
-            parallel_tool_calls=parallel_tool_calls,
-            branch_name="background_job",
-            reasoning_effort=None,
-        )
-        messages = _merge_leading_system_messages(
-            await _with_caller_context([system_message, *trimmed])
-        )
-        response = await runnable.ainvoke(messages)
-        return {"messages": [response]}
-
-    return node
-
-
-def respond_should_continue(state: WotbotState) -> str:
-    last_message = state["messages"][-1]
-    if hasattr(last_message, "tool_calls") and last_message.tool_calls:
-        return "tools"
-    return END
-
-
-def make_dispatch_node(targets: dict[str, str], *, finish_node: str):
+def make_dispatch_node(targets: dict[str, str]):
     """Route a finished action branch into its requested successor branch.
 
     Reads ``state["next"]`` (set by the route_to handoff tool), clears it, and
-    jumps to the mapped target node. When ``next`` is unset/unknown it falls
-    through to ``finish_node`` — making the handoff path identical to the
-    single-branch flow whenever no handoff was requested. Clearing and jumping
-    happen atomically via ``Command`` so a stale field can never re-trigger.
+    jumps to the mapped target node or ends the turn if no target matches.
     """
 
     def dispatch(state: WotbotState) -> Command:
         requested = state.get("next")
-        goto = targets.get(requested, finish_node) if requested else finish_node
-        if requested and goto == finish_node:
+        goto = targets.get(requested, END) if requested else END
+        if requested and goto == END:
             logger.warning(
                 "Agent handoff target unknown requested=%s resolved=%s",
                 requested,
-                finish_node,
+                END,
             )
         elif requested:
             logger.info(

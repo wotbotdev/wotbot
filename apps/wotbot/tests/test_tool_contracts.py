@@ -12,14 +12,11 @@ from pydantic import BaseModel, ValidationError
 
 from wotbot.agent.nodes import _bind_runnable
 from wotbot.agent.tool_access import TOOL_SCOPES
-from wotbot.agent.tools import LOCAL_TOOLS, REGISTRY_TOOLS
-from wotbot.agent.tools.ask_job_user import ask_job_user
+from wotbot.agent.tools import ALL_LOCAL_TOOLS, REGISTRY_TOOLS
 from wotbot.agent.tools.contracts import tool
 from wotbot.agent.tools.external_discovery import discover_external, sources_search
-from wotbot.agent.tools.job_scheduler import create_prompt_job, create_record_prompt_job
 from wotbot.agent.tools.route_to import make_route_to_tool
 from wotbot.agent.tools.run_code import run_code
-from wotbot.agent.tools.submit_job_record import submit_job_record
 from wotbot.agent.tools.virtual_things import add_virtual_property, create_virtual_thing
 from wotbot.agent.tools.wot_registry import things_search, things_sparql
 from wotbot.search import set_active_search_service
@@ -27,7 +24,7 @@ from wotbot.search import set_active_search_service
 
 @pytest.mark.parametrize(
     "registered",
-    [*LOCAL_TOOLS, *REGISTRY_TOOLS, ask_job_user, submit_job_record, make_route_to_tool()],
+    [*ALL_LOCAL_TOOLS, *REGISTRY_TOOLS, make_route_to_tool()],
     ids=lambda t: t.name,
 )
 def test_all_model_tools_advertise_closed_outer_arguments(registered):
@@ -72,7 +69,6 @@ def test_model_requests_preserve_open_virtual_schema_and_shared_state(responses_
         llm,
         [add_virtual_property, create_virtual_thing],
         parallel_tool_calls=True,
-        reasoning_effort=None,
     )
     payload = llm._get_request_payload([HumanMessage(content="create a Thing")], **bound.kwargs)
     functions = {
@@ -141,24 +137,6 @@ def test_bounds_fail_before_contacting_services(registered, args):
     assert "no operation ran" in result
     discovery.assert_not_called()
     rdf.assert_not_called()
-
-
-@pytest.mark.parametrize("registered", [create_prompt_job, create_record_prompt_job])
-def test_job_interaction_mode_is_validated_before_contacting_services(registered):
-    args = {
-        "name": "test",
-        "run_instructions": "test",
-        "trigger_kind": "time",
-        "interval_seconds": 60,
-        "interaction_mode": "unsupported",
-    }
-    if registered is create_record_prompt_job:
-        args["record_schema"] = {"type": "object"}
-    with patch("wotbot.agent.tools.job_scheduler.get_active_job_service") as service:
-        result = asyncio.run(registered.ainvoke(args))
-    assert "interaction_mode" in result
-    assert "no operation ran" in result
-    service.assert_not_called()
 
 
 def test_search_omits_index_prose_by_default_without_mutating_ranked_metadata():

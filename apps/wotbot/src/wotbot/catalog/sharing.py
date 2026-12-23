@@ -14,8 +14,7 @@ one of two levels:
 A group being shared with says nothing about who manages the Thing. Its members
 get what the share grants, its admins as well, unless the Thing belongs to it.
 
-Postgres enforces who sees what (migrations ``0012_multi_tenancy`` to
-``0018_group_admins``): the
+Postgres enforces who sees what (migration ``0001_initial``): the
 policies on ``things``, the search index and credentials admit only Things
 shared with the person in ``wotbot.user_id``, with a group of theirs or with the
 tenant, unless ``wotbot.thing_access`` is ``all``. With ``groups``, they admit those
@@ -142,6 +141,10 @@ def manages_things(actor: object) -> bool:
 
 class ThingNotUsableError(PermissionError):
     """The Thing is shared with the caller for viewing only."""
+
+
+class PropertyNotWritableError(PermissionError):
+    """The property is read-only in the Thing Description."""
 
 
 def thing_access() -> tuple[str, str]:
@@ -337,12 +340,14 @@ def caller_level(session: Session, thing_id: str) -> str | None:
 
 def require_usable_thing(thing_id: str) -> None:
     """Refuse to operate a Thing the caller may only view (or not see at all)."""
+    from wotbot.auth.actor import current_actor
     from wotbot.core.database import get_session_factory
     from wotbot.tenants.visibility import ThingNotVisibleError
 
+    actor = current_actor()
     with get_session_factory()() as session:
         level = caller_level(session, thing_id)
-    if level is None:
+    if level is None or (actor is not None and not actor.reaches(thing_id)):
         raise ThingNotVisibleError(f"Thing '{thing_id}' was not found")
     if level == "view":
         raise ThingNotUsableError(
@@ -350,6 +355,31 @@ def require_usable_thing(thing_id: str) -> None:
             "use: they may read it but not write its properties or invoke its actions. "
             "Nothing was done. An administrator can share it with them for use."
         )
+
+
+def require_writable_property(thing_id: str, property_name: str) -> None:
+    """Refuse to write a property the Thing Description marks read-only.
+
+    The runtime would fail too, but as a gateway error with node-wot's wording
+    ("did not get suitable form"), which tells neither the agent nor a panel
+    what is wrong. Unknown properties are left to the runtime.
+    """
+    from wotbot.catalog.models import Thing
+    from wotbot.core.database import get_session_factory
+
+    with get_session_factory()() as session:
+        document = session.scalar(select(Thing.document).where(Thing.id == thing_id))
+    if not isinstance(document, dict):
+        return
+    schema = (document.get("properties") or {}).get(property_name)
+    if not isinstance(schema, dict) or schema.get("readOnly") is not True:
+        return
+    actions = sorted((document.get("actions") or {}).keys())
+    raise PropertyNotWritableError(
+        f"Property '{property_name}' of Thing '{thing_id}' is read-only: it can be read "
+        "but not written. Nothing was done."
+        + (f" The Thing's actions are: {', '.join(actions)}." if actions else "")
+    )
 
 
 def list_shares(session: Session, thing_id: str) -> list[ThingShare]:

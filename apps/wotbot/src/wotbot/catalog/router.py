@@ -15,6 +15,10 @@ from wotbot.catalog.enrichment import (
 )
 from wotbot.catalog.models import Thing
 from wotbot.catalog.rights import manages_things, manages_this_thing
+from wotbot.catalog.service import (
+    ThingCatalogQueryService,
+    ThingCatalogWriteService,
+)
 from wotbot.catalog.sharing import (
     Share,
     ThingShare,
@@ -23,10 +27,6 @@ from wotbot.catalog.sharing import (
     move_thing,
     people_to_share_with,
     replace_shares,
-)
-from wotbot.catalog.service import (
-    ThingCatalogQueryService,
-    ThingCatalogWriteService,
 )
 from wotbot.core.api_dependencies import SessionDep
 from wotbot.core.llm import make_llm

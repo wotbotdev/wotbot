@@ -13,13 +13,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from wotbot.core.time import utc_now
 from wotbot.core.config import get_settings
+from wotbot.core.time import utc_now
+from wotbot.tenants.context import all_tenants_scope, current_tenant_id
 from wotbot.tenants.models import Tenant
 from wotbot.tenants.routing import BrowserRoute
-from wotbot.users.providers import registry, provider_version
-from wotbot.tenants.context import all_tenants_scope, current_tenant_id
 from wotbot.users.models import UserAccount, UserRecord, UserSession, to_record
+from wotbot.users.providers import provider_version, registry
 from wotbot.users.sealing import seal
 
 SESSION_TOKEN_PREFIX = "wbs_"
@@ -96,6 +96,8 @@ def hash_session_token(token: str) -> str:
 
 def reset_identity(session: Session, account: UserAccount) -> None:
     account.oidc_provider = account.oidc_issuer = account.oidc_subject = None
+    # Another provider's clock may differ.
+    account.login_claims_issued_at = None
     account.updated_at = utc_now()
     delete_sessions_for(session, account.id)
     # First binding checks updated_at to reject attempts started before approval.

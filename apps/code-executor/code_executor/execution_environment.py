@@ -1,4 +1,4 @@
-"""Runtime environment for code executed inside an isolated worker."""
+"""Runtime environment of a run: globals, captured output and artifacts."""
 
 from __future__ import annotations
 
@@ -18,9 +18,9 @@ from pydantic import ValidationError
 
 from code_executor.constants import MAX_STDOUT_CHARS
 from code_executor.file_artifacts import FileArtifacts
-from code_executor.models.schemas import StoredRecord
 from code_executor.models.settings import Settings
 from code_executor.processes import sandbox_environment
+from code_executor.run_data import RunData
 from code_executor.wot_client import SandboxWotClient
 
 _LAST_EXPR_GLOBAL = "__code_executor_last_expr__"
@@ -28,7 +28,12 @@ _MACHINE_READABLE_STDOUT_PREFIXES = ("__VIRTUAL_THING_RESULT__",)
 
 
 class ExecutionEnvironment:
-    """Owns imports, globals, and captured artifacts for one live worker."""
+    """Owns the imports, globals and captured artifacts of a run.
+
+    The loader creates it once; every run works with its own forked copy.
+    """
+
+    _saved_data: RunData | None = None
 
     def __init__(
         self,
@@ -40,9 +45,6 @@ class ExecutionEnvironment:
         self.plotly: list[str] = []
         self.files: list[dict[str, Any]] = []
         self.wot_calls: list[dict[str, Any]] = []
-        self.records: list[dict[str, Any]] = []
-        self.reports: list[str] = []
-        self.available_data: dict[str, str] = {}
 
         self._prepare_process_environment()
         self.file_store = FileArtifacts(
@@ -56,6 +58,21 @@ class ExecutionEnvironment:
         self.wot = SandboxWotClient(wotbot_url, self.wot_calls.append)
         self._register_wot_module()
         self.user_globals = self._build_user_globals()
+        self._own_globals = set(self.user_globals)
+
+    def use_saved_data(self, data: RunData) -> None:
+        """Offer ``load(name)`` for what the chat saved."""
+        self._saved_data = data
+        self.user_globals["load"] = data.load
+        self._own_globals.add("load")
+
+    def user_variables(self) -> dict[str, Any]:
+        """What the code assigned, without the globals it was given."""
+        return {
+            name: value
+            for name, value in self.user_globals.items()
+            if name not in self._own_globals and type(name) is str
+        }
 
     def execute_code(
         self, code: str, execution_id: str | None = None, wot_token: str | None = None
@@ -75,8 +92,6 @@ class ExecutionEnvironment:
         self.images.clear()
         self.plotly.clear()
         self.wot_calls.clear()
-        self.records.clear()
-        self.reports.clear()
         stdout_buffer = io.StringIO()
 
         original_plt_show = self.plt.show
@@ -109,7 +124,18 @@ class ExecutionEnvironment:
             # SystemExit/KeyboardInterrupt in user code are failed executions
             # too; retain stdout and run the same artifact cleanup.
             success = False
+            exc = sys.exception()
             error = self._print_short_traceback(stdout_buffer, code, compiled_code)
+            if (
+                self._saved_data is not None
+                and isinstance(exc, NameError)
+                and exc.name in self._saved_data.names
+            ):
+                print(
+                    f"Variables end with their run. {exc.name!r} is saved: "
+                    f"{exc.name} = load({exc.name!r})",
+                    file=stdout_buffer,
+                )
         finally:
             self.plt.show = original_plt_show
             self.pio.show = original_pio_show
@@ -117,29 +143,10 @@ class ExecutionEnvironment:
 
         images = self.images.copy()
         plotly = self.plotly.copy()
-        records = self.records.copy()
-        reports = self.reports.copy()
         if not success:
             images = []
             plotly = []
-            records = []
-            reports = []
             self.files.clear()
-        if execution_id is None:
-            try:
-                self.files = self.file_store.publish(self.execution_id, self.files)
-                self.file_store.publish_previews(self.execution_id, images + plotly)
-            finally:
-                self.file_store.discard(self.execution_id)
-
-        if success:
-            # Inventory is optional. Even a broken pandas object must not undo
-            # an otherwise successful execution or leave stale hints behind.
-            try:
-                self.available_data = self._available_data()
-            except BaseException:
-                self.available_data = {}
-
         return {
             "ok": success,
             "error": error,
@@ -148,9 +155,6 @@ class ExecutionEnvironment:
             "plotly": plotly,
             "files": self.files.copy(),
             "wot_calls": self.wot_calls.copy(),
-            "records": records,
-            "available_data": self.available_data if success else {},
-            "reports": reports,
         }
 
     @staticmethod
@@ -171,13 +175,7 @@ class ExecutionEnvironment:
         return compile(tree, "<string>", "exec"), captures_last_expr
 
     def _print_last_expression_value(self, stdout_buffer: io.StringIO) -> None:
-        if (
-            stdout_buffer.getvalue().strip()
-            or self.reports
-            or self.images
-            or self.plotly
-            or self.files
-        ):
+        if stdout_buffer.getvalue().strip() or self.images or self.plotly or self.files:
             return
 
         value = self.user_globals.get(_LAST_EXPR_GLOBAL)
@@ -187,7 +185,7 @@ class ExecutionEnvironment:
 
     @staticmethod
     def _prepare_process_environment() -> None:
-        # Workers already start with only these; this keeps it so wherever
+        # The loader already starts with only these; this keeps it so wherever
         # an environment is created.
         allowed = sandbox_environment(os.environ)
         for key in list(os.environ):
@@ -233,27 +231,6 @@ class ExecutionEnvironment:
         wot_module.invoke_action = self.wot.invoke_action
         sys.modules["wot"] = wot_module
 
-    def _available_data(self) -> dict[str, str]:
-        """List reusable session variables without printing records or object reprs."""
-        inventory = {}
-        pd = getattr(self, "pd", None)
-        for name, obj in reversed(self.user_globals.items()):
-            if (
-                type(name) is not str
-                or name.startswith("_")
-                or len(name) > 48
-                or not name.isidentifier()
-            ):
-                continue
-            kind = type(obj)
-            if kind is dict or kind is list or kind is tuple:
-                inventory[name] = f"{kind.__name__}[{len(obj)}]"
-            elif pd is not None and (kind is pd.DataFrame or kind is pd.Series):
-                inventory[name] = f"{kind.__name__}{obj.shape}"
-            if len(inventory) == 12:
-                break
-        return inventory
-
     def _build_user_globals(self) -> dict[str, Any]:
         return {
             "__builtins__": __builtins__,
@@ -265,8 +242,6 @@ class ExecutionEnvironment:
             "pio": self.pio,
             "save_image": self.save_image,
             "save_artifact": self.save_artifact,
-            "store_record": self.store_record,
-            "report": self.report,
             "wot": self.wot,
         }
 
@@ -286,50 +261,6 @@ class ExecutionEnvironment:
         )
         self.files.append(artifact)
         return artifact
-
-    def report(self, message: Any) -> None:
-        """Set the human-facing headline for an analysis run.
-
-        Lets deterministic analysis code emit a clean, human-readable summary
-        (e.g. "Line 3 processed 124 units") without an LLM. wotbot prefers this
-        over raw stdout when surfacing the run in toasts and notifications. May be
-        called more than once; the messages are joined in order. Reports are
-        discarded if the run fails, mirroring artifacts and records.
-        """
-        if not isinstance(message, str):
-            raise TypeError(f"report expects a string. Got {type(message)}")
-        self.reports.append(message)
-
-    def store_record(
-        self,
-        data: Any,
-        *,
-        raw_input: Any = None,
-        confidence: float | None = None,
-    ) -> None:
-        """Queue one structured record for a structured-record analysis job.
-
-        The record is only validated against the job's schema and persisted by
-        wotbot after the run succeeds (mirroring image/plotly artifacts, which
-        are discarded on failure). raw_input may be text or a JSON-serializable
-        value; non-text values are stored as JSON text. Validate the transport
-        payload here so invalid records fail inside execution, before the worker
-        commits its state or the HTTP response is built.
-        """
-        if not isinstance(data, dict):
-            raise TypeError(f"store_record expects a dict for data. Got {type(data)}")
-        if raw_input is not None and not isinstance(raw_input, str):
-            raw_input = json.dumps(raw_input, allow_nan=False)
-        try:
-            record = StoredRecord(
-                data=data, raw_input=raw_input, confidence=confidence
-            ).model_dump()
-        except ValidationError as exc:
-            error = exc.errors()[0]
-            raise ValueError(f"store_record {error['loc'][0]}: {error['msg']}") from exc
-        # Reject non-JSON values/non-finite numbers and detach nested containers
-        # so subsequent mutations cannot invalidate the queued record.
-        self.records.append(json.loads(json.dumps(record, allow_nan=False)))
 
     def _capture_matplotlib_figure(self) -> None:
         filename = f"{uuid.uuid4()}.png"
@@ -392,16 +323,14 @@ class ExecutionEnvironment:
                 candidate = frame.f_locals.get("self")
                 if type(candidate) is frame.f_globals.get("DataFrame"):
                     table = candidate
-            elif table is not None and frame.f_code.co_name in (
-                "get_loc",
-                "_raise_if_missing",
-            ):
+            elif (
+                table is not None
+                and frame.f_code.co_name in ("get_loc", "_raise_if_missing")
                 # Both axes use Index lookups. Only diagnose the actual columns.
-                if (
-                    frame.f_locals.get("self") is table.columns
-                    and table.columns is not table.index
-                ):
-                    columns = table.columns
+                and frame.f_locals.get("self") is table.columns
+                and table.columns is not table.index
+            ):
+                columns = table.columns
         if isinstance(exc, ValidationError):
             # Keep validation input, raw data and documentation URLs private.
             errors = exc.errors(

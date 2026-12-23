@@ -13,10 +13,10 @@ import { ProviderClientFactory } from '../bindings/provider/factory.js';
 import { config } from '../config/env.js';
 import log from '../logger/index.js';
 import { formatError } from '../services/errors.js';
-import SWSBBase10 from './codecs/swsb_base10.js';
 import { applyRuntimeSecrets, installClientCredentialPatch } from './credentials.js';
+import { acceptJsonWithByteOrderMark } from './json_codec.js';
 
-const { Servient, ContentSerdes } = wotCore as any;
+const { Servient } = wotCore as any;
 const { HttpClient, HttpClientFactory, HttpsClientFactory } = wotHttp as any;
 const { CoapClientFactory, CoapsClient, CoapsClientFactory } = wotCoap as any;
 const { MBusClientFactory } = wotMBus as any;
@@ -194,8 +194,7 @@ export function createServient(): any {
  * Initializes and starts the node-wot servient.
  */
 async function startWot(): Promise<any> {
-  const codec = new SWSBBase10('application/json');
-  ContentSerdes.get().addCodec(codec);
+  acceptJsonWithByteOrderMark();
 
   installCredentialPatches();
 

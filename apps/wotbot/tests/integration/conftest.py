@@ -19,7 +19,7 @@ from wotbot.core.database import (
 
 
 @dataclass(frozen=True)
-class JobDependencyUrls:
+class DependencyUrls:
     postgres_url: str
     redis_url: str
 
@@ -67,7 +67,7 @@ def docker_setup() -> list[str]:
 
 
 @pytest.fixture(scope="session")
-def job_dependency_urls(docker_ip: str, docker_services: Any) -> JobDependencyUrls:
+def dependency_urls(docker_ip: str, docker_services: Any) -> DependencyUrls:
     postgres_port = docker_services.port_for("postgres", 5432)
     redis_port = docker_services.port_for("valkey", 6379)
     postgres_url = f"postgresql://wotbot:wotbot@{docker_ip}:{postgres_port}/wotbot_test"
@@ -83,13 +83,13 @@ def job_dependency_urls(docker_ip: str, docker_services: Any) -> JobDependencyUr
         pause=0.5,
         check=lambda: _redis_is_responsive(redis_url),
     )
-    return JobDependencyUrls(postgres_url=postgres_url, redis_url=redis_url)
+    return DependencyUrls(postgres_url=postgres_url, redis_url=redis_url)
 
 
 @pytest.fixture()
-def jobs_integration_environment(monkeypatch, job_dependency_urls: JobDependencyUrls):
-    monkeypatch.setenv("REGISTRY_DATABASE_URL", job_dependency_urls.postgres_url)
-    monkeypatch.setenv("REDIS_URL", job_dependency_urls.redis_url)
+def integration_environment(monkeypatch, dependency_urls: DependencyUrls):
+    monkeypatch.setenv("REGISTRY_DATABASE_URL", dependency_urls.postgres_url)
+    monkeypatch.setenv("REDIS_URL", dependency_urls.redis_url)
     monkeypatch.setenv("SEARCH_VECTOR_DIMENSIONS", "4")
 
     get_settings.cache_clear()
@@ -99,14 +99,14 @@ def jobs_integration_environment(monkeypatch, job_dependency_urls: JobDependency
         reset_tenants(connection)
         connection.commit()
 
-    redis_client = redis.Redis.from_url(job_dependency_urls.redis_url)
+    redis_client = redis.Redis.from_url(dependency_urls.redis_url)
     redis_client.flushdb()
     redis_client.close()
 
-    yield job_dependency_urls
+    yield dependency_urls
 
     get_settings.cache_clear()
     _close_cached_database_handles()
-    redis_client = redis.Redis.from_url(job_dependency_urls.redis_url)
+    redis_client = redis.Redis.from_url(dependency_urls.redis_url)
     redis_client.flushdb()
     redis_client.close()

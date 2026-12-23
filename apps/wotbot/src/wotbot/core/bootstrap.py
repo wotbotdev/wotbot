@@ -15,12 +15,12 @@ class BackendBootstrapService:
         self._session = session
 
     def bootstrap(self, settings: Settings) -> None:
-        if not settings.INIT_ADMIN_TOKEN:
+        if not settings.init_admin_token:
             return
 
         created = ensure_init_admin_key(
             self._session,
-            settings.INIT_ADMIN_TOKEN,
+            settings.init_admin_token,
             INIT_ADMIN_USER_ID,
         )
         if created:

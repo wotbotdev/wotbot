@@ -10,6 +10,7 @@ from wotbot.panels.validate import (
     extract_dependencies,
     extract_scripts,
     find_syntax_error,
+    read_only_properties,
     validate_external_dependencies,
     validate_panel,
 )
@@ -43,6 +44,10 @@ VALID = [
     pytest.param(
         "const o = { a: 1 }; const f = async () => await g?.(1) ?? 2;", id="modern-syntax"
     ),
+    pytest.param("import * as THREE from 'https://cdn/three.js';", id="module-import"),
+    pytest.param("class A { #x = 1; static y = 2; }", id="private-class-field"),
+    pytest.param("const d = await load();", id="top-level-await"),
+    pytest.param("for await (const c of stream) { use(c); }", id="for-await"),
     pytest.param("label: for (const x of xs) { if (x) continue label; }", id="labels"),
     pytest.param('const html = `<div class="x">${v}</div>`;', id="markup-in-template"),
 ]
@@ -467,6 +472,48 @@ def test_declared_affordances_that_exist_pass():
     assert validate_panel(panel("const x = 1;"), caps, AFFORDANCES) == []
 
 
+def test_writing_a_read_only_property_is_reported():
+    # A switch on a computed property does nothing: the runtime has no form to write it.
+    affordances = {LIGHT: {**AFFORDANCES[LIGHT], "readOnlyProperties": ["state"]}}
+    caps = [capability(["readProperty", "writeProperty"], ["state", "brightness"])]
+    problems = validate_panel(panel("const x = 1;"), caps, affordances)
+    assert len(problems) == 1
+    assert "'state'" in problems[0] and "read-only" in problems[0]
+    assert "toggle" in problems[0]  # the way to change it instead
+    # Reading and observing it are fine.
+    caps = [capability(["readProperty", "observeProperty"], ["state"])]
+    assert validate_panel(panel("const x = 1;"), caps, affordances) == []
+
+
+def test_literal_writes_under_wildcard_capabilities_respect_read_only_properties():
+    known = {LIGHT: {**AFFORDANCES[LIGHT], "readOnlyProperties": ["state"]}}
+    for wildcard in ({}, {"affordances": []}):
+        caps = [{"thingId": LIGHT, "ops": ["writeProperty"], **wildcard}]
+        problems = validate_panel(
+            panel("wot.writeProperty('urn:dev:light', 'state', true);"), caps, known
+        )
+        assert len(problems) == 1 and "read-only" in problems[0]
+        assert (
+            validate_panel(
+                panel("wot.writeProperty('urn:dev:light', 'brightness', 1);"), caps, known
+            )
+            == []
+        )
+
+
+def test_read_only_properties_come_from_the_thing_description():
+    document = {
+        "properties": {
+            "level": {"type": "number", "readOnly": True},
+            "setpoint": {"type": "number", "readOnly": False},
+            "mode": {"type": "string"},
+        }
+    }
+    assert read_only_properties(document) == ["level"]
+    assert read_only_properties({}) == []
+    assert read_only_properties({"properties": "broken"}) == []
+
+
 def test_things_absent_from_the_lookup_are_not_complained_about():
     # A registry lookup that failed must never read as a broken panel.
     caps = [capability(["readProperty"], ["whatever"], thing_id="urn:dev:unknown")]
@@ -532,17 +579,3 @@ def test_bridge_calls_named_in_a_string_are_not_calls():
 def test_optional_call_on_the_bridge_is_still_a_call():
     html = panel("wot?.readProperty('urn:dev:other', 'state');")
     assert len(validate_panel(html, [])) == 1
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        pytest.param("import * as THREE from 'https://cdn/three.js';", id="module-import"),
-        pytest.param("class A { #x = 1; static y = 2; }", id="private-class-field"),
-        pytest.param("const d = await load();", id="top-level-await"),
-        pytest.param("const v = a?.b ?? c;", id="optional-and-nullish"),
-        pytest.param("for await (const c of stream) { use(c); }", id="for-await"),
-    ],
-)
-def test_modern_syntax_parses(source):
-    assert find_syntax_error(source) is None

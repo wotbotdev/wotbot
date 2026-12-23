@@ -12,6 +12,7 @@ from wotbot.auth.actor import Actor, actor_scope
 from wotbot.clients.code_executor import (
     CodeExecutionUncertainError,
     CodeExecutorClient,
+    CodeNotRunError,
     format_code_execution_result,
 )
 from wotbot.core.settings import Settings
@@ -114,12 +115,12 @@ def test_failures_before_sending_can_retry(failure):
     assert len(applied) == 1
 
 
-def test_http_rejection_is_not_retried():
+def test_a_busy_executor_says_that_nothing_ran_and_is_not_retried():
     attempts = []
 
     def reject(request):
         attempts.append(request)
-        return httpx.Response(429)
+        return httpx.Response(429, json={"detail": "Busy. Nothing was run."})
 
     real_client = httpx.AsyncClient
     with (
@@ -127,7 +128,7 @@ def test_http_rejection_is_not_retried():
             "wotbot.clients.code_executor.httpx.AsyncClient",
             side_effect=lambda **kw: real_client(transport=httpx.MockTransport(reject), **kw),
         ),
-        pytest.raises(httpx.HTTPStatusError),
+        pytest.raises(CodeNotRunError, match="Nothing was run"),
     ):
         asyncio.run(_client().execute(session_id="test", code="pass"))
     assert len(attempts) == 1
@@ -221,29 +222,14 @@ def test_cancelled_artifact_read_closes_upstream():
     asyncio.run(run())
 
 
-def test_inventory_reaches_tool_result_on_success_or_confirmed_rollback():
-    inventory = {"rows": "list[3]"}
-    response = format_code_execution_result({"ok": True, "available_data": inventory})
-    assert response["available_data"] == inventory
-    assert "available_data_until" not in response
-    response = format_code_execution_result(
-        {"ok": True, "available_data": inventory, "available_data_until": 123.5}
-    )
-    assert response["available_data_until"] == 123.5
-    rollback = {
-        "ok": False,
-        "error": "KeyError: unknown",
-        "available_data": inventory,
-        "available_data_until": 456.0,
-    }
-    assert format_code_execution_result(rollback) == rollback
-    for data in (
-        {"ok": True},
-        {"ok": True, "available_data": {}},
-        {"ok": False, "available_data": inventory},
-        {**rollback, "execution_uncertain": True},
-    ):
-        assert "available_data" not in format_code_execution_result(data)
+def test_saved_data_reaches_the_tool_result():
+    saved = {"rows": {"type": "list[3]", "saved_at": 2.0, "data_from": 1.0}}
+    for ok in (True, False):
+        data = {"ok": ok, "saved_data": saved, "saved_data_until": 9.0, "not_saved": ["model"]}
+        assert format_code_execution_result(data) == data
+    # Empty means that nothing is saved any more, which the conversation has to learn.
+    assert format_code_execution_result({"ok": True, "saved_data": {}})["saved_data"] == {}
+    assert "saved_data" not in format_code_execution_result({"ok": True})
 
 
 def _run(client: CodeExecutorClient, respond) -> list[dict]:
@@ -307,17 +293,12 @@ def test_artifacts_are_made_for_and_read_by_the_current_tenant():
 
     def respond(request):
         requests.append(request)
-        if request.url.path == "/web-artifacts":
-            return httpx.Response(200, json={"filename": "page.html"})
         return httpx.Response(200, json={"ok": True, "expires_at": "2026-01-01T00:00:00Z"})
 
     async def use(client):
         await client.execute(session_id="chat-1", code="1")
-        await client.store_web_artifact(html="<p>")
         await client.artifact_metadata("a.csv")
         await client.read_artifact("a.csv", max_bytes=1000)
-        async with client.stream_artifact_view("a.csv"):
-            pass
 
     real_client = httpx.AsyncClient
     with (
@@ -329,9 +310,13 @@ def test_artifacts_are_made_for_and_read_by_the_current_tenant():
     ):
         asyncio.run(use(_client()))
 
-    made, read = requests[:2], requests[2:]
-    assert [json.loads(request.content)["owner"] for request in made] == ["alpha", "alpha"]
-    assert [request.headers["x-artifact-owner"] for request in read] == ["alpha"] * 3
+    made, read = requests[:1], requests[1:]
+    assert [json.loads(request.content)["owner"] for request in made] == ["alpha"]
+    assert [request.url.path for request in read] == [
+        "/artifacts/a.csv/metadata",
+        "/artifacts/a.csv/content",
+    ]
+    assert [request.headers["x-artifact-owner"] for request in read] == ["alpha"] * 2
 
 
 def test_reading_an_artifact_outside_a_tenant_names_an_owner_that_has_none():
@@ -398,3 +383,23 @@ def test_agent_download_binds_the_authenticated_tenant(route, grant, monkeypatch
     else:
         response = TestClient(app).get(url, headers={"Authorization": "Bearer key"})
     assert response.text == "alpha"
+
+
+@pytest.mark.parametrize(("limit", "waits"), [(30, 50), (None, 330)])
+def test_the_executor_is_told_the_limit_and_gets_time_to_answer(limit, waits):
+    sent = []
+
+    def execute(request):
+        sent.append((json.loads(request.content), request.extensions["timeout"]["read"]))
+        return httpx.Response(200, json={"ok": True})
+
+    real_client = httpx.AsyncClient
+    with patch(
+        "wotbot.clients.code_executor.httpx.AsyncClient",
+        side_effect=lambda **kw: real_client(transport=httpx.MockTransport(execute), **kw),
+    ):
+        asyncio.run(
+            _client().execute(session_id=None, code="pass", timeout_seconds=limit, nesting=2)
+        )
+    [(body, read_timeout)] = sent
+    assert (body["timeout_seconds"], body["nesting"], read_timeout) == (limit, 2, waits)

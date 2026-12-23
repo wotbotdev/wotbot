@@ -16,6 +16,7 @@ from tests.test_thing_sharing import (
     SharedThings,
     _HashEmbeddings,
     _nothing,
+    _td,
     pytestmark,  # noqa: F401  (skips without a test database)
 )
 from wotbot.auth import actor as actor_module
@@ -26,6 +27,7 @@ from wotbot.catalog.sharing import (
     replace_shares,
     require_usable_thing,
 )
+from wotbot.catalog.store import create_thing
 from wotbot.clients.wot_runtime import WotRuntimeClient
 from wotbot.core.config import get_settings
 from wotbot.core.database import get_connection_pool
@@ -33,8 +35,8 @@ from wotbot.search.vector_store import SearchIndexDocument, SearchVectorStore
 from wotbot.tenants import tenant_scope
 from wotbot.tenants.store import delete_tenant
 from wotbot.tenants.visibility import ThingNotVisibleError, visible_thing_ids
-from wotbot.users.groups import add_member, create_group, delete_group, remove_member
 from wotbot.users.group_router import router as groups_router
+from wotbot.users.groups import add_member, create_group, delete_group, remove_member
 from wotbot.users.router import router as users_router
 from wotbot.users.store import create_user
 
@@ -111,8 +113,39 @@ class GroupSharingTestCase(GroupTestCase):
         self.assertEqual(statuses, [200, 200, 404, 403])
         self.assertEqual(runtime.await_count, 2)
 
+    def test_read_only_properties_are_refused_before_the_runtime(self) -> None:
+        meter = "urn:alpha:meter"
+        form = {"href": "http://meter.example/level", "op": ["readproperty"]}
+        document = {
+            **_td(meter),
+            "properties": {
+                "level": {"type": "number", "readOnly": True, "forms": [form]},
+                "setpoint": {"type": "number", "forms": [{"href": "http://meter.example/sp"}]},
+            },
+            "actions": {"calibrate": {"forms": [{"href": "http://meter.example/cal"}]}},
+        }
+        with tenant_scope("alpha"), actor_scope(self.ada), self.sessions() as session:
+            create_thing(session, document)
+            replace_shares(session, meter, [Share(None, "use", self.workshop)], created_by=None)
+            session.commit()
+
+        def write(name: str):
+            return self.client.post(
+                "/api/wot/runtime/write-property",
+                headers=self._token(self.max),
+                json={"thing_id": meter, "property_name": name, "value": 1},
+            )
+
+        with patch.object(WotRuntimeClient, "_request", AsyncMock(return_value=_OK)) as runtime:
+            read_only, writable = write("level"), write("setpoint")
+        self.assertEqual((read_only.status_code, writable.status_code), (403, 200))
+        detail = read_only.json()["detail"]
+        self.assertIn("read-only", detail)
+        self.assertIn("calibrate", detail)
+        self.assertEqual(runtime.await_count, 1)
+
     def test_search_follows_group_shares(self) -> None:
-        dimensions = get_settings().SEARCH_VECTOR_DIMENSIONS
+        dimensions = get_settings().search_vector_dimensions
         store = SearchVectorStore(
             embeddings=_HashEmbeddings(dimensions),
             embedding_dimensions=dimensions,

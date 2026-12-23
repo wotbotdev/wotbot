@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from wotbot.auth import User, require_scopes
@@ -20,9 +20,9 @@ from wotbot.users.store import (
     UserConflictError,
     create_user,
     delete_sessions_for,
-    reset_identity,
     get_user,
     list_users,
+    reset_identity,
 )
 
 router = APIRouter(prefix="/api", tags=["users"])
@@ -60,7 +60,7 @@ def _serialize(record: UserRecord) -> dict[str, Any]:
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
         "last_login_at": record.last_login_at.isoformat() if record.last_login_at else None,
-        # Their API keys and jobs: paused now, or from when on without a sign-in.
+        # Their API keys: paused now, or from when on without a sign-in.
         "is_paused": record.is_paused,
         "pauses_at": record.pauses_at.isoformat() if record.pauses_at else None,
     }
@@ -141,6 +141,7 @@ def reset_member(
     user_id: str, request: Request, session: SessionDep, caller: User = Depends(_MANAGE)
 ):
     from sqlalchemy import select
+
     from wotbot.tenants.audit import audit
 
     if caller.role != "admin" or caller.auth_type not in {"session", "development"}:

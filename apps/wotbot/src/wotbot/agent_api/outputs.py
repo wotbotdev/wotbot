@@ -2,28 +2,94 @@
 
 from __future__ import annotations
 
-import asyncio
+import base64
 import json
 import logging
 from datetime import datetime, timedelta
 from uuid import NAMESPACE_URL, uuid5
 
 from langchain_core.messages import AIMessage, ToolMessage
-from sqlalchemy import select
 
 from wotbot.agent_api.artifacts import ArtifactStore
+from wotbot.agent_api.models import AgentArtifactRecord
 from wotbot.agent_api.types import Artifact, Part
 from wotbot.clients.code_executor import CodeExecutorClient
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
-from wotbot.panels.models import PanelVersion
+from wotbot.panels.links import panel_links
 from wotbot.panels.service import PanelService
+from wotbot.tenants.context import current_tenant_id
+from wotbot.views.documents import plotly_preview
 
 logger = logging.getLogger(__name__)
 
 # A generated panel is delivered as a pointer to the panel the UI serves, not
 # as the markup itself.
 PANEL_MEDIA_TYPE = "application/vnd.wotbot.panel+json"
+
+
+def output_id(task_id: str, call_id: str, index: int) -> str:
+    return str(uuid5(NAMESPACE_URL, f"wotbot:{task_id}:{call_id}:{index}"))
+
+
+def publish_panel(
+    *,
+    settings,
+    owner,
+    task_id,
+    thread_id,
+    call_id,
+    panel_id,
+    base_version_id,
+    title,
+    html,
+    capabilities,
+    data,
+):
+    """Commit a validated version and its retry-stable artifact together."""
+    artifact_id = output_id(task_id, call_id, 0)
+    with get_session_factory()() as session:
+        existing = session.get(AgentArtifactRecord, artifact_id)
+        if existing:
+            if existing.owner != owner or existing.task_id != task_id:
+                raise ValueError("Invalid panel artifact")
+            return existing.artifact_metadata["descriptor"]
+        service = PanelService(session)
+        fields = {
+            "title": title,
+            "html": html,
+            "capabilities": capabilities,
+            "data": data,
+            "commit": False,
+        }
+        if panel_id is None:
+            panel = service.create_panel(source_thread_id=thread_id, **fields)
+        else:
+            panel = service.update_panel(
+                panel_id, version_source="ai", base_version_id=base_version_id, **fields
+            )
+        version_id = service.latest_version_id(panel["id"])
+        descriptor = {
+            "kind": "wotbot.panel",
+            "version": 1,
+            "panelId": panel["id"],
+            "panelVersionId": version_id,
+            "panelUrl": panel_links(settings, panel["id"], current_tenant_id())["panelUrl"],
+        }
+        session.add(
+            AgentArtifactRecord(
+                id=artifact_id,
+                owner=owner,
+                task_id=task_id,
+                name=panel["title"],
+                media_type=PANEL_MEDIA_TYPE,
+                panel_version_id=version_id,
+                artifact_metadata={"panelVersionId": version_id, "descriptor": descriptor},
+                created_at=utc_now(),
+            )
+        )
+        session.commit()
+        return descriptor
 
 
 def json_part(data):
@@ -61,19 +127,12 @@ class ArtifactCollector:
         settings,
         owner,
         task_id,
-        thread_id,
         store=None,
         fetch=fetch_artifact_metadata,
         session_factory=None,
     ):
-        self.settings, self.owner, self.task_id, self.thread_id = (
-            settings,
-            owner,
-            task_id,
-            thread_id,
-        )
+        self.settings, self.owner, self.task_id = settings, owner, task_id
         self.store = store or ArtifactStore(session_factory)
-        self.session_factory = session_factory or get_session_factory()
         self.fetch = fetch
         self.calls = {}
         self.processed = set()
@@ -94,13 +153,13 @@ class ArtifactCollector:
         for message in batch:
             if isinstance(message, AIMessage):
                 for call in message.tool_calls:
-                    self.calls[call["id"]] = call
+                    self.calls[call["id"]] = call["name"]
         artifacts = []
         for message in batch:
             if not isinstance(message, ToolMessage) or message.id in seen:
                 continue
-            call = self.calls.get(message.tool_call_id)
-            if not call or message.tool_call_id in self.processed:
+            tool_name = self.calls.get(message.tool_call_id)
+            if not tool_name or message.tool_call_id in self.processed:
                 continue
             self.processed.add(message.tool_call_id)
             if message.status == "error":
@@ -113,20 +172,13 @@ class ArtifactCollector:
                 )
             except (ValueError, TypeError):
                 continue
-            if isinstance(result, dict) and (
-                result.get("error")
-                or result.get("ok") is False
-                or result.get("status") in {"error", "stopped", "failed"}
-            ):
-                continue
-            artifacts.extend(
-                await self.record_tool_result(
-                    call["name"], call["args"], result, message.tool_call_id
-                )
-            )
+            artifacts.extend(await self.record_tool_result(tool_name, result, message.tool_call_id))
         return artifacts
 
-    async def record_tool_result(self, tool_name, arguments, result, call_id):
+    async def record_tool_result(self, tool_name, result, call_id):
+        # The source is private input for the editing agent, never a public result.
+        if tool_name == "get_web_interface":
+            return []
         if isinstance(result, dict) and (
             result.get("error")
             or result.get("ok") is False
@@ -138,10 +190,10 @@ class ArtifactCollector:
         for index, item in enumerate(items):
             if not isinstance(item, dict):
                 continue
-            artifact_id = str(uuid5(NAMESPACE_URL, f"wotbot:{self.task_id}:{call_id}:{index}"))
+            artifact_id = output_id(self.task_id, call_id, index)
             try:
                 if item.get("kind") == "web" and tool_name == "create_web_interface":
-                    artifacts.append(await self._panel(artifact_id, arguments, item))
+                    artifacts.append(await self._panel(artifact_id))
                 else:
                     artifacts.append(await self._file(artifact_id, item))
             except Exception:
@@ -209,16 +261,20 @@ class ArtifactCollector:
             "expiresAt": expiry.isoformat(),
             "downloadUrl": url,
         }
+        stored = metadata
         if figure is not None:
             metadata["figure"] = figure
             metadata["resultKind"] = "wotbot.plotly"
+            # A picture for clients that cannot show the interactive chart.
+            if picture := await plotly_preview(self.settings, figure):
+                stored = {**metadata, "previewPng": base64.b64encode(picture).decode()}
         await self.store.put(
             artifact_id=artifact_id,
             task_id=self.task_id,
             owner=self.owner,
             name=name,
             media_type=media_type,
-            metadata=metadata,
+            metadata=stored,
             executor_artifact_id=descriptor["id"],
         )
         logger.info(
@@ -232,61 +288,11 @@ class ArtifactCollector:
             parts.append(json_part({"kind": "wotbot.plotly", "figure": figure}))
         return Artifact(artifact_id=artifact_id, name=name, parts=parts, metadata=metadata)
 
-    async def _panel(self, artifact_id, inputs, result):
-        existing = await self.store.get(artifact_id, owner=self.owner)
-        if existing:
-            descriptor = existing.artifact_metadata["descriptor"]
-        else:
-            html = inputs.get("html")
-            if not isinstance(html, str) or not html.strip():
-                raise ValueError("Successful panel has no matching raw tool input")
-            capabilities = result.get("capabilities") or []
-
-            # Only a successful validated tool result reaches here; save its exact
-            # inputs and normalized capabilities through the normal panel service.
-            def save_panel():
-                with self.session_factory() as session:
-                    panel = PanelService(session).create_panel(
-                        title=inputs.get("title", ""),
-                        html=html,
-                        capabilities=capabilities,
-                        data=result.get("data") or {},
-                        source_thread_id=self.thread_id,
-                    )
-                    version = session.scalar(
-                        select(PanelVersion).where(
-                            PanelVersion.panel_id == panel["id"], PanelVersion.version_number == 1
-                        )
-                    )
-                    return panel, version.id
-
-            panel, version_id = await asyncio.to_thread(save_panel)
-            descriptor = {
-                "kind": "wotbot.panel",
-                "version": 1,
-                "panelId": panel["id"],
-                "panelVersionId": version_id,
-                "panelUrl": f"{self.settings.public_ui_origin.rstrip('/')}/panels?panelId={panel['id']}",
-            }
-            # The markup and its capability allowlist live in the pinned panel
-            # version; this artifact only points at it, so the panel picks up
-            # later renderer fixes instead of freezing the ones in force when it
-            # was generated.
-            await self.store.put(
-                artifact_id=artifact_id,
-                task_id=self.task_id,
-                owner=self.owner,
-                name=panel["title"],
-                media_type=PANEL_MEDIA_TYPE,
-                metadata={"panelVersionId": version_id, "descriptor": descriptor},
-            )
-            logger.info(
-                "Saved A2A panel=%s version=%s artifact=%s task=%s",
-                panel["id"],
-                version_id,
-                artifact_id,
-                self.task_id,
-            )
+    async def _panel(self, artifact_id):
+        record = await self.store.get(artifact_id, owner=self.owner)
+        if record is None or record.task_id != self.task_id:
+            raise ValueError("Missing saved panel")
+        descriptor = record.artifact_metadata["descriptor"]
         return Artifact(
             artifact_id=artifact_id, name="Generated panel", parts=[json_part(descriptor)]
         )

@@ -124,14 +124,8 @@ def install_downloads(app, settings):
     )
     @app.api_route("/a2a/artifacts/{artifact_id}", methods=["GET", "HEAD"], include_in_schema=False)
     async def download(artifact_id: str, request: Request):
-        """Stream an export straight from the code executor.
-
-        New bytes stay in the executor. Copies retained by the original A2A
-        implementation remain downloadable until their original expiry.
-        """
-        record = await ArtifactStore().get(
-            artifact_id, owner=request.state.a2a_user.api_key_id, include_content=True
-        )
+        """Stream an export straight from the code executor, where its bytes stay."""
+        record = await ArtifactStore().get(artifact_id, owner=request.state.a2a_user.api_key_id)
         if record is None or record.panel_version_id:
             return _artifact_error("Artifact not found", 404)
         if record.expires_at and record.expires_at <= utc_now():
@@ -149,13 +143,6 @@ def install_downloads(app, settings):
             if request.method == "HEAD":
                 response.body = b""
             return response
-        if record.legacy_content is not None:
-            headers["Content-Length"] = str(len(record.legacy_content))
-            return Response(
-                b"" if request.method == "HEAD" else record.legacy_content,
-                media_type=record.media_type,
-                headers=headers,
-            )
         if not record.executor_artifact_id:
             return _artifact_error("Artifact not found", 404)
 

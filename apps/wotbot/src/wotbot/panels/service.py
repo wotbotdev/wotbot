@@ -4,12 +4,21 @@ import uuid
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.orm import Session
 
 from wotbot.auth.actor import current_actor
 from wotbot.core.time import utc_now
-from wotbot.panels.access import may_see_panel, owned_by, owner_of_new_panel, sees_every_panel
+from wotbot.panels.access import (
+    limit_ops,
+    ops_at,
+    owned_by,
+    owner_of_new_panel,
+    panel_level,
+    panel_levels,
+    sees_every_panel,
+    visible_to,
+)
 from wotbot.panels.data import data_contents, load_data, prune_data, validate_data_refs
 from wotbot.panels.models import Panel, PanelVersion
 
@@ -24,13 +33,24 @@ ALLOWED_CAPABILITY_OPS = {
 }
 
 
-def _serialize(panel: Panel, *, include_html: bool = False) -> dict[str, Any]:
+_COPY_NOTE = (
+    "This panel is shared with the user, who cannot change it. To change a copy, call "
+    "create_web_interface without panel_id and base_version_id: it becomes the user's own "
+    "panel, which reaches only Things they have access to themselves."
+)
+
+
+def _serialize(
+    panel: Panel, *, include_html: bool = False, access: str = "manage"
+) -> dict[str, Any]:
     data: dict[str, Any] = {
         "id": panel.id,
         "title": panel.title,
-        "capabilities": panel.capabilities,
+        # manage, or use or view for whom it is shared with
+        "access": access,
+        "capabilities": limit_ops(panel.capabilities or [], ops_at(access)),
         "data": panel.data or {},
-        "source_thread_id": panel.source_thread_id,
+        "source_thread_id": panel.source_thread_id if access == "manage" else None,
         "created_at": panel.created_at.isoformat() if panel.created_at else None,
         "updated_at": panel.updated_at.isoformat() if panel.updated_at else None,
     }
@@ -60,18 +80,33 @@ def _serialize_version(
 
 
 class PanelService:
-    """Panels of the current actor (see panels/access.py); others' answer 404."""
+    """Panels the current actor may open (see panels/access.py); others answer 404.
+
+    Only their owner and admins may change them or see older versions.
+    """
 
     def __init__(self, session: Session):
         self._session = session
 
-    def list_panels(self) -> dict[str, Any]:
-        statement = select(Panel).order_by(Panel.created_at.desc())
+    def list_panels(self, *, summary: bool = False) -> dict[str, Any]:
         actor = current_actor()
+        statement = (
+            select(
+                Panel.id,
+                Panel.title,
+                Panel.updated_at,
+                (true() if sees_every_panel(actor) else owned_by(actor)).label("manages"),
+            ).order_by(Panel.updated_at.desc(), Panel.id)
+            if summary
+            else select(Panel).order_by(Panel.created_at.desc())
+        )
         if not sees_every_panel(actor):
-            statement = statement.where(owned_by(actor))
+            statement = statement.where(visible_to(actor))
+        if summary:
+            return {"items": [dict(row) for row in self._session.execute(statement).mappings()]}
         panels = self._session.scalars(statement).all()
-        return {"items": [_serialize(panel) for panel in panels]}
+        levels = panel_levels(self._session, panels, actor)
+        return {"items": [_serialize(panel, access=levels[panel.id] or "view") for panel in panels]}
 
     def create_panel(
         self,
@@ -81,6 +116,7 @@ class PanelService:
         capabilities: list[dict[str, Any]],
         source_thread_id: str | None,
         data: dict[str, str] | None = None,
+        commit: bool = True,
     ) -> dict[str, Any]:
         if not isinstance(html, str) or not html.strip():
             raise HTTPException(status_code=422, detail="html must not be empty")
@@ -96,12 +132,48 @@ class PanelService:
         self._session.add(panel)
         self._session.flush()
         self._append_version(panel, source="initial")
-        self._session.commit()
-        self._session.refresh(panel)
-        return _serialize(panel)
+        return self._finish(panel, commit)
+
+    def _finish(self, panel: Panel, commit: bool) -> dict[str, Any]:
+        self._session.flush()
+        result = _serialize(panel)
+        if commit:
+            self._session.commit()
+        return result
+
+    def latest_version_id(self, panel_id: str) -> str | None:
+        return self._session.scalar(
+            select(PanelVersion.id)
+            .where(PanelVersion.panel_id == panel_id)
+            .order_by(PanelVersion.version_number.desc())
+            .limit(1)
+        )
+
+    def for_edit(self, panel_id: str) -> dict[str, Any]:
+        # Read the definition and its base under one short lock, released before validation.
+        panel = self._get_or_404(panel_id, lock=True)
+        editable = panel_level(self._session, panel, current_actor()) == "manage"
+        return {
+            "panel_id": panel.id,
+            "base_version_id": self.latest_version_id(panel.id) if editable else None,
+            **({} if editable else {"note": _COPY_NOTE}),
+            "title": panel.title,
+            "html": panel.html,
+            "data": panel.data or {},
+            "capabilities": [
+                {
+                    "thing_id": cap["thingId"],
+                    "ops": cap["ops"],
+                    "affordances": cap.get("affordances", []),
+                }
+                for cap in panel.capabilities
+            ],
+        }
 
     def get_panel(self, panel_id: str, *, include_html: bool = False) -> dict[str, Any]:
-        return _serialize(self._get_or_404(panel_id), include_html=include_html)
+        panel = self._get_or_404(panel_id)
+        access = panel_level(self._session, panel, current_actor()) or "view"
+        return _serialize(panel, include_html=include_html, access=access)
 
     def get_render_payload(self, panel_id: str) -> tuple[str, str, dict[str, str]]:
         """Read markup and its attachment references from the same panel revision."""
@@ -131,8 +203,12 @@ class PanelService:
         capabilities: list[dict[str, Any]] | None = None,
         data: dict[str, str] | None = None,
         version_source: VersionSource = "manual",
+        base_version_id: str | None = None,
+        commit: bool = True,
     ) -> dict[str, Any]:
-        panel = self._get_or_404(panel_id)
+        panel = self.for_change(panel_id)
+        if base_version_id is not None and base_version_id != self.latest_version_id(panel_id):
+            raise HTTPException(409, "Panel changed. Read it again before editing.")
         next_title = panel.title
         next_html = panel.html
         next_capabilities = panel.capabilities or []
@@ -164,12 +240,10 @@ class PanelService:
         panel.data = next_data
         panel.updated_at = utc_now()
         self._append_version(panel, source=version_source)
-        self._session.commit()
-        self._session.refresh(panel)
-        return _serialize(panel)
+        return self._finish(panel, commit)
 
     def list_versions(self, panel_id: str) -> dict[str, Any]:
-        self._get_or_404(panel_id)
+        self.for_change(panel_id, lock=False)
         versions = self._session.scalars(
             select(PanelVersion)
             .where(PanelVersion.panel_id == panel_id)
@@ -178,7 +252,7 @@ class PanelService:
         return {"items": [_serialize_version(version) for version in versions]}
 
     def restore_version(self, panel_id: str, version_id: str) -> dict[str, Any]:
-        panel = self._get_or_404(panel_id)
+        panel = self.for_change(panel_id)
         version = self._session.get(PanelVersion, version_id)
         if version is None or version.panel_id != panel.id:
             raise HTTPException(status_code=404, detail="Panel version not found")
@@ -202,7 +276,7 @@ class PanelService:
         return _serialize(panel)
 
     def delete_panel(self, panel_id: str) -> None:
-        panel = self._get_or_404(panel_id)
+        panel = self.for_change(panel_id)
         candidates = set((panel.data or {}).values())
         for data in self._session.scalars(
             select(PanelVersion.data).where(PanelVersion.panel_id == panel_id)
@@ -214,10 +288,19 @@ class PanelService:
             prune_data(self._session, candidates)
         self._session.commit()
 
-    def _get_or_404(self, panel_id: str) -> Panel:
-        panel = self._session.get(Panel, panel_id)
-        if panel is None or not may_see_panel(panel, current_actor()):
+    def _get_or_404(self, panel_id: str, *, lock: bool = False) -> Panel:
+        panel = self._session.get(Panel, panel_id, with_for_update=lock, populate_existing=lock)
+        if panel is None or panel_level(self._session, panel, current_actor()) is None:
             raise HTTPException(status_code=404, detail="Panel not found")
+        return panel
+
+    def for_change(self, panel_id: str, *, lock: bool = True) -> Panel:
+        """A panel the actor may change and share, not just one shared with them."""
+        panel = self._get_or_404(panel_id, lock=lock)
+        if panel_level(self._session, panel, current_actor()) != "manage":
+            raise HTTPException(
+                403, "This panel is shared with you. Only its owner and admins can change it."
+            )
         return panel
 
     def _ensure_initial_version(self, panel: Panel) -> None:

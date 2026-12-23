@@ -33,6 +33,8 @@ type SubscriptionRecordBase = {
   name: string;
   interactionType: InteractionType;
   operationName: OperationName;
+  /** Epoch milliseconds after which the sweep stops it, unless renewed. */
+  expiresAt: number;
 };
 
 /**
@@ -40,7 +42,7 @@ type SubscriptionRecordBase = {
  */
 type PendingSubscription = SubscriptionRecordBase & {
   status: 'pending';
-  cancelled: boolean;
+  cancellation?: { options?: Record<string, unknown>; detail?: string };
 };
 
 /**
@@ -48,6 +50,7 @@ type PendingSubscription = SubscriptionRecordBase & {
  */
 type ActiveSubscription = SubscriptionRecordBase & {
   status: 'active';
+  uriVariables?: unknown;
   subscription: { stop: (options?: Record<string, unknown>) => Promise<void> };
 };
 
@@ -256,6 +259,10 @@ async function publishInteractionUpdate(
   eventType: 'property_observed' | 'event_received',
 ): Promise<void> {
   const payload = await encodeInteractionOutputPayload(output);
+  // A transport may still deliver updates while its stop is being retried.
+  if (!subscriptionsById.has(subscription.subscriptionId)) {
+    return;
+  }
   await publishRuntimeStreamEvent({
     eventType,
     thingId: subscription.thingId,
@@ -273,6 +280,18 @@ async function publishInteractionUpdate(
 
 const subscriptionsById = new Map<string, SubscriptionRecord>();
 const subscriptionsByKey = new Map<string, string>();
+// Failed stops remain retryable without making expired handles visible or reusable.
+const failedStops = new Set<() => Promise<void>>();
+
+/** When a subscription ensured or renewed now lapses. */
+function leaseUntil(now = Date.now()): number {
+  const ttlSeconds = config.subscriptionIdleTtlSeconds;
+  return ttlSeconds > 0 ? now + ttlSeconds * 1000 : Number.POSITIVE_INFINITY;
+}
+
+function expiresAtIso(subscription: SubscriptionRecordBase): string | null {
+  return Number.isFinite(subscription.expiresAt) ? new Date(subscription.expiresAt).toISOString() : null;
+}
 
 /**
  * Builds a public-facing handle for a subscription.
@@ -283,6 +302,7 @@ function buildSubscriptionHandle(subscription: SubscriptionRecordBase): {
   name: string;
   operation: string;
   streamName: string;
+  expiresAt: string | null;
 } {
   return {
     subscriptionId: subscription.subscriptionId,
@@ -293,6 +313,7 @@ function buildSubscriptionHandle(subscription: SubscriptionRecordBase): {
         ? 'OPERATION_TYPE_OBSERVE_PROPERTY'
         : 'OPERATION_TYPE_SUBSCRIBE_EVENT',
     streamName: config.streamName,
+    expiresAt: expiresAtIso(subscription),
   };
 }
 
@@ -361,6 +382,27 @@ function forgetSubscription(subscriptionId: string): SubscriptionRecord | undefi
   return subscription;
 }
 
+async function finishSetup(
+  pending: PendingSubscription,
+  subscription: ActiveSubscription['subscription'],
+  options?: Record<string, unknown>,
+): Promise<void> {
+  const active: ActiveSubscription = {
+    ...pending,
+    status: 'active',
+    subscription,
+    // node-wot selects the matching unsubscribe form itself.
+    uriVariables: options?.uriVariables,
+  };
+  if (subscriptionsById.get(pending.subscriptionId) !== pending) {
+    // The lease may have expired while the device was opening the listener.
+    await stopForgottenSubscription(active, pending.cancellation?.options, pending.cancellation?.detail);
+    return;
+  }
+  rememberSubscription(active);
+  await publishSubscriptionLifecycle(active, 'subscription_started');
+}
+
 /**
  * Initiates the asynchronous setup of a property observation.
  */
@@ -409,29 +451,14 @@ async function startPropertyObservation(pending: PendingSubscription, request: a
       `Observation for property '${pending.name}' on Thing '${pending.thingId}' did not return a stoppable subscription`,
     );
 
-    const current = subscriptionsById.get(pending.subscriptionId);
-    if (current !== pending || pending.cancelled) {
-      await subscription.stop().catch(() => undefined);
-      if (current === pending) {
-        forgetSubscription(pending.subscriptionId);
-      }
-      return;
-    }
-
-    const active: ActiveSubscription = {
-      ...pending,
-      status: 'active',
-      subscription,
-    };
-    rememberSubscription(active);
-    await publishSubscriptionLifecycle(active, 'subscription_started');
+    await finishSetup(pending, subscription, options);
   } catch (error) {
     const current = subscriptionsById.get(pending.subscriptionId);
     if (current === pending) {
       forgetSubscription(pending.subscriptionId);
     }
 
-    if (pending.cancelled) {
+    if (pending.cancellation) {
       return;
     }
 
@@ -486,29 +513,14 @@ async function startEventSubscription(
       `Event subscription for '${pending.name}' on Thing '${pending.thingId}' did not return a stoppable subscription`,
     );
 
-    const current = subscriptionsById.get(pending.subscriptionId);
-    if (current !== pending || pending.cancelled) {
-      await subscription.stop().catch(() => undefined);
-      if (current === pending) {
-        forgetSubscription(pending.subscriptionId);
-      }
-      return;
-    }
-
-    const active: ActiveSubscription = {
-      ...pending,
-      status: 'active',
-      subscription,
-    };
-    rememberSubscription(active);
-    await publishSubscriptionLifecycle(active, 'subscription_started');
+    await finishSetup(pending, subscription, options);
   } catch (error) {
     const current = subscriptionsById.get(pending.subscriptionId);
     if (current === pending) {
       forgetSubscription(pending.subscriptionId);
     }
 
-    if (pending.cancelled) {
+    if (pending.cancellation) {
       return;
     }
 
@@ -539,6 +551,7 @@ export async function ensurePropertyObservation(request: any): Promise<any> {
 
   const existing = getExistingSubscription(request, 'observeproperty');
   if (existing) {
+    existing.expiresAt = leaseUntil();
     return buildEnsureSubscriptionResponse(existing, false);
   }
 
@@ -552,7 +565,7 @@ export async function ensurePropertyObservation(request: any): Promise<any> {
     interactionType: 'property',
     operationName: 'observeproperty',
     status: 'pending',
-    cancelled: false,
+    expiresAt: leaseUntil(),
   };
 
   rememberSubscription(pending);
@@ -584,6 +597,7 @@ export async function ensureEventSubscription(request: any): Promise<any> {
   const subscriptionInput = decodePayloadEnvelope(request?.subscriptionInput);
   const existing = getExistingSubscription(request, 'subscribeevent', subscriptionInput);
   if (existing) {
+    existing.expiresAt = leaseUntil();
     return buildEnsureSubscriptionResponse(existing, false);
   }
 
@@ -597,7 +611,7 @@ export async function ensureEventSubscription(request: any): Promise<any> {
     interactionType: 'event',
     operationName: 'subscribeevent',
     status: 'pending',
-    cancelled: false,
+    expiresAt: leaseUntil(),
   };
 
   rememberSubscription(pending);
@@ -624,22 +638,87 @@ export async function removeSubscription(request: any): Promise<any> {
     return { removed: false };
   }
 
-  if (subscription.status === 'pending') {
-    subscription.cancelled = true;
-    return { removed: true };
-  }
-
   const cancellationInput = decodePayloadEnvelope(request?.cancellationInput);
   const options = cancellationInput === undefined ? undefined : { data: cancellationInput };
 
   try {
-    await subscription.subscription.stop(options);
+    await stopForgottenSubscription(subscription, options);
   } catch (error) {
     throw createRuntimeError('unknown', formatError(error));
   }
-
-  await publishSubscriptionLifecycle(subscription, 'subscription_stopped');
   return { removed: true };
+}
+
+/** Stops a subscription that is no longer tracked; a pending one is cancelled. */
+async function stopForgottenSubscription(
+  subscription: SubscriptionRecord,
+  options?: Record<string, unknown>,
+  detail?: string,
+): Promise<void> {
+  if (subscription.status === 'pending') {
+    subscription.cancellation = { options, detail };
+    return;
+  }
+
+  const stop = async (): Promise<void> => {
+    try {
+      const uriVariables = subscription.uriVariables;
+      await subscription.subscription.stop(uriVariables ? { ...options, uriVariables } : options);
+    } catch (error) {
+      failedStops.add(stop);
+      log.warn(`Failed to stop subscription ${subscription.subscriptionId}: ${formatError(error)}`);
+      throw error;
+    }
+    await publishSubscriptionLifecycle(subscription, 'subscription_stopped', detail);
+  };
+  await stop();
+}
+
+function retryFailedStops(): Promise<void>[] {
+  const retries = [...failedStops];
+  failedStops.clear();
+  return retries.map((stop) => stop());
+}
+
+/**
+ * Extends a subscription's lease, as ensuring it again would.
+ *
+ * Long-lived consumers (an open event stream, a polling integration) call this
+ * so their subscription outlives the idle TTL.
+ */
+export function renewSubscription(subscriptionId: string): { renewed: boolean; expiresAt?: string | null } {
+  const subscription = subscriptionsById.get(subscriptionId);
+  if (!subscription) {
+    return { renewed: false };
+  }
+  subscription.expiresAt = leaseUntil();
+  return { renewed: true, expiresAt: expiresAtIso(subscription) };
+}
+
+/** Stops every subscription whose lease lapsed before `now`. Returns how many. */
+export async function stopExpiredSubscriptions(now = Date.now()): Promise<number> {
+  const expired = [...subscriptionsById.values()].filter((subscription) => subscription.expiresAt <= now);
+  await Promise.allSettled([
+    ...retryFailedStops(),
+    ...expired.map(async (subscription) => {
+      forgetSubscription(subscription.subscriptionId);
+      log.info(`Stopping idle subscription ${subscription.subscriptionId} for '${subscription.thingId}'`);
+      await stopForgottenSubscription(subscription, undefined, 'expired');
+    }),
+  ]);
+  return expired.length;
+}
+
+/**
+ * Periodically stops idle subscriptions. Returns a function that ends the sweep.
+ */
+export function startSubscriptionSweeper(intervalMs = 60_000): () => void {
+  // Infinite leases never expire, but explicit removals can still need a retry.
+  const timer = setInterval(() => {
+    void stopExpiredSubscriptions().catch(() => undefined);
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 /**
@@ -651,17 +730,10 @@ export async function stopAllSubscriptions(): Promise<void> {
   subscriptionsById.clear();
   subscriptionsByKey.clear();
 
-  await Promise.all(
-    activeSubscriptions.map(async (subscription) => {
-      if (subscription.status === 'pending') {
-        subscription.cancelled = true;
-        return;
-      }
-
-      await subscription.subscription.stop().catch(() => undefined);
-      await publishSubscriptionLifecycle(subscription, 'subscription_stopped').catch(() => undefined);
-    }),
-  );
+  await Promise.allSettled([
+    ...retryFailedStops(),
+    ...activeSubscriptions.map((subscription) => stopForgottenSubscription(subscription)),
+  ]);
 }
 
 /** Inspect a handle without creating/restarting its subscription. */
@@ -670,6 +742,7 @@ export function subscriptionStatus(subscriptionId: string): {
   status?: string;
   namespace?: string;
   thingId?: string;
+  expiresAt?: string | null;
 } {
   const subscription = subscriptionsById.get(subscriptionId);
   return subscription
@@ -678,6 +751,7 @@ export function subscriptionStatus(subscriptionId: string): {
         status: subscription.status,
         namespace: subscription.namespace,
         thingId: subscription.thingId,
+        expiresAt: expiresAtIso(subscription),
       }
     : { exists: false };
 }

@@ -9,41 +9,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
 import { APP_VERSION } from '@/lib/app-version';
-import {
-  findConfigMismatches,
-  formatConfigValue,
-  type ConfigMismatch,
-  type ConfigReport,
-} from '@/lib/config-report';
+import { formatConfigValue, type ConfigReport } from '@/lib/config-report';
 import { httpJson } from '@/lib/http-client';
-import type { ReasoningEffortConfig } from '@/lib/reasoning-effort';
 
 interface SystemInfoResponse {
   backend: ConfigReport;
-  ui: { reasoningEffort: ReasoningEffortConfig };
-}
-
-function MismatchWarning({ mismatches }: { mismatches: ConfigMismatch[] }) {
-  return (
-    <Alert variant="destructive">
-      <TriangleAlert className="size-4" />
-      <AlertTitle>UI and backend disagree</AlertTitle>
-      <AlertDescription>
-        <p>
-          These settings are read separately by each container, so one can be
-          redeployed without the other. The agent follows the backend value.
-        </p>
-        <ul className="mt-2 space-y-1">
-          {mismatches.map((mismatch) => (
-            <li key={mismatch.setting} className="font-mono text-xs">
-              {mismatch.setting}: UI has {mismatch.uiValue}, backend has{' '}
-              {mismatch.backendValue}
-            </li>
-          ))}
-        </ul>
-      </AlertDescription>
-    </Alert>
-  );
 }
 
 export function SystemInfoPanel() {
@@ -66,10 +36,6 @@ export function SystemInfoPanel() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  const mismatches = data
-    ? findConfigMismatches(data.backend, data.ui.reasoningEffort)
-    : [];
 
   return (
     <div className="space-y-6">
@@ -123,10 +89,6 @@ export function SystemInfoPanel() {
           <AlertTitle>Could not load configuration</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
-      ) : null}
-
-      {mismatches.length > 0 ? (
-        <MismatchWarning mismatches={mismatches} />
       ) : null}
 
       {loading && !data ? (

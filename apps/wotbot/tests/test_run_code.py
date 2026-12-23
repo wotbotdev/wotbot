@@ -4,7 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 from wotbot.agent.tools.run_code import run_code
-from wotbot.clients.code_executor import CodeExecutionUncertainError
+from wotbot.clients.code_executor import CodeExecutionUncertainError, CodeNotRunError
 
 
 def test_failed_execution_exposes_completed_actions_to_chat():
@@ -49,3 +49,12 @@ def test_uncertain_execution_returns_guidance_without_replaying():
     assert "may already have applied" in result["error"]
     assert "Inspect current device state" in result["error"]
     execute.assert_awaited_once()
+
+
+def test_a_busy_executor_is_no_uncertain_execution():
+    with patch(
+        "wotbot.agent.tools.run_code._code_executor_client.execute",
+        new=AsyncMock(side_effect=CodeNotRunError("Busy. Nothing was run.")),
+    ):
+        result = asyncio.run(run_code.ainvoke({"code": "toggle()"}))
+    assert result == {"ok": False, "error": "Busy. Nothing was run."}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import unittest
 from datetime import timedelta
@@ -16,7 +17,6 @@ from sqlalchemy.exc import DBAPIError
 
 from tests.tenant_helpers import reset_tenants
 from wotbot.api.wot_runtime import router as runtime_router
-from wotbot.virtual_things.routes import router as virtual_things_router
 from wotbot.auth import actor as actor_module
 from wotbot.auth.actor import OPERATOR, Actor, actor_scope
 from wotbot.auth.run_tokens import RunTokens
@@ -43,6 +43,7 @@ from wotbot.tenants import tenant_scope
 from wotbot.tenants.store import create_tenant
 from wotbot.tenants.visibility import ThingNotVisibleError, visible_thing_ids
 from wotbot.users.store import create_session, create_user
+from wotbot.virtual_things.routes import router as virtual_things_router
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("WOTBOT_TEST_DATABASE_URL"),
@@ -152,9 +153,12 @@ class SharedThings(unittest.TestCase):
         get_settings.cache_clear()
 
     def _seen_by(self, actor: Actor | None) -> list[str]:
-        with tenant_scope("alpha"), actor_scope(actor) if actor else _nothing():
-            with self.sessions() as session:
-                return session.scalars(_THING_IDS).all()
+        with (
+            tenant_scope("alpha"),
+            actor_scope(actor) if actor else _nothing(),
+            self.sessions() as session,
+        ):
+            return session.scalars(_THING_IDS).all()
 
     def _signed_in(self, actor: Actor) -> dict[str, str]:
         """A sign-in session of the actor's user (run tokens only reach device routes)."""
@@ -215,7 +219,7 @@ class ThingSharingTestCase(SharedThings):
         self.assertEqual(seen, [LAMP])  # not that Mia may use the heater
 
     def test_search_and_credentials_follow_sharing(self) -> None:
-        dimensions = get_settings().SEARCH_VECTOR_DIMENSIONS
+        dimensions = get_settings().search_vector_dimensions
         store = SearchVectorStore(
             embeddings=_HashEmbeddings(dimensions),
             embedding_dimensions=dimensions,
@@ -400,15 +404,27 @@ class ThingSharingTestCase(SharedThings):
             }
 
         fake.xread.side_effect = read
+        fake.xrevrange.return_value = []
         with (
             patch.object(WotRuntimeClient, "subscription_status", status),
+            patch.object(
+                WotRuntimeClient, "renew_subscription", AsyncMock(return_value={"renewed": True})
+            ),
             patch("wotbot.api.wot_runtime.redis.from_url", return_value=fake),
         ):
             path = f"/api/wot/runtime/events?subscriptions={LAMP},{HEATER}"
-            result = self.client.get(path, headers=headers)
-            self.assertNotIn(LAMP, result.text)
-            self.assertIn(HEATER, result.text)
-            self.assertNotIn("data:", self.client.get(path, headers=headers).text)
+
+            def delivered() -> list[str]:
+                # Ended ones are named again, but only by the ID the client sent.
+                lines = self.client.get(path, headers=headers).text.split("\n\n")
+                return [
+                    json.loads(line.removeprefix("data: "))["thingId"]
+                    for line in lines
+                    if line.startswith("data: ")
+                ]
+
+            self.assertEqual(delivered(), [HEATER])
+            self.assertEqual(delivered(), [])
             self.assertEqual(reads, 2)
 
     def test_admins_share_things_through_the_api(self) -> None:

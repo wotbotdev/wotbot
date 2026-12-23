@@ -4,6 +4,8 @@
 !NOTICE.md
 !THIRD_PARTY_NOTICES.md
 !licenses/
+!deploy/discovery-plugins/README.md
+!deploy/discovery-plugins/*.whl
 !scripts/package-notices.mjs
 !apps/*/package*.json
 !apps/*/pyproject.toml

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -14,12 +14,10 @@ from wotbot.catalog.events.payloads import TENANT_EVENT_KEY
 from wotbot.catalog.models import Thing, ThingConflictError
 from wotbot.core.database import get_session_factory
 from wotbot.core.time import utc_now
-from wotbot.jobs.records.db import VirtualRecordThing
-from wotbot.jobs.records.td import build_virtual_record_td
-from wotbot.virtual_things.db import VirtualThing, VirtualThingBinding
 from wotbot.tenants.context import DEFAULT_TENANT_ID, all_tenants_scope, single_tenant_id
 from wotbot.tenants.orm import tenant_key
 from wotbot.tenants.thing_ids import internal_thing_id
+from wotbot.virtual_things.db import VirtualThing, VirtualThingBinding
 from wotbot.virtual_things.schemas import (
     DefineVirtualThingRequest,
     VirtualThingBindingSpec,
@@ -27,6 +25,8 @@ from wotbot.virtual_things.schemas import (
     VirtualThingDefinition,
     json_safe,
 )
+
+_MAX_NESTING = 4
 
 
 class VirtualThingStateConflict(RuntimeError):
@@ -51,6 +51,8 @@ class VirtualThingRuntimeBinding:
     shared_state_version: int
     # The virtual Thing's tenant: its handlers run there.
     tenant_id: str = DEFAULT_TENANT_ID
+    # How many levels of other computed virtual Things the handler reads through.
+    nesting: int = 0
 
 
 class VirtualThingStore:
@@ -135,100 +137,6 @@ class VirtualThingStore:
             session.commit()
             return True
 
-    @staticmethod
-    def record_target(
-        session: Session, thing_id: str, source_job_id: str
-    ) -> tuple[VirtualThing | None, VirtualRecordThing | None]:
-        """Lock both halves of a record Thing and verify ownership before changing either."""
-        key = tenant_key(thing_id)
-        definition = session.get(VirtualThing, key, with_for_update=True)
-        record = session.get(VirtualRecordThing, key, with_for_update=True)
-        if record is not None and record.source_job_id != source_job_id:
-            raise ValueError("Thing ID is already in use by another job")
-        if definition is not None:
-            bindings = session.scalars(
-                select(VirtualThingBinding).where(VirtualThingBinding.thing_id == thing_id)
-            ).all()
-            if (
-                record is None
-                or not bindings
-                or any(
-                    binding.kind != "record" or binding.config.get("source_job_id") != source_job_id
-                    for binding in bindings
-                )
-            ):
-                raise ValueError("Thing ID is already in use by another virtual definition")
-        return definition, record
-
-    def register_record_thing(
-        self,
-        session: Session,
-        *,
-        thing_id: str,
-        title: str,
-        description: str,
-        source_job_id: str,
-        schema_version: int,
-        record_schema: dict[str, Any],
-    ) -> VirtualThingDefinition:
-        td = build_virtual_record_td(
-            thing_id=thing_id,
-            title=title,
-            description=description,
-            record_schema=record_schema,
-        )
-        bindings: list[VirtualThingBindingSpec] = []
-        for name in td.get("properties") or {}:
-            bindings.append(
-                VirtualThingBindingSpec(
-                    affordance_type="property",
-                    affordance_name=name,
-                    kind="record",
-                    config={
-                        "source_job_id": source_job_id,
-                        "schema_version": schema_version,
-                    },
-                    cache_ttl_seconds=0,
-                )
-            )
-        for name in td.get("actions") or {}:
-            bindings.append(
-                VirtualThingBindingSpec(
-                    affordance_type="action",
-                    affordance_name=name,
-                    kind="record",
-                    config={
-                        "source_job_id": source_job_id,
-                        "schema_version": schema_version,
-                    },
-                    cache_ttl_seconds=0,
-                )
-            )
-        existing, _ = self.record_target(session, thing_id, source_job_id)
-        return self._write_definition(
-            session,
-            DefineVirtualThingRequest(
-                id=thing_id,
-                title=title,
-                description=description,
-                td=td,
-                bindings=bindings,
-            ),
-            existing,
-        )
-
-    def delete_record_thing(self, session: Session, thing_id: str, source_job_id: str) -> None:
-        try:
-            definition, record = self.record_target(session, thing_id, source_job_id)
-        except ValueError:
-            # Failed creation may be cleaning up an ID it never owned.
-            return
-        if record is not None:
-            session.delete(record)
-        if definition is not None:
-            session.delete(definition)
-            enqueue_thing_event(session, _definition_event("delete", thing_id, definition.version))
-
     def delete_thing(self, thing_id: str) -> None:
         with self._session_factory() as session:
             row = session.get(VirtualThing, tenant_key(thing_id))
@@ -292,29 +200,6 @@ class VirtualThingStore:
                 raise KeyError(thing_id)
             return self._definition_from_row(session, row)
 
-    def get_binding(
-        self,
-        *,
-        thing_id: str,
-        affordance_type: str,
-        affordance_name: str,
-    ) -> VirtualThingBinding:
-        with self._session_factory() as session:
-            thing = session.get(VirtualThing, tenant_key(thing_id))
-            if thing is None or thing.status != "active":
-                raise KeyError(thing_id)
-            binding = session.scalar(
-                select(VirtualThingBinding).where(
-                    VirtualThingBinding.thing_id == thing_id,
-                    VirtualThingBinding.affordance_type == affordance_type,
-                    VirtualThingBinding.affordance_name == affordance_name,
-                )
-            )
-            if binding is None:
-                raise KeyError(affordance_name)
-            session.expunge(binding)
-            return binding
-
     def get_runtime_binding(
         self,
         *,
@@ -335,7 +220,10 @@ class VirtualThingStore:
             )
             if binding is None:
                 raise KeyError(affordance_name)
-            return _runtime_binding_from_rows(thing, binding)
+            return replace(
+                _runtime_binding_from_rows(thing, binding),
+                nesting=_nesting(session, binding.capabilities or []),
+            )
 
     def update_binding_state(
         self,
@@ -519,6 +407,44 @@ class VirtualThingStore:
             shared_state_version=row.shared_state_version or 1,
             bindings=[_binding_spec_from_row(binding) for binding in binding_rows],
         )
+
+
+def _nesting(session: Session, capabilities: list[dict[str, Any]]) -> int:
+    """How many levels of computed affordances lie below these capabilities."""
+    level = 0
+    # Definitions can form a circle, so stop looking at some point.
+    while capabilities and level < _MAX_NESTING:
+        granted = {capability["thing_id"] for capability in capabilities}
+        rows = session.execute(
+            select(
+                VirtualThingBinding.thing_id,
+                VirtualThingBinding.affordance_name,
+                VirtualThingBinding.capabilities,
+            ).where(
+                VirtualThingBinding.thing_id.in_(granted),
+                VirtualThingBinding.affordance_type.in_(("property", "action")),
+                VirtualThingBinding.kind == "computed",
+            )
+        ).all()
+        # No names mean all of them.
+        below = [
+            row
+            for row in rows
+            if any(
+                capability["thing_id"] == row.thing_id
+                and (
+                    not capability.get("affordances")
+                    or "*" in capability["affordances"]
+                    or row.affordance_name in capability["affordances"]
+                )
+                for capability in capabilities
+            )
+        ]
+        if not below:
+            break
+        level += 1
+        capabilities = [source for row in below for source in row.capabilities or []]
+    return level
 
 
 def _runtime_binding_from_rows(
