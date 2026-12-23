@@ -37,7 +37,7 @@ With [sign-in](../administration/sign-in.md) on, the UI acts for each person:
 - **Panel hosts** need a 60-second ticket bound to the panel ID. Panels embedded with a delegated token use an encrypted ticket, so
   the generated script cannot read the view token from its URL, and `/api/views/document` rechecks that token
   on every request.
-- **Other origins:** `proxy.ts` refuses state-changing `/api` requests from them (`Sec-Fetch-Site`),
+- **Other origins:** `proxy.ts` refuses state-changing `/api` requests from them (`Sec-Fetch-Site`, or `Origin` on plain HTTP),
   including from panel hosts.
 - **Embedding:** only `/embed/panels/<id>` (by sites in `EMBED_FRAME_ANCESTORS`) and `/v/<token>` may be
   framed; see [view links](../integrations/a2a-mcp.md#view-links-and-mcp-apps).

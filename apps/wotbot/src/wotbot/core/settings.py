@@ -35,6 +35,10 @@ def _fallback_value(value: str, fallback: str) -> str:
     return value or fallback
 
 
+# How the secrets in .env.example start.
+_EXAMPLE_SECRET = "change-me"
+
+
 @dataclass(frozen=True, slots=True)
 class LlmSettings:
     openai_api_key: str
@@ -110,6 +114,8 @@ class Settings(BaseSettings):
 
     # Registry and security
     internal_api_key: str = ""
+    # What the code executor accepts; INTERNAL_API_KEY if empty.
+    code_executor_api_key: str = ""
     init_admin_token: str = ""
     wot_runtime_registry_token: str = ""
     registry_database_url: str = "postgresql://wotbot:wotbot@localhost:5432/wotbot"
@@ -289,6 +295,26 @@ class Settings(BaseSettings):
             )
         if self.init_admin_token and self.internal_api_key == self.init_admin_token:
             raise RuntimeError("INIT_ADMIN_TOKEN and INTERNAL_API_KEY must be different")
+        published = [
+            name.upper()
+            for name in (
+                "internal_api_key",
+                "init_admin_token",
+                "wot_runtime_registry_token",
+                "wot_runtime_api_token",
+                "virtual_servient_registry_token",
+                "code_executor_api_key",
+                "view_signing_key",
+            )
+            if getattr(self, name).startswith(_EXAMPLE_SECRET)
+        ]
+        if self.sign_in_enabled and published:
+            # Everyone can read these. Code that the agent runs reaches this service,
+            # which hands every device credential to whoever has the runtime's token.
+            raise RuntimeError(
+                "Sign-in requires secrets of your own, not the ones from .env.example. "
+                f"Replace: {', '.join(published)} (for example with `openssl rand -hex 32`)."
+            )
         if self.sign_in_enabled and not self.internal_api_key:
             # Requests without a session pass the internal key check; with no
             # key they would act for the operator.

@@ -403,3 +403,10 @@ def test_the_executor_is_told_the_limit_and_gets_time_to_answer(limit, waits):
         )
     [(body, read_timeout)] = sent
     assert (body["timeout_seconds"], body["nesting"], read_timeout) == (limit, 2, waits)
+
+
+def test_the_executor_may_have_a_key_of_its_own():
+    shared = Settings(_env_file=None, internal_api_key="ui", code_executor_api_key="")
+    own = Settings(_env_file=None, internal_api_key="ui", code_executor_api_key="executor")
+    assert CodeExecutorClient(shared)._headers() == {"Authorization": "Bearer ui"}
+    assert CodeExecutorClient(own)._headers() == {"Authorization": "Bearer executor"}

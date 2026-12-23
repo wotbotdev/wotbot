@@ -237,9 +237,9 @@ async def create_web_interface(
     arbitrary image URL is blocked by CSP because it would be a way to leak
     Thing data off the page. Do not add `integrity` attributes to CDN tags:
     hashes recalled from memory are unreliable, and panel validation rejects
-    them. You must NOT use fetch/XHR/WebSocket/sendBeacon — all network egress
+    them. You must NOT use fetch/XHR/WebSocket/WebRTC/sendBeacon — all network egress
     is blocked by CSP; the only way to reach registered Things is `window.wot`.
-    Inline your own CSS/JS.
+    Inline your own CSS/JS. Do not use iframe, object or embed; validation rejects them.
 
     WebGL and WebXR both work in the panel frame: `navigator.xr` is available
     for immersive-vr and immersive-ar sessions (entering one still needs a user

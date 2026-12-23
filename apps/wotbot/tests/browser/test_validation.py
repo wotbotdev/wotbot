@@ -5,6 +5,7 @@ import base64
 import importlib.util
 import io
 import json
+import socket
 from pathlib import Path
 
 import pytest
@@ -213,3 +214,36 @@ def test_hard_deadline_kills_a_stuck_renderer_and_next_request_works(monkeypatch
         validator.validate(validator.ValidationRequest(html=document(script=READY)))
     )
     assert result["status"] == "passed", result
+
+
+@pytest.mark.parametrize(
+    ("scheme", "transport"), [("turn", "udp"), ("turn", "tcp"), ("stun", "udp")]
+)
+def test_a_panel_cannot_send_data_out_by_webrtc(scheme, transport):
+    """Even with the constructor of a blank frame, which the bridge does not remove."""
+    kind = socket.SOCK_DGRAM if transport == "udp" else socket.SOCK_STREAM
+    with socket.socket(socket.AF_INET, kind) as outside:
+        outside.bind(("127.0.0.1", 0))
+        if transport == "tcp":
+            outside.listen()
+        outside.settimeout(0.5)
+        server = f"{scheme}:127.0.0.1:{outside.getsockname()[1]}"
+        if scheme == "turn":
+            server += f"?transport={transport}"
+        result = validator.inspect_document(
+            document(
+                script="""
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            const connection = new frame.contentWindow.RTCPeerConnection({iceServers: [
+              {urls: SERVER, username: 'secret', credential: 'x'}]});
+            connection.createDataChannel('x');
+            connection.createOffer().then((offer) => connection.setLocalDescription(offer));
+            setTimeout(() => panelChecks({
+              'started': () => window.RTCPeerConnection === undefined &&
+                connection.localDescription !== null}), 1500);
+        """.replace("SERVER", repr(server))
+            )
+        )
+        assert result["status"] == "passed", result["diagnostics"]
+        with pytest.raises(TimeoutError):
+            outside.recv(100) if transport == "udp" else outside.accept()

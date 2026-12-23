@@ -35,6 +35,16 @@ from wotbot.panels.browser_protocol import (
 )
 from wotbot.panels.evidence import checks_passed
 
+# Chromium itself reaches nothing: route_request answers every request it allows. This
+# also stops what no route sees, such as WebRTC, which the CSP does not cover either.
+# Port 9 (discard) has no proxy behind it.
+OFFLINE = (
+    "--proxy-server=socks5://127.0.0.1:9",
+    "--proxy-bypass-list=<-loopback>",
+    "--host-resolver-rules=MAP * ~NOTFOUND",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
 POLICY = json.loads(Path(__file__).with_name("browser_policy.json").read_text())
 CSP = "; ".join(f"{name} {' '.join(values)}" for name, values in POLICY.items())
 HOST_URL = "https://panel-host.invalid/"
@@ -87,7 +97,7 @@ def inspect_document(
     with sync_playwright() as playwright:
         # Keep Chromium's sandbox enabled. Container user namespaces must work;
         # a launch failure is infrastructure failure, never a validation pass.
-        browser = playwright.chromium.launch(chromium_sandbox=True)
+        browser = playwright.chromium.launch(chromium_sandbox=True, args=list(OFFLINE))
         context = browser.new_context(
             viewport={"width": 1000, "height": 650},
             service_workers="block",

@@ -117,7 +117,7 @@ class CodeExecutorClient:
         self._run_tokens = run_tokens or RunTokens()
 
     def _headers(self) -> dict[str, str]:
-        token = self._settings.internal_api_key
+        token = self._settings.code_executor_api_key or self._settings.internal_api_key
         return {"Authorization": f"Bearer {token}"} if token else {}
 
     def _read_headers(self) -> dict[str, str]:

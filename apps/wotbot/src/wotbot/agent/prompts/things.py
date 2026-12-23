@@ -135,7 +135,7 @@ those fields. Binary values are returned as `{ kind: "binary", contentType,
 bodyBase64, sizeBytes }`; use wot.binaryToBlob or wot.binaryToObjectUrl for
 display and wot.binaryFromBase64 / wot.binaryFromBytes for binary writes/actions.
 You may load CDN libraries (charting/icons/fonts from jsdelivr/unpkg/cdnjs/Google
-Fonts) for a richer UI, but never use fetch/XHR/WebSocket — all network egress is
+Fonts) for a richer UI, but never use fetch/XHR/WebSocket/WebRTC — all network egress is
 blocked; only window.wot reaches registered Things. Declare every Thing affordance the
 interface uses in `capabilities`; interactions outside that allowlist are rejected
 by the UI. Do not add `integrity` attributes to CDN tags: hashes recalled from

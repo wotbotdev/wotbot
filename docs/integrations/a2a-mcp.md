@@ -45,9 +45,9 @@ leaves work running; use task cancellation to stop it.
 Files include temporary download links; retrieve the task or artifact again to
 refresh an expired link. Generated panels are saved in Panels and returned with
 a `panelUrl` that opens the normal WoTBot UI under its existing access controls.
-Panels, charts and pictures can also include a [view link](#view-links-and-mcp-apps).
-Treat it as a credential. Anyone with the link can open the result without
-signing in and may be able to operate the panel's Things.
+Charts and pictures can also include a [view link](#view-links-and-mcp-apps).
+Treat it as a credential: anyone with the link can see the result without
+signing in. It reaches no devices.
 
 Run one API execution process per database. Additional origin and retention
 settings are listed in [`.env.example`](https://github.com/wotbotdev/wotbot/blob/main/.env.example).

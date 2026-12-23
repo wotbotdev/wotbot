@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
@@ -69,8 +70,17 @@ _BLOCKED_CONSTRUCTORS = {
     "XMLHttpRequest": "XMLHttpRequest",
     "WebSocket": "WebSocket",
     "EventSource": "EventSource",
+    # No CSP covers WebRTC. The bridge removes it from panels (wot_bridge.js).
+    "RTCPeerConnection": "RTCPeerConnection",
+    "webkitRTCPeerConnection": "RTCPeerConnection",
 }
+_GLOBALS = ("window", "globalThis", "self")
 _BLOCKED_METHODS = {"sendBeacon": "navigator.sendBeacon()"}
+# The CSP lets none of these load anything, but a blank one has a fresh set of the
+# browser's functions, including those that the bridge removes.
+_FRAME_TAGS = frozenset({"iframe", "frame", "frameset", "object", "embed"})
+_FRAME_MEMBERS = frozenset({"contentWindow", "contentDocument"})
+_FRAME_MARKUP = re.compile(r"<(?:iframe|frame|frameset|object|embed)\b", re.IGNORECASE)
 
 # Mirrors SCRIPT_CDNS and CDN_HOSTS in apps/ui/src/lib/panel-csp.ts, which is
 # the policy the browser enforces; test_panel_validation keeps the two in step.
@@ -371,6 +381,7 @@ def validate_panel(
     problems.extend(_capability_problems(declared, thing_affordances or {}))
     problems.extend(_bridge_call_problems(parsed, declared, thing_affordances or {}))
     problems.extend(_egress_problems(parsed))
+    problems.extend(_frame_problems(html, parsed))
     return problems
 
 
@@ -797,17 +808,60 @@ def _egress_problems(parsed: list[tuple[PanelScript, Tree]]) -> list[str]:
                 continue
             reported.add(label)
             problems.append(
-                f"The panel uses {label}, which the panel CSP blocks -- the call "
+                f"The panel uses {label}, which panels may not use -- the call "
                 "never completes and nothing explains why. Reach devices through "
                 "window.wot instead."
             )
     return problems
 
 
+def _frame_problems(html: str, parsed: list[tuple[PanelScript, Tree]]) -> list[str]:
+    in_markup = any(
+        node.type in ("start_tag", "self_closing_tag") and _tag_name(node) in _FRAME_TAGS
+        for node in _walk(_parse_html(html).root_node)
+    )
+    if not in_markup and not any(_uses_frames(tree) for _script, tree in parsed):
+        return []
+    return [
+        (
+            "The panel uses an embedded frame (iframe, frame, object or embed), or reaches into "
+            "one. Panels may not: nothing loads in it. Put the content directly into the panel."
+        )
+    ]
+
+
+def _uses_frames(tree: Tree) -> bool:
+    for node in _walk(tree.root_node):
+        text = _text(node)
+        if node.type in ("property_identifier", "shorthand_property_identifier_pattern"):
+            if text in _FRAME_MEMBERS:
+                return True
+        elif node.type == "string_fragment":
+            if text in _FRAME_MEMBERS or _FRAME_MARKUP.search(text):
+                return True
+        elif node.type == "call_expression":
+            function = node.child_by_field_name("function")
+            arguments = node.child_by_field_name("arguments")
+            if (
+                function is not None
+                and arguments is not None
+                and _text(function.child_by_field_name("property"))
+                in ("createElement", "createElementNS")
+                and any(
+                    _text(argument).strip("'\"`").lower() in _FRAME_TAGS
+                    for argument in arguments.named_children
+                )
+            ):
+                return True
+    return False
+
+
 def _blocked_egress(tree: Tree) -> Iterator[str]:
     for node in _walk(tree.root_node):
         if node.type == "new_expression":
-            label = _BLOCKED_CONSTRUCTORS.get(_text(node.child_by_field_name("constructor")))
+            name = _text(node.child_by_field_name("constructor"))
+            owner, _, member = name.rpartition(".")
+            label = _BLOCKED_CONSTRUCTORS.get(member if owner in _GLOBALS else name)
             if label:
                 yield label
             continue
@@ -826,9 +880,8 @@ def _blocked_egress(tree: Tree) -> Iterator[str]:
             if label:
                 yield label
             # `window.fetch(...)` is the same call by another name.
-            elif name in _BLOCKED_FUNCTIONS and _text(function.child_by_field_name("object")) in (
-                "window",
-                "globalThis",
-                "self",
+            elif (
+                name in _BLOCKED_FUNCTIONS
+                and _text(function.child_by_field_name("object")) in _GLOBALS
             ):
                 yield _BLOCKED_FUNCTIONS[name]
